@@ -84,7 +84,7 @@ Archives, logs, and arbitrary binaries are deliberately out of scope for v1; add
 
 ## Data model
 
-State version **8**, additive migration from v7.
+State version **8** added generated-file provenance (additive migration from v7). State version **9** is additive and keeps this schema unchanged while adding teams/tasks and delegation provenance.
 
 Attachment gains:
 
