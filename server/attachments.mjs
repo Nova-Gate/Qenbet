@@ -244,7 +244,7 @@ export class AttachmentStore {
   // O_NOFOLLOW and read from the descriptor so a symlink swap after the
   // collector's realpath check cannot redirect the read. Hardlinks cannot be
   // detected by path checks and are a documented residual limitation.
-  async saveFile({ name, mediaType, sourcePath, expected = null }) {
+  async saveFile({ name, mediaType, sourcePath, expected = null, expectedSha256 = null }) {
     const id = randomUUID();
     const path = this.path(id);
     const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
@@ -266,6 +266,7 @@ export class AttachmentStore {
       handle = await open(sourcePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       const info = await handle.stat();
       if (!info.isFile()) throw problem("Generated source is not a regular file.", 409);
+      if (info.nlink > 1) throw problem("Generated source is a hardlink.", 409);
       if (expected && (info.dev !== expected.dev || info.ino !== expected.ino)) {
         throw problem("Generated source changed before it could be read.", 409);
       }
@@ -279,6 +280,10 @@ export class AttachmentStore {
       if (stored.length !== size || digest(stored) !== sha256) {
         await rm(path, { force: true });
         throw problem("Attachment content failed its size or SHA-256 integrity check.", 409);
+      }
+      if (expectedSha256 && sha256 !== String(expectedSha256).toLowerCase()) {
+        await rm(path, { force: true });
+        throw problem("Attachment content does not match the declared SHA-256.", 409);
       }
       return { id, name, mediaType, size, sha256, createdAt: new Date().toISOString(), path };
     } catch (error) {

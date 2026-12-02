@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { lstat, open, readdir, realpath } from "node:fs/promises";
+import { cp, lstat, mkdir, open, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, sep } from "node:path";
 import { attachmentName, MAX_ATTACHMENT_BYTES, mediaTypeAllows } from "./attachments.mjs";
 
@@ -8,6 +8,8 @@ export const MAX_GENERATED_TOTAL_BYTES = 16 * 1024 * 1024;
 export const MAX_GENERATED_DEPTH = 4;
 export const MAX_MANIFEST_BYTES = 64 * 1024;
 export const OUTBOX_MARKER = ".qenbet-outbox";
+export const GENERATED_STALE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+export const GENERATED_STALE_MAX_ENTRIES = 100;
 const MAX_COLLECTED_WARNINGS = 50;
 const EXTENSION_TYPES = {
   ".txt": "text/plain",
@@ -154,43 +156,48 @@ async function readManifest(outbox, warn) {
   return { entries, path: manifestPath };
 }
 
-// Walk an agent outbox and copy valid generated files into the attachment
-// store. Per-file problems become warnings; a store-level failure is returned
-// as `error` so the caller can keep the reply text and any already-copied files.
-export async function collectGeneratedFiles({ outbox, store }) {
+function warningCollector() {
   const warnings = [];
-  let omittedWarnings = 0;
-  const warn = (path, reason) => {
-    if (warnings.length < MAX_COLLECTED_WARNINGS) warnings.push({ path, reason });
-    else omittedWarnings += 1;
+  let omitted = 0;
+  return {
+    warn(path, reason) {
+      if (warnings.length < MAX_COLLECTED_WARNINGS) warnings.push({ path, reason });
+      else omitted += 1;
+    },
+    final() {
+      return omitted ? [...warnings, { path: "", reason: `${omitted} more warnings omitted` }] : warnings;
+    },
   };
-  const finalWarnings = () => omittedWarnings
-    ? [...warnings, { path: "", reason: `${omittedWarnings} more warnings omitted` }]
-    : warnings;
-  const attachments = [];
-  const delivered = [];
-  let error = null;
+}
+
+// Inspect an agent outbox without copying. Node and Hub share this so the
+// ownership, manifest, containment, hardlink, size, and naming rules cannot
+// drift between the local and remote paths.
+export async function inspectGeneratedOutbox({ outbox }) {
+  const collector = warningCollector();
+  const { warn } = collector;
+  const empty = () => ({ outbox: null, manifestPath: null, candidates: [], warnings: collector.final() });
   let info;
   try {
     info = await lstat(outbox);
-  } catch (err) {
-    if (err.code === "ENOENT") return { attachments, warnings: finalWarnings(), error, delivered, manifestPath: null, outbox: null };
-    throw err;
+  } catch (error) {
+    if (error.code === "ENOENT") return empty();
+    throw error;
   }
   if (info.isSymbolicLink() || !info.isDirectory()) {
     warn("outbox", "outbox is not a regular directory");
-    return { attachments, warnings: finalWarnings(), error, delivered, manifestPath: null, outbox: null };
+    return empty();
   }
   const realOutbox = await realpath(outbox);
   const manifest = await readManifest(realOutbox, warn);
-  const candidates = [];
+  const walked = [];
   async function walk(directory, depth) {
     let entries;
     try {
       entries = await readdir(directory, { withFileTypes: true });
-    } catch (err) {
-      if (err.code === "ENOENT") return;
-      throw err;
+    } catch (error) {
+      if (error.code === "ENOENT") return;
+      throw error;
     }
     entries.sort((left, right) => left.name.localeCompare(right.name));
     for (const entry of entries) {
@@ -225,34 +232,39 @@ export async function collectGeneratedFiles({ outbox, store }) {
         warn(rel, "path depth exceeds 4");
         continue;
       }
-      candidates.push({ full, rel });
+      walked.push({ full, rel });
     }
   }
   await walk(realOutbox, 0);
 
   for (const key of manifest.entries.keys()) {
-    if (!candidates.some((candidate) => candidate.rel === key)) warn(key, "manifest entry does not match a regular file");
+    if (!walked.some((candidate) => candidate.rel === key)) warn(key, "manifest entry does not match a regular file");
   }
 
   const usedNames = new Set();
+  const candidates = [];
   let total = 0;
-  for (const candidate of candidates) {
-    if (attachments.length >= MAX_GENERATED_FILES) {
+  for (const candidate of walked) {
+    if (candidates.length >= MAX_GENERATED_FILES) {
       warn(candidate.rel, "more than 4 generated files");
       continue;
     }
     let fileInfo;
     try {
       fileInfo = await lstat(candidate.full);
-    } catch (err) {
-      if (err.code === "ENOENT") {
+    } catch (error) {
+      if (error.code === "ENOENT") {
         warn(candidate.rel, "file disappeared");
         continue;
       }
-      throw err;
+      throw error;
     }
     if (fileInfo.isSymbolicLink() || !fileInfo.isFile()) {
       warn(candidate.rel, "not a regular file");
+      continue;
+    }
+    if (fileInfo.nlink > 1) {
+      warn(candidate.rel, "hardlinks are not returned");
       continue;
     }
     const realFile = await realpath(candidate.full);
@@ -275,18 +287,47 @@ export async function collectGeneratedFiles({ outbox, store }) {
       continue;
     }
     const name = displayName(meta?.name ?? sanitizeInferredName(basename(candidate.rel)), usedNames);
+    candidates.push({
+      rel: candidate.rel,
+      sourcePath: realFile,
+      name,
+      mediaType,
+      size: fileInfo.size,
+      dev: fileInfo.dev,
+      ino: fileInfo.ino,
+    });
+    total += fileInfo.size;
+  }
+  return { outbox: realOutbox, manifestPath: manifest.path, candidates, warnings: collector.final() };
+}
+
+// Walk an agent outbox and copy valid generated files into the attachment
+// store. Per-file problems become warnings; a store-level failure is returned
+// as `error` so the caller can keep the reply text and any already-copied files.
+export async function collectGeneratedFiles({ outbox, store }) {
+  const inspected = await inspectGeneratedOutbox({ outbox });
+  const warnings = [...inspected.warnings];
+  const attachments = [];
+  const delivered = [];
+  let error = null;
+  let total = 0;
+  for (const candidate of inspected.candidates) {
+    if (attachments.length >= MAX_GENERATED_FILES) {
+      warnings.push({ path: candidate.rel, reason: "more than 4 generated files" });
+      continue;
+    }
     try {
       const stored = await store.saveFile({
-        name,
-        mediaType,
-        sourcePath: realFile,
-        expected: { dev: fileInfo.dev, ino: fileInfo.ino },
+        name: candidate.name,
+        mediaType: candidate.mediaType,
+        sourcePath: candidate.sourcePath,
+        expected: { dev: candidate.dev, ino: candidate.ino },
       });
-      // The pre-copy check used lstat. Re-check the real stored size so a file
-      // that grew between lstat and copy cannot push the batch over 16 MiB.
+      // The inspection check used lstat. Re-check the real stored size so a
+      // file that grew between inspection and copy cannot exceed 16 MiB.
       if (total + stored.size > MAX_GENERATED_TOTAL_BYTES) {
         await store.remove(stored.id).catch(() => {});
-        warn(candidate.rel, "total exceeds 16 MiB after copy");
+        warnings.push({ path: candidate.rel, reason: "total exceeds 16 MiB after copy" });
         continue;
       }
       attachments.push({
@@ -298,20 +339,106 @@ export async function collectGeneratedFiles({ outbox, store }) {
         createdAt: stored.createdAt,
         path: stored.path,
       });
-      delivered.push({ path: realFile, rel: candidate.rel });
+      delivered.push({ path: candidate.sourcePath, rel: candidate.rel });
       total += stored.size;
     } catch (err) {
       if (err.status !== undefined) {
-        warn(candidate.rel, err.message);
+        warnings.push({ path: candidate.rel, reason: err.message });
         continue;
       }
       if (err.code) {
-        warn(candidate.rel, `read failed (${err.code})`);
+        warnings.push({ path: candidate.rel, reason: `read failed (${err.code})` });
         continue;
       }
       error = err.message;
       break;
     }
   }
-  return { attachments, warnings: finalWarnings(), error, delivered, manifestPath: manifest.path, outbox: realOutbox };
+  return { attachments, warnings, error, delivered, manifestPath: inspected.manifestPath, outbox: inspected.outbox };
+}
+
+const outboxProblem = (message, code) => Object.assign(new Error(message), { status: 409, code });
+
+// Create or adopt a Hub-managed outbox, quarantining marked leftovers first.
+// Shared by the local Hub and the remote node so ownership behavior matches.
+export async function prepareManagedOutbox({ outbox, staleRoot, executionId, stateRoot = null, sweep = true }) {
+  if (sweep) await sweepGeneratedStaleRoot({ staleRoot, stateRoot: stateRoot ?? join(staleRoot, "..") }).catch(() => {});
+  const info = await lstat(outbox).catch((error) => error.code === "ENOENT" ? null : Promise.reject(error));
+  const markManaged = () => writeFile(join(outbox, OUTBOX_MARKER), "managed by Qenbet\n", { mode: 0o600 });
+  if (!info) {
+    await mkdir(outbox, { recursive: true, mode: 0o700 });
+    await markManaged();
+    return;
+  }
+  if (info.isSymbolicLink() || !info.isDirectory()) {
+    throw outboxProblem("The agent outbox path exists but is not a directory managed by Qenbet. Move or remove it, then retry.", "OUTBOX_NOT_DIRECTORY");
+  }
+  const marker = await lstat(join(outbox, OUTBOX_MARKER)).catch((error) => error.code === "ENOENT" ? null : Promise.reject(error));
+  if (marker && (marker.isSymbolicLink() || !marker.isFile())) {
+    throw outboxProblem("The agent outbox marker is not a regular file managed by Qenbet. Remove it, then retry.", "OUTBOX_MARKER_INVALID");
+  }
+  const managed = Boolean(marker);
+  const entries = await readdir(outbox).catch((error) => error.code === "ENOENT" ? [] : Promise.reject(error));
+  const unmanagedEntries = entries.filter((name) => name !== OUTBOX_MARKER);
+  if (!managed) {
+    if (unmanagedEntries.length > 0) {
+      throw outboxProblem("The agent outbox directory is not empty and is not managed by Qenbet. Move or remove its contents, then retry; Qenbet will not read or move unmanaged files.", "OUTBOX_UNMANAGED");
+    }
+    await markManaged();
+    return;
+  }
+  if (unmanagedEntries.length > 0) {
+    const stale = join(staleRoot, executionId);
+    await mkdir(staleRoot, { recursive: true, mode: 0o700 });
+    await rm(stale, { recursive: true, force: true });
+    try {
+      await rename(outbox, stale);
+    } catch (error) {
+      if (error.code !== "EXDEV") throw error;
+      await cp(outbox, stale, { recursive: true, force: true });
+      await rm(outbox, { recursive: true, force: true });
+    }
+  }
+  await mkdir(outbox, { recursive: true, mode: 0o700 });
+  await markManaged();
+}
+
+// Prune only UUID execution directories directly under a real generated-stale
+// root inside the given state tree. A symlinked or redirected root is ignored.
+export async function sweepGeneratedStaleRoot({
+  staleRoot,
+  stateRoot,
+  now = Date.now(),
+  retentionMs = GENERATED_STALE_RETENTION_MS,
+  maxEntries = GENERATED_STALE_MAX_ENTRIES,
+}) {
+  const rootInfo = await lstat(staleRoot).catch((error) => error.code === "ENOENT" ? null : Promise.reject(error));
+  if (!rootInfo || rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) return;
+  let realState;
+  let realStale;
+  try {
+    realState = await realpath(stateRoot);
+    realStale = await realpath(staleRoot);
+  } catch {
+    return;
+  }
+  if (realStale !== join(realState, basename(staleRoot))) return;
+  const entries = await readdir(staleRoot, { withFileTypes: true }).catch((error) => error.code === "ENOENT" ? [] : Promise.reject(error));
+  const candidates = [];
+  for (const entry of entries) {
+    if (!/^[-a-f0-9]{36}$/.test(entry.name)) continue;
+    const path = join(staleRoot, entry.name);
+    const info = await lstat(path).catch(() => null);
+    if (!info || info.isSymbolicLink() || !info.isDirectory()) continue;
+    candidates.push({ path, mtimeMs: info.mtimeMs });
+  }
+  candidates.sort((left, right) => left.mtimeMs - right.mtimeMs);
+  const survivors = [];
+  for (const candidate of candidates) {
+    if (now - candidate.mtimeMs > retentionMs) await rm(candidate.path, { recursive: true, force: true });
+    else survivors.push(candidate);
+  }
+  for (const candidate of survivors.slice(0, Math.max(0, survivors.length - maxEntries))) {
+    await rm(candidate.path, { recursive: true, force: true });
+  }
 }

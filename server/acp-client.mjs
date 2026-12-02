@@ -76,6 +76,7 @@ export class AcpClient {
     descendantSweepGraceMs = 1_500,
     onRequest = null,
     onNotification = null,
+    control = false,
   }) {
     this.command = command;
     this.args = args;
@@ -89,6 +90,11 @@ export class AcpClient {
     this.descendantSweepGraceMs = Math.max(DESCENDANT_WAIT_STEP_MS, Number(descendantSweepGraceMs) || 1_500);
     this.onRequest = onRequest;
     this.onNotification = onNotification;
+    this.control = control;
+    this.controlStream = null;
+    this.controlBuffer = "";
+    this.controlPending = new Map();
+    this.nextControlId = 1;
     this.child = null;
     this.pending = new Map();
     this.notifications = [];
@@ -250,10 +256,15 @@ export class AcpClient {
       const child = spawn(this.command, this.args, {
         cwd: this.cwd,
         env: { ...process.env, ...this.env },
-        stdio: ["pipe", "pipe", "pipe"],
+        stdio: this.control ? ["pipe", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],
         detached: process.platform !== "win32",
       });
       this.child = child;
+      if (this.control) {
+        this.controlStream = child.stdio[3] ?? null;
+        this.controlStream?.on("data", (chunk) => this.#consumeControl(chunk));
+        this.controlStream?.once("error", () => {});
+      }
       child.stderr.on("data", (chunk) => {
         this.stderr = redactError(`${this.stderr}${chunk.toString("utf8")}`).slice(-16_000);
       });
@@ -265,6 +276,12 @@ export class AcpClient {
         this.#rejectPending(failure(`ACP input failed: ${redactError(cause.message)}`, { dispatched: true }));
       });
       child.once("exit", (code) => {
+        for (const [id, entry] of this.controlPending) {
+          clearTimeout(entry.timer);
+          entry.reject(failure(`Control channel exited (${code}).`, { dispatched: false }));
+        }
+        this.controlPending.clear();
+        this.controlStream = null;
         this.#stopDescendantTracking();
         if (child.pid && process.platform !== "win32") {
           try { process.kill(-child.pid, "SIGTERM"); } catch (error) { if (error.code !== "ESRCH") throw error; }
@@ -289,6 +306,64 @@ export class AcpClient {
       await this.stop();
       throw error;
     }
+  }
+
+  #consumeControl(chunk) {
+    this.controlBuffer += chunk.toString("utf8");
+    for (let index = this.controlBuffer.indexOf("\n"); index >= 0; index = this.controlBuffer.indexOf("\n")) {
+      const line = this.controlBuffer.slice(0, index);
+      this.controlBuffer = this.controlBuffer.slice(index + 1);
+      if (!line.trim()) continue;
+      if (line.length > 256 * 1024) {
+        this.#rejectControl(failure("The control frame exceeded 256 KiB.", { dispatched: false }));
+        continue;
+      }
+      let message;
+      try {
+        message = JSON.parse(line);
+      } catch {
+        this.#rejectControl(failure("The control channel returned malformed JSON.", { dispatched: false }));
+        continue;
+      }
+      const pending = this.controlPending.get(message.id);
+      if (!pending) continue;
+      this.controlPending.delete(message.id);
+      clearTimeout(pending.timer);
+      if (message.error) pending.reject(failure(`${message.error.code}: ${message.error.message}`, { dispatched: false }));
+      else pending.resolve(message.result);
+    }
+  }
+
+  #rejectControl(error) {
+    for (const [id, entry] of this.controlPending) {
+      clearTimeout(entry.timer);
+      entry.reject(error);
+      this.controlPending.delete(id);
+    }
+    this.controlStream?.destroy();
+    this.controlStream = null;
+  }
+
+  async controlRequest(method, params = {}, timeoutMs = 150_000) {
+    await this.start();
+    if (!this.controlStream?.writable) throw failure("The control channel is unavailable.", { dispatched: false });
+    const id = this.nextControlId++;
+    const promise = new Promise((resolveControl, rejectControl) => {
+      const entry = { resolve: resolveControl, reject: rejectControl };
+      entry.timer = setTimeout(() => {
+        this.controlPending.delete(id);
+        rejectControl(failure(`Control request ${method} timed out.`, { dispatched: false }));
+      }, timeoutMs);
+      this.controlPending.set(id, entry);
+      try {
+        this.controlStream.write(`${JSON.stringify({ id, method, params })}\n`);
+      } catch (error) {
+        this.controlPending.delete(id);
+        clearTimeout(entry.timer);
+        rejectControl(failure(`Control request could not be sent: ${error.message}`, { dispatched: false }));
+      }
+    });
+    return promise;
   }
 
   #respond(id, payload) {

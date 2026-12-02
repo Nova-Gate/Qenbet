@@ -3,7 +3,8 @@ import { dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { AgentRuntime } from "./agent-runtime.mjs";
 import { acpAttachmentBlock, allowedAttachmentTypes, AttachmentStore, attachmentMediaType, attachmentName, deliverAttachmentToWorkspace, isPreviewableMediaType, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE, needsWorkspaceDelivery, publicAttachment, workspaceDeliveryText } from "./attachments.mjs";
-import { collectGeneratedFiles, OUTBOX_MARKER } from "./generated-files.mjs";
+import { collectGeneratedFiles, prepareManagedOutbox, sweepGeneratedStaleRoot } from "./generated-files.mjs";
+import { incomingDirectory, validateRemotePull } from "./remote-generated.mjs";
 import { normalizeForm, protocolValue, validateFormContent } from "./elicitation.mjs";
 import { normalizeExecutionEvent } from "./execution-events.mjs";
 import { looksLikeCredential, redactError } from "./redact.mjs";
@@ -33,8 +34,6 @@ const clean = (value, fallback = "") => typeof value === "string" ? value.trim()
 const MAX_WARNING_ENTRIES = 20;
 const MAX_WARNING_PATH = 120;
 const MAX_WARNING_REASON = 200;
-const GENERATED_STALE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
-const GENERATED_STALE_MAX_ENTRIES = 100;
 const truncateWarning = (value, limit) => {
   const text = String(value ?? "");
   return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
@@ -292,6 +291,7 @@ export class Hub {
     });
     await mkdir(dirname(this.statePath), { recursive: true });
     await this.attachmentStore.init();
+    await this.sweepIncomingDirs().catch(() => {});
     await this.collectAbandonedAttachments(Date.now(), { temporaryOlderThanMs: 0, orphanOlderThanMs: 0 });
     await this.save();
     if (this.attachmentGcIntervalMs > 0) {
@@ -1056,102 +1056,63 @@ export class Hub {
     return roots;
   }
 
-  async sweepGeneratedStale({ now = Date.now(), retentionMs = GENERATED_STALE_RETENTION_MS, maxEntries = GENERATED_STALE_MAX_ENTRIES } = {}) {
+  async sweepGeneratedStale(options = {}) {
     const stateRoot = resolve(dirname(this.statePath));
-    const staleRoot = join(stateRoot, "generated-stale");
-    const rootInfo = await lstat(staleRoot).catch((error) => error.code === "ENOENT" ? null : Promise.reject(error));
+    await sweepGeneratedStaleRoot({ staleRoot: join(stateRoot, "generated-stale"), stateRoot, ...options });
+  }
+
+  async sweepIncomingDirs({ now = Date.now(), retentionMs = 24 * 60 * 60 * 1000 } = {}) {
+    const stateRoot = resolve(dirname(this.statePath));
+    const incomingRoot = join(stateRoot, "incoming");
+    const rootInfo = await lstat(incomingRoot).catch((error) => error.code === "ENOENT" ? null : Promise.reject(error));
     if (!rootInfo || rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) return;
     let realState;
-    let realStale;
+    let realIncoming;
     try {
       realState = await realpath(stateRoot);
-      realStale = await realpath(staleRoot);
+      realIncoming = await realpath(incomingRoot);
     } catch {
       return;
     }
-    // A symlinked or redirected stale root must never let pruning leave the
-    // state tree; only the direct generated-stale child is eligible.
-    if (realStale !== join(realState, "generated-stale")) return;
-    const entries = await readdir(staleRoot, { withFileTypes: true }).catch((error) => error.code === "ENOENT" ? [] : Promise.reject(error));
-    const candidates = [];
+    if (realIncoming !== join(realState, "incoming")) return;
+    const entries = await readdir(incomingRoot, { withFileTypes: true }).catch((error) => error.code === "ENOENT" ? [] : Promise.reject(error));
     for (const entry of entries) {
-      // Only Qenbet execution-ID directories are eligible; never touch other
-      // operator files that happen to live under the state directory.
       if (!/^[-a-f0-9]{36}$/.test(entry.name)) continue;
-      const path = join(staleRoot, entry.name);
+      const path = join(incomingRoot, entry.name);
       const info = await lstat(path).catch(() => null);
       if (!info || info.isSymbolicLink() || !info.isDirectory()) continue;
-      candidates.push({ path, mtimeMs: info.mtimeMs });
-    }
-    candidates.sort((left, right) => left.mtimeMs - right.mtimeMs);
-    const survivors = [];
-    for (const candidate of candidates) {
-      if (now - candidate.mtimeMs > retentionMs) await rm(candidate.path, { recursive: true, force: true });
-      else survivors.push(candidate);
-    }
-    for (const candidate of survivors.slice(0, Math.max(0, survivors.length - maxEntries))) {
-      await rm(candidate.path, { recursive: true, force: true });
+      if (now - info.mtimeMs > retentionMs) await rm(path, { recursive: true, force: true });
     }
   }
 
   async prepareGeneratedOutbox(agent, executionId) {
-    if (agent.transport === "remote-acp") return;
-    await this.sweepGeneratedStale().catch(() => {});
-    const outbox = join(this.generatedWorkspace(agent), "outbox");
+    if (agent.transport === "remote-acp") {
+      try {
+        const result = await this.runtime.controlRequest(agent.id, "qenbet/generated/prepare", { executionId }, 12_000);
+        if (result?.supported !== false) return;
+        return;
+      } catch (error) {
+        const code = typeof error.code === "string" && /^[A-Z0-9_]+$/.test(error.code) ? error.code : "control";
+        throw problem(`The remote agent outbox could not be prepared (${code}); check the node.`, 409);
+      }
+    }
+    const stateRoot = resolve(dirname(this.statePath));
     try {
-      const info = await lstat(outbox).catch((error) => error.code === "ENOENT" ? null : Promise.reject(error));
-      const markManaged = () => writeFile(join(outbox, OUTBOX_MARKER), "managed by Qenbet\n", { mode: 0o600 });
-      if (!info) {
-        await mkdir(outbox, { recursive: true, mode: 0o700 });
-        await markManaged();
-        return;
-      }
-      if (info.isSymbolicLink() || !info.isDirectory()) {
-        throw problem("The agent outbox path exists but is not a directory managed by Qenbet. Move or remove it, then retry.", 409);
-      }
-      const marker = await lstat(join(outbox, OUTBOX_MARKER)).catch((error) => error.code === "ENOENT" ? null : Promise.reject(error));
-      if (marker && (marker.isSymbolicLink() || !marker.isFile())) {
-        throw problem("The agent outbox marker is not a regular file managed by Qenbet. Remove it, then retry.", 409);
-      }
-      const managed = Boolean(marker);
-      const entries = await readdir(outbox).catch((error) => error.code === "ENOENT" ? [] : Promise.reject(error));
-      const unmanagedEntries = entries.filter((name) => name !== OUTBOX_MARKER);
-      if (!managed) {
-        if (unmanagedEntries.length > 0) {
-          // Never move, read, or return operator files we did not create.
-          throw problem("The agent outbox directory is not empty and is not managed by Qenbet. Move or remove its contents, then retry; Qenbet will not read or move unmanaged files.", 409);
-        }
-        await markManaged();
-        return;
-      }
-      if (unmanagedEntries.length > 0) {
-        const staleRoot = resolve(dirname(this.statePath), "generated-stale");
-        const stale = join(staleRoot, executionId);
-        await mkdir(staleRoot, { recursive: true, mode: 0o700 });
-        await rm(stale, { recursive: true, force: true });
-        try {
-          await rename(outbox, stale);
-        } catch (error) {
-          if (error.code !== "EXDEV") throw error;
-          await cp(outbox, stale, { recursive: true, force: true });
-          await rm(outbox, { recursive: true, force: true });
-        }
-      }
-      await mkdir(outbox, { recursive: true, mode: 0o700 });
-      await markManaged();
+      await prepareManagedOutbox({
+        outbox: join(this.generatedWorkspace(agent), "outbox"),
+        staleRoot: join(stateRoot, "generated-stale"),
+        stateRoot,
+        executionId,
+      });
     } catch (error) {
-      if (error.status) throw error;
+      if (error.status) throw problem(error.message, error.status);
       const code = typeof error.code === "string" && /^[A-Z0-9_]+$/.test(error.code) ? error.code : "unknown";
-      // Never forward a raw fs error: its message usually contains the full
-      // workspace path. Give the operator a fixed, actionable reason instead.
       throw problem(`The agent outbox could not be inspected (${code}); check its permissions.`, 409);
     }
   }
 
   async collectGeneratedReply(agent, execution, origin) {
-    if (agent.transport === "remote-acp") {
-      return { attachments: [], warnings: [], error: null, delivered: [], manifestPath: null };
-    }
+    if (agent.transport === "remote-acp") return this.collectRemoteGeneratedReply(agent, execution, origin);
     const result = await collectGeneratedFiles({ outbox: join(this.generatedWorkspace(agent), "outbox"), store: this.attachmentStore });
     return {
       ...result,
@@ -1171,6 +1132,88 @@ export class Hub {
         height: null,
       })),
     };
+  }
+
+  async collectRemoteGeneratedReply(agent, execution, origin) {
+    const incoming = incomingDirectory(this.statePath, execution.id);
+    await rm(incoming, { recursive: true, force: true }).catch(() => {});
+    await mkdir(incoming, { recursive: true, mode: 0o700 });
+    try {
+      let pulled;
+      try {
+        pulled = await this.runtime.controlRequest(
+          agent.id,
+          "qenbet/generated/pull",
+          { executionId: execution.id, incomingDir: incoming },
+          150_000,
+        );
+      } catch (error) {
+        const code = typeof error.code === "string" && /^[A-Z0-9_]+$/.test(error.code) ? error.code : "pull";
+        return {
+          attachments: [],
+          warnings: [{ path: "outbox", reason: `pull failed (${code})` }],
+          error: `Remote generated-file pull failed (${code}).`,
+          delivered: [],
+          manifestPath: null,
+          outbox: null,
+          remote: null,
+        };
+      }
+      if (!pulled || pulled.supported === false) {
+        return { attachments: [], warnings: [], error: null, delivered: [], manifestPath: null, outbox: null, remote: null };
+      }
+      const validated = validateRemotePull({ files: pulled.files, warnings: pulled.warnings, incomingDir: incoming });
+      const attachments = [];
+      let error = null;
+      for (const file of validated.files) {
+        try {
+          const stored = await this.attachmentStore.saveFile({
+            name: file.name,
+            mediaType: file.mediaType,
+            sourcePath: file.tempPath,
+            expectedSha256: file.sha256,
+          });
+          if (stored.size !== file.size || stored.sha256 !== file.sha256) {
+            await this.attachmentStore.remove(stored.id).catch(() => {});
+            validated.warnings.push({ path: file.rel, reason: "stored size or hash did not match the declaration" });
+            continue;
+          }
+          attachments.push({
+            id: stored.id,
+            roomId: origin.roomId,
+            name: stored.name,
+            mediaType: stored.mediaType,
+            size: stored.size,
+            sha256: stored.sha256,
+            createdAt: stored.createdAt,
+            messageId: null,
+            origin: "generated",
+            agentId: agent.id,
+            executionId: execution.id,
+            width: null,
+            height: null,
+          });
+        } catch (err) {
+          if (err.status !== undefined || err.code) {
+            validated.warnings.push({ path: file.rel, reason: `read failed (${err.code ?? "error"})` });
+            continue;
+          }
+          error = "Remote generated-file save failed.";
+          break;
+        }
+      }
+      return {
+        attachments,
+        warnings: validated.warnings,
+        error,
+        delivered: [],
+        manifestPath: null,
+        outbox: null,
+        remote: { delivered: validated.files.map((file) => file.rel), manifest: pulled.manifest === true },
+      };
+    } finally {
+      await rm(incoming, { recursive: true, force: true }).catch(() => {});
+    }
   }
 
   recordGeneratedWarning(execution, agent, origin, warnings, { title = "Generated files not returned", summary = "Generated files not returned", workspace = null } = {}) {
@@ -1207,7 +1250,9 @@ export class Hub {
     });
   }
 
-  async removeGeneratedSources({ delivered, manifestPath, outbox }, agent, execution, origin) {
+  async removeGeneratedSources(generated, agent, execution, origin) {
+    if (generated.remote) return this.removeRemoteGeneratedSources(generated.remote, agent, execution, origin);
+    const { delivered, manifestPath, outbox } = generated;
     const warnings = [];
     const targets = [
       ...delivered.map((entry) => ({ path: entry.path, rel: entry.rel })),
@@ -1227,6 +1272,34 @@ export class Hub {
         title: "Generated file cleanup failed",
         summary: "Generated files were returned but their outbox copies could not be removed",
         workspace: outbox,
+      });
+    }
+  }
+
+  async removeRemoteGeneratedSources(remote, agent, execution, origin) {
+    if (agent.transport !== "remote-acp") return;
+    try {
+      const result = await this.runtime.controlRequest(agent.id, "qenbet/generated/cleanup", {
+        executionId: execution.id,
+        delivered: remote.delivered,
+        manifest: remote.manifest,
+      }, 12_000);
+      if (result?.supported === false) return;
+      const warnings = (Array.isArray(result?.warnings) ? result.warnings : []).map((warning) => ({
+        path: typeof warning?.rel === "string" ? warning.rel.slice(0, 120) : "",
+        reason: typeof warning?.reason === "string" ? warning.reason.slice(0, 200) : "cleanup failed",
+      }));
+      if (warnings.length) {
+        this.recordGeneratedWarning(execution, agent, origin, warnings, {
+          title: "Generated file cleanup failed",
+          summary: "Generated files were returned but their remote outbox copies could not be removed",
+        });
+      }
+    } catch (error) {
+      const code = typeof error.code === "string" && /^[A-Z0-9_]+$/.test(error.code) ? error.code : "control";
+      this.recordGeneratedWarning(execution, agent, origin, [{ path: "outbox", reason: `cleanup request failed (${code})` }], {
+        title: "Generated file cleanup failed",
+        summary: "Generated files were returned but the remote cleanup request failed",
       });
     }
   }

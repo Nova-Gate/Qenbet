@@ -50,6 +50,7 @@ export class AgentRuntime {
     if (agent.transport === "remote-acp") {
       client = new AcpClient({
         ...common,
+        control: true,
         command: process.execPath,
         args: [resolve(this.root, "connectors/remote-acp/proxy.mjs"), "--config", resolve(this.root, agent.config)],
       });
@@ -146,6 +147,11 @@ export class AgentRuntime {
     });
     this.queues.set(agentId, next.catch(() => {}));
     return next.finally(() => this.cancellations.delete(executionId));
+  }
+
+  controlRequest(agentId, method, params, timeoutMs) {
+    const agent = this.definition(agentId);
+    return this.client(agent).controlRequest(method, params, timeoutMs);
   }
 
   cancel(executionId) {
