@@ -15,13 +15,15 @@ export class AgentRuntime {
     promptIdleTimeoutMs = 600_000,
     promptAbsoluteTimeoutMs = 1_800_000,
     cancelGraceMs = 2_000,
+    descendantPollMs = 250,
+    descendantSweepGraceMs = 1_500,
   }) {
     this.root = root;
     this.agents = agents;
     this.onSession = onSession;
     this.onRequest = onRequest;
     this.onNotification = onNotification;
-    this.options = { requestTimeoutMs, promptIdleTimeoutMs, promptAbsoluteTimeoutMs, cancelGraceMs };
+    this.options = { requestTimeoutMs, promptIdleTimeoutMs, promptAbsoluteTimeoutMs, cancelGraceMs, descendantPollMs, descendantSweepGraceMs };
     this.clients = new Map();
     this.retiring = new Map();
     this.retirementFailures = [];

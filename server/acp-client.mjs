@@ -1,7 +1,35 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { redactError } from "./redact.mjs";
 
 const failure = (message, extra = {}) => Object.assign(new Error(redactError(message)), extra);
+const PROCESS_SNAPSHOT_TIMEOUT_MS = 3_000;
+const MIN_DESCENDANT_POLL_MS = 50;
+const DESCENDANT_WAIT_STEP_MS = 100;
+
+// Parse `ps -axo pid=,ppid=,pgid=,sess=,lstart=` output. `lstart` is the only
+// portable start marker available without platform APIs; it is compared before
+// every signal so a reused PID is never mistaken for the recorded process.
+export function parseProcessSnapshot(output) {
+  const processes = new Map();
+  for (const line of String(output ?? "").split("\n")) {
+    const match = line.match(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+    processes.set(pid, {
+      pid,
+      ppid: Number(match[2]),
+      pgid: Number(match[3]),
+      sid: Number(match[4]),
+      start: match[5],
+    });
+  }
+  return processes;
+}
+
+export function sameRecordedProcess(recorded, current) {
+  return Boolean(recorded && current && recorded.pid === current.pid && recorded.start === current.start);
+}
 
 export class AcpClient {
   constructor({
@@ -13,6 +41,8 @@ export class AcpClient {
     promptIdleTimeoutMs = 600_000,
     promptAbsoluteTimeoutMs = 1_800_000,
     cancelGraceMs = 2_000,
+    descendantPollMs = 250,
+    descendantSweepGraceMs = 1_500,
     onRequest = null,
     onNotification = null,
   }) {
@@ -24,6 +54,8 @@ export class AcpClient {
     this.promptIdleTimeoutMs = promptIdleTimeoutMs;
     this.promptAbsoluteTimeoutMs = promptAbsoluteTimeoutMs;
     this.cancelGraceMs = cancelGraceMs;
+    this.descendantPollMs = Math.max(MIN_DESCENDANT_POLL_MS, Number(descendantPollMs) || 250);
+    this.descendantSweepGraceMs = Math.max(DESCENDANT_WAIT_STEP_MS, Number(descendantSweepGraceMs) || 1_500);
     this.onRequest = onRequest;
     this.onNotification = onNotification;
     this.child = null;
@@ -36,6 +68,12 @@ export class AcpClient {
     this.stderr = "";
     this.startPromise = null;
     this.stopPromise = null;
+    this.descendants = new Map();
+    this.descendantTimer = null;
+    this.descendantSample = null;
+    this.descendantSweep = null;
+    this.descendantEpoch = 0;
+    this.descendantTracking = false;
   }
 
   #clearTimers(entry) {
@@ -61,6 +99,122 @@ export class AcpClient {
     }
   }
 
+  #beginDescendantTracking() {
+    if (process.platform === "win32" || !this.child?.pid) return;
+    this.#stopDescendantTracking();
+    this.descendants.clear();
+    this.descendantTracking = true;
+    this.descendantEpoch += 1;
+    const epoch = this.descendantEpoch;
+    const root = this.child.pid;
+    const sample = () => {
+      if (!this.descendantTracking || this.descendantEpoch !== epoch) return;
+      void this.#sampleDescendants(root, epoch);
+    };
+    this.descendantTimer = setInterval(sample, this.descendantPollMs);
+    this.descendantTimer.unref();
+    sample();
+  }
+
+  #stopDescendantTracking() {
+    this.descendantTracking = false;
+    this.descendantEpoch += 1;
+    if (this.descendantTimer) {
+      clearInterval(this.descendantTimer);
+      this.descendantTimer = null;
+    }
+  }
+
+  async #sampleDescendants(root, epoch) {
+    if (this.descendantSample) return this.descendantSample;
+    this.descendantSample = (async () => {
+      const snapshot = await this.#processSnapshot();
+      if (!snapshot || !this.descendantTracking || this.descendantEpoch !== epoch) return;
+      const children = new Map();
+      for (const entry of snapshot.values()) {
+        if (!children.has(entry.ppid)) children.set(entry.ppid, []);
+        children.get(entry.ppid).push(entry);
+      }
+      const queue = [root];
+      const seen = new Set([root]);
+      while (queue.length) {
+        const parent = queue.shift();
+        for (const child of children.get(parent) ?? []) {
+          if (seen.has(child.pid)) continue;
+          seen.add(child.pid);
+          this.descendants.set(child.pid, { ...child });
+          queue.push(child.pid);
+        }
+      }
+    })().catch(() => {}).finally(() => {
+      this.descendantSample = null;
+    });
+    return this.descendantSample;
+  }
+
+  #processSnapshot() {
+    return new Promise((resolveSnapshot) => {
+      execFile("ps", ["-axo", "pid=,ppid=,pgid=,sess=,lstart="], { timeout: PROCESS_SNAPSHOT_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => {
+        if (error) resolveSnapshot(null);
+        else resolveSnapshot(parseProcessSnapshot(stdout));
+      });
+    });
+  }
+
+  #sweepDescendants() {
+    if (this.descendantSweep) return this.descendantSweep;
+    this.descendantSweep = (async () => {
+      if (process.platform === "win32") return;
+      const recorded = [...this.descendants.values()].filter((entry) => entry.pid > 1 && entry.pid !== process.pid);
+      if (!recorded.length) return;
+      const signaled = await this.#signalRecorded(recorded, "SIGTERM");
+      if (!signaled.length) return;
+      const survivors = await this.#waitForRecordedGone(signaled, this.descendantSweepGraceMs);
+      if (!survivors.length) return;
+      const remaining = await this.#signalRecorded(survivors, "SIGKILL");
+      if (remaining.length) await this.#waitForRecordedGone(remaining, this.descendantSweepGraceMs);
+    })().catch(() => {}).finally(() => {
+      this.descendantSweep = null;
+      this.descendants.clear();
+    });
+    return this.descendantSweep;
+  }
+
+  async #signalRecorded(entries, signal) {
+    const snapshot = await this.#processSnapshot();
+    if (!snapshot) return [];
+    const signaled = [];
+    const groups = new Set();
+    for (const entry of entries) {
+      if (!sameRecordedProcess(entry, snapshot.get(entry.pid))) continue;
+      let delivered = false;
+      try {
+        process.kill(entry.pid, signal);
+        delivered = true;
+      } catch (error) {
+        if (error.code === "ESRCH") continue;
+      }
+      if (entry.pgid > 1 && entry.pgid === entry.pid && entry.pgid !== process.pid && !groups.has(entry.pgid)) {
+        groups.add(entry.pgid);
+        try { process.kill(-entry.pgid, signal); delivered = true; } catch {}
+      }
+      if (delivered) signaled.push(entry);
+    }
+    return signaled;
+  }
+
+  async #waitForRecordedGone(entries, timeoutMs) {
+    const deadline = Date.now() + timeoutMs;
+    let remaining = entries;
+    while (remaining.length && Date.now() < deadline) {
+      await new Promise((resolveWait) => setTimeout(resolveWait, DESCENDANT_WAIT_STEP_MS));
+      const snapshot = await this.#processSnapshot();
+      if (!snapshot) return remaining;
+      remaining = remaining.filter((entry) => sameRecordedProcess(entry, snapshot.get(entry.pid)));
+    }
+    return remaining;
+  }
+
   async start() {
     if (this.startPromise) return this.startPromise;
     this.startPromise = (async () => {
@@ -82,6 +236,7 @@ export class AcpClient {
         this.#rejectPending(failure(`ACP input failed: ${redactError(cause.message)}`, { dispatched: true }));
       });
       child.once("exit", (code) => {
+        this.#stopDescendantTracking();
         if (child.pid && process.platform !== "win32") {
           try { process.kill(-child.pid, "SIGTERM"); } catch (error) { if (error.code !== "ESRCH") throw error; }
           const cleanup = setTimeout(() => {
@@ -92,6 +247,7 @@ export class AcpClient {
         this.#rejectPending(failure(`ACP process exited (${code}): ${this.stderr}`, { dispatched: true }));
         if (this.child === child) this.child = null;
         this.startPromise = null;
+        void this.#sweepDescendants();
       });
       await this.request("initialize", {
         protocolVersion: 1,
@@ -231,6 +387,7 @@ export class AcpClient {
 
   async prompt(sessionId, text, attachments = []) {
     if (!this.child) throw failure("ACP client is not running.", { dispatched: false, prompt: true });
+    this.#beginDescendantTracking();
     const baseline = this.notifications.length;
     const id = this.nextId++;
     const promise = new Promise((resolve, reject) => {
@@ -259,7 +416,14 @@ export class AcpClient {
         .filter((entry) => entry.sessionId === sessionId && entry.update?.sessionUpdate === "agent_message_chunk")
         .map((entry) => entry.update.content?.text ?? "")
         .join("");
+      this.#stopDescendantTracking();
+      this.descendants.clear();
       return { answer, stopReason: result.stopReason };
+    } catch (error) {
+      // An abnormal end keeps the recorded descendants so stop/exit cleanup can
+      // sweep reparented tool processes that left the agent's process group.
+      this.#stopDescendantTracking();
+      throw error;
     } finally {
       this.notifications.length = 0;
     }
@@ -326,18 +490,24 @@ export class AcpClient {
     const child = this.child;
     this.child = null;
     this.startPromise = null;
+    this.#stopDescendantTracking();
     this.#rejectPending(failure("ACP client stopped.", { dispatched: true }));
-    if (!child || !child.pid || child.exitCode !== null || child.signalCode !== null) return;
-    const exited = new Promise((resolve) => child.once("exit", resolve));
-    const grace = (milliseconds) => new Promise((resolve) => {
-      const timer = setTimeout(resolve, milliseconds);
-      timer.unref();
-    });
-    this.#signal(child, "SIGTERM");
-    await Promise.race([exited, grace(2_000)]);
-    if (child.exitCode === null && child.signalCode === null) {
-      this.#signal(child, "SIGKILL");
+    if (child && child.pid && child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise((resolve) => child.once("exit", resolve));
+      const grace = (milliseconds) => new Promise((resolve) => {
+        const timer = setTimeout(resolve, milliseconds);
+        timer.unref();
+      });
+      this.#signal(child, "SIGTERM");
       await Promise.race([exited, grace(2_000)]);
+      if (child.exitCode === null && child.signalCode === null) {
+        this.#signal(child, "SIGKILL");
+        await Promise.race([exited, grace(2_000)]);
+      }
     }
+    // DSH and similar harnesses run tool processes in their own process group,
+    // so a group kill from the agent PID cannot reach them. Sweep the recorded
+    // descendants before reporting the client stopped.
+    await this.#sweepDescendants();
   }
 }

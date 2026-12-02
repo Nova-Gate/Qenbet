@@ -27,6 +27,8 @@ const approvalTimeoutMs = milliseconds("approval-timeout-ms", 600_000, 100);
 const requestTimeoutMs = milliseconds("request-timeout-ms", 120_000, 100);
 const promptIdleTimeoutMs = milliseconds("prompt-idle-timeout-ms", 600_000, 100);
 const promptAbsoluteTimeoutMs = milliseconds("prompt-absolute-timeout-ms", 1_800_000, 1_000);
+const descendantPollMs = milliseconds("descendant-poll-ms", 250, 50);
+const descendantSweepGraceMs = milliseconds("descendant-sweep-grace-ms", 1_500, 100);
 const shutdownGraceMs = milliseconds("shutdown-grace-ms", 5_000, 0);
 const shutdownDeadlineMs = milliseconds("shutdown-deadline-ms", 12_000, 1_000);
 if (shutdownDeadlineMs < shutdownGraceMs + 5_000) throw new Error("--shutdown-deadline-ms must exceed --shutdown-grace-ms by at least 5000 ms.");
@@ -40,6 +42,8 @@ const hub = new Hub({
   requestTimeoutMs,
   promptIdleTimeoutMs,
   promptAbsoluteTimeoutMs,
+  descendantPollMs,
+  descendantSweepGraceMs,
   shutdownGraceMs,
 });
 await hub.load();

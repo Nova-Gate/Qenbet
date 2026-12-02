@@ -290,6 +290,9 @@ try {
     "dsh-supervision-crash",
   );
   const failureChildPid = await waitForChildApproving(failureId, join(workspace, "failure-child.pid"));
+  // Let the descendant sampler observe the tool process before the external
+  // crash so the sweep has a recorded PID/start time to clean up.
+  await new Promise((resolveWait) => setTimeout(resolveWait, 1_500));
   const currentProviderPid = Number(await readFile(providerPidPath, "utf8"));
   assert.ok(currentProviderPid > 0);
   assert.notEqual(currentProviderPid, initialProviderPid, "Stop must start a fresh ACP process before crash acceptance");

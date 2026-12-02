@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Hub } from "../server/hub.mjs";
+import { parseProcessSnapshot, sameRecordedProcess } from "../server/acp-client.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const delay = (milliseconds) => new Promise((resolveWait) => setTimeout(resolveWait, milliseconds));
@@ -423,4 +424,92 @@ test("persisted OpenCode definitions migrate to local ACP or are marked misconfi
   const posted = await hub.post({ text: "@Migrated hello", clientMessageId: "migrated-turn" });
   const execution = await waitForStatus(hub, posted.executions[0].id, "completed");
   assert.ok(execution.resultMessageId);
+});
+
+test("process snapshots only match a recorded process with the same start time", () => {
+  const output = [
+    "  10     1    10    10 Wed Dec  2 11:33:55 2026  ",
+    "  11    10    11    11 Wed Dec  2 11:33:56 2026",
+    "not a process line",
+  ].join("\n");
+  const snapshot = parseProcessSnapshot(output);
+  assert.equal(snapshot.size, 2);
+  assert.deepEqual(snapshot.get(10), { pid: 10, ppid: 1, pgid: 10, sid: 10, start: "Wed Dec  2 11:33:55 2026" });
+  const recorded = snapshot.get(11);
+  assert.equal(sameRecordedProcess(recorded, snapshot.get(11)), true);
+  assert.equal(sameRecordedProcess(recorded, { ...snapshot.get(11), start: "Wed Dec  2 11:33:57 2026" }), false);
+  assert.equal(sameRecordedProcess(recorded, undefined), false);
+});
+
+test("a crashed harness has its reparented tool child swept without touching unrelated processes", { timeout: 30_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-descendant-"));
+  const agentPidPath = join(directory, "crash-agent.pid");
+  const childPidPath = join(directory, "crash-child.pid");
+  const harness = join(directory, "crash-harness.mjs");
+  await writeFile(harness, [
+    'import { spawn } from "node:child_process";',
+    'import { writeFileSync } from "node:fs";',
+    'import { createInterface } from "node:readline";',
+    `const agentPidPath = ${JSON.stringify(agentPidPath)};`,
+    `const childPidPath = ${JSON.stringify(childPidPath)};`,
+    "writeFileSync(agentPidPath, `${process.pid}\\n`);",
+    'const write = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\\n`);',
+    'createInterface({ input: process.stdin }).on("line", (line) => {',
+    "  const message = JSON.parse(line);",
+    '  if (message.method === "initialize") write({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });',
+    '  else if (message.method === "session/new") write({ id: message.id, result: { sessionId: "crash-session" } });',
+    '  else if (message.method === "session/prompt") {',
+    '    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" });',
+    "    child.unref();",
+    "    writeFileSync(childPidPath, `${child.pid}\\n`);",
+    "  }",
+    "});",
+  ].join("\n") + "\n", { mode: 0o755 });
+
+  const agent = {
+    id: "crash",
+    name: "Crash",
+    nodeId: "mac-mini",
+    transport: "local-acp",
+    command: process.execPath,
+    args: [harness],
+    env: {},
+    centralWorkspace: join(directory, "central"),
+    color: "yellow",
+    enabled: true,
+  };
+  const hub = new Hub({
+    root,
+    statePath: join(directory, "hub-state.json"),
+    agents: [agent],
+    promptIdleTimeoutMs: 60_000,
+    descendantPollMs: 100,
+    descendantSweepGraceMs: 200,
+    shutdownGraceMs: 500,
+  });
+  await hub.load();
+  const sibling = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  t.after(async () => {
+    try { process.kill(sibling.pid, "SIGKILL"); } catch {}
+    await hub.stop();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  const posted = await hub.post({ text: "@Crash hello", clientMessageId: "crash-descendant" });
+  const agentPid = await waitForPidFile(agentPidPath);
+  const childPid = await waitForPidFile(childPidPath);
+  const client = hub.runtime.clients.get(agent.id);
+  const sampleDeadline = Date.now() + 5_000;
+  while (!client?.descendants.has(childPid)) {
+    if (Date.now() > sampleDeadline) throw new Error("The descendant sampler never recorded the reparented tool child.");
+    await delay(25);
+  }
+  assert.equal(processAlive(sibling.pid), true);
+
+  process.kill(agentPid, "SIGKILL");
+  const execution = await waitForStatus(hub, posted.executions[0].id, "unknown");
+  assert.equal(execution.retrySafe, false);
+  assert.match(execution.error, /unknown/i);
+  await waitUntilGone(childPid, 8_000);
+  assert.equal(processAlive(sibling.pid), true, "the sweep signaled an unrelated process");
 });

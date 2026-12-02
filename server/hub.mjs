@@ -98,6 +98,8 @@ export class Hub {
     promptIdleTimeoutMs = 600_000,
     promptAbsoluteTimeoutMs = 1_800_000,
     cancelGraceMs = 2_000,
+    descendantPollMs = 250,
+    descendantSweepGraceMs = 1_500,
     attachmentTtlMs = 86_400_000,
     attachmentGcIntervalMs = 3_600_000,
   }) {
@@ -110,6 +112,8 @@ export class Hub {
     this.promptIdleTimeoutMs = promptIdleTimeoutMs;
     this.promptAbsoluteTimeoutMs = promptAbsoluteTimeoutMs;
     this.cancelGraceMs = cancelGraceMs;
+    this.descendantPollMs = descendantPollMs;
+    this.descendantSweepGraceMs = descendantSweepGraceMs;
     this.attachmentTtlMs = attachmentTtlMs;
     this.attachmentGcIntervalMs = attachmentGcIntervalMs;
     this.attachmentGcTimer = null;
@@ -235,6 +239,8 @@ export class Hub {
       promptIdleTimeoutMs: this.promptIdleTimeoutMs,
       promptAbsoluteTimeoutMs: this.promptAbsoluteTimeoutMs,
       cancelGraceMs: this.cancelGraceMs,
+      descendantPollMs: this.descendantPollMs,
+      descendantSweepGraceMs: this.descendantSweepGraceMs,
     });
     await mkdir(dirname(this.statePath), { recursive: true });
     await this.attachmentStore.init();
