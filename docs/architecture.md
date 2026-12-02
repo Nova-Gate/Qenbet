@@ -59,7 +59,7 @@ Owns:
 - Live browser updates over server-sent events.
 - Host-independent agent addressing.
 
-FILE-02 Phase 2C acceptance is complete (M2 closed); reusable teams and team mentions (TEAM-01) and persistent team tasks with exactly-once synthesis (TEAM-03) are implemented, while delegation and the task budget remain.
+FILE-02 Phase 2C acceptance is complete (M2 closed); reusable teams and team mentions (TEAM-01), persistent team tasks with exactly-once synthesis (TEAM-03), and controlled delegation (TEAM-02) are implemented, while the task budget remains.
 
 ### Execution-node connector
 
@@ -160,7 +160,8 @@ Implemented and tested:
 - Durable coalesced tool/plan progress with operation input/output, failure display, and execution-node labels on desktop and at 390 px.
 - Room-scoped `@everyone`, duplicate-post suppression, supervision, and restart recovery.
 - Reusable teams with a lead and explicit members, persistent state v9, team CRUD and collision validation, and longest-name team mentions that expand only to enabled members of the current room.
-- Persistent team tasks with one owner, status derived from root executions, exactly one Hub-composed synthesis in the originating room (reply links or redacted failure text), restart recovery and idempotent startup synthesis, active-team deletion blocking, room-deletion cleanup, and a task card at desktop and 390 px.
+- Persistent team tasks with one owner, status derived from all task executions, exactly one Hub-composed synthesis in the originating room (reply links or redacted failure text), restart recovery and idempotent startup synthesis, active-team deletion blocking, room-deletion cleanup, and a task card at desktop and 390 px.
+- Controlled delegation: line-start `@delegate @Agent: instruction` parsing with accepted-line stripping; queued children with parent/root/depth/delegatedBy/task/team provenance and instruction-only prompts (no root attachment re-delivery); depth/fan-out/task-turn/retarget/room-target policy with prompt-free rejection and one bounded warning per reply; nested child execution cards and indented task rows.
 - Deliberate attachment upload, integrity checks, retry-safe receipts, ACP delivery, verified downloads, mobile composition, and room-deletion cleanup.
 - DSH native file, text and model-confirmed image attachment, PDF workspace delivery with a hidden-marker read proof, completed tool-progress, replay-suppression, and post-restart session-recall acceptance (`npm run test:dsh`).
 - DSH native permission with enriched operation details, native `ask_user_question` form, active stop, `unknown` provider crash with reparented-descendant cleanup, and post-failure recovery acceptance (`npm run test:dsh-supervision`).
@@ -177,7 +178,7 @@ Known gaps (open):
 
 Not yet implemented:
 
-- Controlled delegation (TEAM-02) and the global anti-loop budget (TEAM-04).
+- The global anti-loop task budget (TEAM-04).
 - Physical Dell and MacBook enrollment.
 - Qoder as an optional second adapter (undocumented `--acp` flag, version-pinned CLI path); Hermes and Grok adapters.
 - Network user authentication and production hardening.

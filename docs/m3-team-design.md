@@ -1,6 +1,6 @@
 # M3 design — teams, tasks, delegation, and budget
 
-Status: **Slice 1 (TEAM-01, final at `1204b14`) and Slice 2 (TEAM-03 at `eab2567`) implemented.** TEAM-02 (delegation) and TEAM-04 (global budget) are designed here and remain planned. Slice 1 and Slice 2 move to Done only when the offline, UI, and Linux evidence recorded in `docs/requirements-matrix.md` passes; Slice 3–4 remain unimplemented.
+Status: **Slices 1–3 implemented:** TEAM-01 on `feat/m3-teams`, TEAM-03 on `feat/m3-tasks`, and TEAM-02 on `feat/m3-delegation` at `3aab02c`. TEAM-04 (global budget) is designed here and remains planned. Slices 1–3 move to Done only when the offline, UI, and Linux evidence recorded in `docs/requirements-matrix.md` passes; Slice 4 remains unimplemented.
 
 ## Scope and M3 exit gate
 
@@ -8,7 +8,7 @@ Requirements: TEAM-01, TEAM-02, TEAM-03, TEAM-04, all P1.
 
 The milestone is complete when a two-agent team completes a scripted coordinated task, delegation stays within policy, restart preserves task state, and a forced loop stops at the global budget without an extra model call.
 
-Slice 1 covers reusable teams and team mentions. Slice 2 adds persisted task state, one owner, derived status, deterministic synthesis, restart safety, and the task card. Neither slice parses delegation directives or enforces the task budget.
+Slice 1 covers reusable teams and team mentions. Slice 2 adds persisted task state, one owner, derived status, deterministic synthesis, restart safety, and the task card. Slice 3 adds controlled delegation with child executions and warnings. Slice 4 adds the task budget; no slice implements team-target delegation.
 
 ## State v9
 
@@ -51,7 +51,8 @@ State version **9** is additive from v8. Loading a v8 state yields safe defaults
       depth: number,                    // 0 at top level
       delegatedBy: string | null,       // agent ID that issued the delegation
       taskId: string | null,
-      teamId: string | null             // team mention that started the execution
+      teamId: string | null,            // team mention that started the execution
+      promptText: string | null         // delegated instruction; null uses the origin text
     }
   ]
 }
@@ -71,8 +72,8 @@ A team is a reusable named group with one lead and explicit members.
 
 ### Validation
 
-- `name` is required, trimmed, at most 60 characters, single-line (no interior CR/control characters), and case-insensitively unique among teams.
-- A team name cannot equal any agent name (case-insensitive) and cannot be the exact reserved mention `everyone`. A longer name such as `Everyone Crew` is allowed and resolves by longest match. Agent creation and rename apply the same collision rule in reverse, so the two namespaces never collide. Agent identity names and node IDs also reject interior CR/control characters.
+- `name` is required, trimmed, at most 60 characters, single-line, and case-insensitively unique among teams.
+- A team name cannot equal any agent name (case-insensitive) and cannot be the reserved mention `everyone`. Agent creation and rename apply the same collision rule in reverse, so the two namespaces never collide.
 - `leadAgentId` is required, must be a known agent, and must be in `memberIds`.
 - `memberIds` is required on create, must contain known agent IDs, is deduplicated in order, and cannot be empty.
 - `purpose` is optional, at most 240 characters, and defaults to `""`.
@@ -82,14 +83,12 @@ A team is a reusable named group with one lead and explicit members.
 
 ### Mention resolution
 
-Team mentions use the same start-of-message grammar as agent mentions. The resolver builds one consumption candidate list from all known team names (enabled and disabled) and all known agent names, but expands only enabled members of the current room. It repeatedly takes the longest matching name that ends at a word boundary, consumes it, and skips punctuation/whitespace before the next `@`.
+Team mentions use the same start-of-message grammar as agent mentions. The resolver builds one candidate list from enabled teams and enabled room members, then repeatedly takes the longest matching name that ends at a word boundary, consumes it, and skips punctuation/whitespace before the next `@`.
 
-- The longest team/agent candidate is evaluated before the `@everyone` keyword; only a standalone word-boundary `@everyone` whose length is not extended by a team/agent name selects the whole room. `@Everyone Crew` therefore addresses the team, while `@everyone` and `@everyone status` remain the keyword.
-- A matched target that is disabled or outside the room consumes the token, contributes zero recipients, and never falls through to the keyword or a shorter name. This includes a disabled team named `Everyone Crew` and a disabled agent named `Everyone Bot`.
-- An enabled team expands to the intersection of its members, enabled agents, and the current room's members.
+- A team expands to the intersection of its members, enabled agents, and the current room's members. Disabled teams are not mentionable.
 - Explicit agent mentions and team expansions are deduplicated while preserving first-selected order.
 - A team with zero enabled room members is still consumed but contributes no recipients; the message posts without execution.
-- `@everyone` keeps its existing room-member meaning and consumes no team. A bare keyword still wins over an exact same-length candidate such as an agent named `Everyone`.
+- `@everyone` keeps its existing room-member meaning and consumes no team.
 - The existing six-recipient cap applies after expansion and deduplication; exceeding it returns the existing actionable `409` and starts no work.
 - Team `teamId` is recorded on executions created by that request. If multiple teams are mentioned, the first mentioned team that contains an agent annotates that agent's execution.
 
@@ -117,7 +116,7 @@ Snapshot limits:
 ### UI
 
 - The mention row renders team chips before agent chips. A chip appears only when the team is enabled and at least one of its members is an enabled member of the current room. Clicking inserts `@TeamName`.
-- The execution directory gains a Teams section: count, create button, and one row per team showing name, member count, lead, and enabled/disabled state. Clicking the row address control (or a mention chip) inserts `@TeamName`.
+- The execution directory gains a Teams section: count, create button, and one row per team showing name, member count, lead, and enabled/disabled state.
 - The team dialog edits name, purpose, lead (all agents, including disabled ones), member checkboxes, and the enabled flag. The dialog auto-checks a newly selected lead and refuses to submit when the lead is not checked. Delete requires confirmation and states that agents/history are preserved.
 - Layout reuses the existing management dialog and member-option styles; at 390 px the dialog fits the viewport and member options collapse to one column.
 
@@ -139,16 +138,16 @@ A team mention starts one task. The task is persisted with the originating messa
 
 - **Creation:** exactly one task is created when a request contains a team mention that contributes at least one recipient. Multiple team mentions select the first mentioned team whose expansion contributes a recipient. No task is created when the request has no recipients, when no mentioned team contributes a recipient, or on an idempotent duplicate.
 - **Owner:** the lead when it is enabled and in the room; otherwise the first expanded room member. Exactly one owner per task; the owner is never empty while a task exists.
-- **Status:** derived from root executions in this precedence: any unknown → unknown; else any interrupted → interrupted; else any failed → failed; else waiting → waiting; else running → running; else queued → queued; else completed. A missing root execution derives unknown. `completedAt` is set only when every root is terminal.
-- **Synthesis:** when the last child reaches a terminal state, the Hub posts exactly one deterministic synthesis message in the originating room. It lists each execution's agent, status, and either its reply message ID or a bounded redacted failure text, and names the owner. The message carries `taskId`, `originId` equal to the originating message, `authorType: "system"`, and a bounded body with no workspace paths.
-- **Exactly once:** synthesis is guarded by `synthesisMessageId` and an in-process synthesizing set; the message and task pointer are persisted in one save. Restart scans all-terminal tasks without synthesis and posts once, first adopting any existing `taskId` synthesis message. A failed save rolls back both the message and the pointer.
-- **Team deletion:** blocked with `409` while any root execution of a task for that team is active. Once terminal, the team may be deleted; the task and synthesis remain with the `teamName` snapshot.
+- **Status:** derived from every task execution (roots plus delegated descendants) in this precedence: any unknown → unknown; else any interrupted → interrupted; else any failed → failed; else waiting → waiting; else running → running; else queued → queued; else completed. `completedAt` is set only when every task execution is terminal.
+- **Synthesis:** when the last task execution reaches a terminal state, the Hub posts exactly one deterministic synthesis message in the originating room. It lists every execution's agent, depth, status, and either its reply message ID or a bounded redacted failure text, and names the owner. The message carries `taskId`, `originId` equal to the originating message, `authorType: "system"`, and a bounded body with no workspace paths.
+- **Exactly once:** synthesis is guarded by `synthesisMessageId` and an in-process synthesizing set; the message and task pointer are persisted in one save. Delegation-warning system messages are explicitly excluded when adopting an existing synthesis message. Restart scans all-terminal tasks without synthesis and posts once. A failed save rolls back both the message and the pointer.
+- **Team deletion:** blocked with `409` while any execution of a task for that team is active. Once terminal, the team may be deleted; the task and synthesis remain with the `teamName` snapshot.
 - Deleting a room deletes its tasks and synthesis messages with the rest of the room history.
-- The UI adds a task card under the originating user message with team/status, owner, one row per root execution with its status and reply jump, and the synthesis text.
+- The UI adds a task card under the originating user message with team/status, owner, one row per task execution (children indented with a parent jump), and the synthesis text.
 
-Known limitation: a safe retry of a failed root execution creates a new execution outside `rootExecutionIds`; the task and its already-posted synthesis remain historical. Reopening tasks on retry is a later decision.
+Known limitation: a safe retry of a failed root or delegated child creates a new execution outside the task's execution set; the task and its already-posted synthesis remain historical. Reopening tasks on retry is a later decision.
 
-## Delegation (TEAM-02, Slice 3)
+## Delegation (TEAM-02, Slice 3, implemented)
 
 An agent reply may carry explicit line-start directives:
 
@@ -156,16 +155,20 @@ An agent reply may carry explicit line-start directives:
 @delegate @AgentName: instruction
 ```
 
-- Directives must start a line. At most three directives per reply. They are removed from the visible reply text after parsing.
-- Each directive creates a child execution with `parentExecutionId`, `rootOriginId` equal to the chain root, `depth = parent.depth + 1`, `delegatedBy = parent.agentId`, and the same `taskId`/`teamId` when present.
+- Directives must be the first non-whitespace content of a line and have the form `@delegate @Name: instruction`. Ordinary prose mentions do not match. At most three directives are accepted per reply; excess directives are rejected and left visible.
+- Accepted directive lines are removed from the visible reply text. If every directive is rejected, the visible text is unchanged. If stripping leaves no text, the reply says `Delegated to <names>.`.
+- Each accepted directive creates a child execution through the normal queue/save/run path with `parentExecutionId`, `rootOriginId` equal to the chain root, `depth = parent.depth + 1`, `delegatedBy = parent.agentId`, the same `taskId`/`teamId`, `agentId` equal to the resolved target, and `promptText` equal to the instruction. `execute()` uses `promptText ?? origin.text`, and a child never receives the root user's attachments.
+- The child reply returns to the originating room with the root message's `originId`, so it stays attributable to the task while retaining its own agent and node identity.
 - Policy:
   - maximum depth 2 (top-level = 0);
-  - maximum fan-out 3 children per execution;
-  - maximum 6 total task turns (top-level + children);
+  - maximum 3 children per parent execution;
+  - maximum 6 total task turns (top-level + children), counted from persisted task executions;
   - no re-targeting an agent already present in the same chain;
-  - target must be an enabled room member; unknown, disabled, out-of-room, or duplicate targets are rejected.
-- An over-policy directive stops before any model call and records one actionable system warning event; other valid directives in the same reply may still run. A reply with only rejected directives keeps its visible text.
-- Child execution links are shown on the parent execution and in the task card.
+  - target must be an enabled member of the current room by exact case-insensitive agent name; unknown, disabled, out-of-room, ambiguous, or duplicate targets are rejected.
+- Every rejection stops before any model call. Each reply with rejections posts one bounded system warning message listing the rejected targets and reasons, with no raw workspace paths. Other valid directives in the same reply still run.
+- Warnings carry `taskId` when present but are marked `delegationWarning` and are never adopted as the task synthesis.
+- Child execution links are shown nested on the parent execution and in the task card, with depth and reply/parent jumps.
+- Restart preserves parent/root/task links; unfinished children recover `unknown`, task status re-derives, and synthesis stays exactly once.
 
 ## Global budget and anti-loop (TEAM-04, Slice 4)
 
@@ -186,12 +189,12 @@ An agent reply may carry explicit line-start directives:
 
 | Slice | Requirements | Contents | Exit evidence |
 |---|---|---|---|
-| 1 | TEAM-01 | State v9 foundation, teams model/CRUD, name and mention validation, team expansion, team chips and management UI, review hardening (`@everyone`-prefixed names, retry provenance, control characters, row address) | Offline team CRUD/validation/mention/limits/retry tests; UI desktop and 390 px; Linux `node:22` suite; check |
+| 1 | TEAM-01 | State v9 foundation, teams model/CRUD, name and mention validation, team expansion, team chips and management UI | Offline team CRUD/validation/mention/limits tests; UI desktop and 390 px; Linux `node:22` suite; check |
 | 2 | TEAM-03 | Task creation on team mention, owner, derived status, deterministic synthesis, restart safety, task card | Scripted two-agent team task completes with one synthesis; restart preserves task state |
 | 3 | TEAM-02 | Directive parser/stripping, child executions, policy limits, warnings, parent/child UI | Scripted delegation within policy; over-policy stops before a model call |
 | 4 | TEAM-04 | Persisted per-task budget, charge-before-dispatch, forced-loop stop, existing `@everyone` behavior | Forced chain stops at exactly six turns with one warning |
 
-Slices 1 and 2 are implemented; slices 3 and 4 are planned.
+Slices 1–3 are implemented; slice 4 is planned.
 
 ## Tests
 
@@ -202,10 +205,6 @@ Slice 1 offline:
 - Case-insensitive duplicate team names and agent/team name collisions in both directions (create, rename agent, rename team).
 - Longest-name mention wins between overlapping team and agent names; team expansion is room-filtered, enabled-only, deduplicated with explicit mentions, and consumes punctuation correctly.
 - A team with zero enabled room members yields no recipients; a disabled team is not mentionable.
-- An `@everyone`-prefixed team name (`Everyone Crew`) addresses only its enabled room members; bare word-boundary `@everyone` still addresses the room.
-- A disabled `Everyone Crew` team, a disabled `Everyone Bot` agent, and a normal disabled team name are consumed with zero recipients, create no executions, and do not broadcast; bare `@everyone` and ordinary names are unaffected.
-- Interior CR/control characters are rejected in team names and agent name/node identity.
-- A retried execution preserves `rootOriginId`, parent/depth/delegator, taskId, teamId, and promptText.
 - Executions started by a team mention carry `teamId`, `rootOriginId`, and `depth: 0`.
 - A team expansion over six recipients returns `409` and creates no message or execution.
 - Removing a team lead disables the team; team state survives restart.
@@ -213,7 +212,6 @@ Slice 1 offline:
 Slice 1 UI:
 
 - Team chip appears only with an enabled room member, inserts the mention, and survives edit.
-- The team-row address control inserts the mention without throwing.
 - Team dialog create/edit/delete, lead/member checkboxes, viewport fit at desktop and 390 px.
 - No browser runtime exceptions or horizontal overflow.
 
@@ -232,16 +230,28 @@ Slice 2 UI:
 - Task card under the originating message shows team, derived status, owner, root status/reply link, and synthesis.
 - Desktop and 390 px fit with no overflow or runtime exceptions.
 
-Slices 3–4 add delegation-policy and forced-loop tests described above.
+Slice 3 offline:
+
+- A scripted delegation creates a linked child with parent/root/depth/delegatedBy/task/team provenance, runs only after the parent reply is saved, waits for the child, and synthesizes once including both executions.
+- Depth 2 rejects a third-level delegation; fan-out accepts three and rejects a fourth; a six-root task rejects every child at the task-turn cap. Each rejection is proven prompt-free via the fake harness event log.
+- Unknown, disabled, out-of-room, duplicate, and chain-retarget targets are rejected with one bounded warning per reply and no model call; all-rejected replies keep their visible text.
+- Mixed valid and rejected directives strip accepted lines, keep rejected lines, and run valid children.
+- A child receives only its `promptText`; root attachments are not re-delivered.
+- Restart preserves parent/depth/task links, recovers unfinished children as unknown, and synthesizes once across repeated loads.
+
+Slice 3 UI:
+
+- Delegated child executions render nested on the parent and as indented task-card rows with parent/reply jumps.
+- The delegation warning renders as a system message; task totals include children; desktop and 390 px fit without overflow.
 
 ## Open decisions
 
 1. ~~Should a team mention with zero enabled room members post a warning, or stay silent?~~ Decided: silent, and no task is created because the team contributes no recipient.
-2. ~~Should deleting a team be blocked while a task from that team is active?~~ Decided: block while any root execution is active; allow after terminal and keep the task/teamName snapshot.
+2. ~~Should deleting a team be blocked while a task from that team is active?~~ Decided: block while any execution of the task is active; allow after terminal and keep the task/teamName snapshot.
 3. Should synthesis include raw child reply text in the card, or only a link and a short status? Implemented: reply ID in the synthesis plus a reply jump in the card, with redacted failure text when no reply exists.
-4. Should delegation directive names use exact agent names only, or allow team names to delegate to a team? The design assumes agents only; a team target could be a Slice 4 extension.
+4. ~~Should delegation directive names use exact agent names only, or allow team names to delegate to a team?~~ Decided for Slice 3: exact enabled agent names only; team-target delegation is not implemented.
 5. Should the task budget count user-initiated top-level turns or only delegated turns? The design charges every task turn, including the top-level ones, so the six-turn cap is absolute.
-6. Should a safe retry of a failed root reopen or extend its task? Not implemented; the task and its posted synthesis remain historical.
+6. Should a safe retry of a failed root or delegated child reopen or extend its task? Not implemented; the task and its posted synthesis remain historical.
 
 ## Non-goals
 
