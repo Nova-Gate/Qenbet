@@ -59,7 +59,7 @@ Owns:
 - Live browser updates over server-sent events.
 - Host-independent agent addressing.
 
-It does not yet own the Phase 2C acceptance sweep, autonomous delegation, or reusable teams.
+FILE-02 Phase 2C acceptance is complete (M2 closed); autonomous delegation and reusable teams remain.
 
 ### Execution-node connector
 
@@ -111,7 +111,7 @@ The Army room is global and always addresses every enabled agent. Project rooms 
 9. ACP `session/update` notifications are handled sequentially and bound to the active execution/session; session-load replay is drained before activation. Tool calls and plans persist as coalesced, redacted execution events with Hub-assigned node IDs, and `prompt` waits for event persistence before returning. ACP `session/request_permission` requests pause the execution as `waiting` and appear in the originating room with the complete sanitized operation snapshot. When a harness sends only a tool-call ID, the Hub enriches the decision from the recorded tool progress for that call. The browser renders commands, raw input, paths/locations, content, and diffs as text before Mo selects an option. ACP `elicitation/create` form questions use the same room and execution binding; structured answers, decline, and cancel return to the native session. Rejection, expiry, stop, and provider failure produce explicit terminal records.
 10. Replies return to the originating room with author, origin, and execution-node identity.
 11. Saved session IDs and attachment metadata are reused after application restart; downloads verify the bytes again, and room deletion removes that room's attachment receipts and files.
-12. Prepare, prompt, collect, bind, and cleanup all run inside the per-agent queue, so a later turn cannot quarantine or read files before the earlier turn finishes delivery. At turn start the Hub prunes `generated-stale` (UUID directories only, older than 7 days or beyond 100 entries), fails the turn if `<workspace>/outbox/` is a non-empty directory without the `.qenbet-outbox` marker, and quarantines marked leftovers to `<state>/generated-stale/<executionId>/`. On completion it validates the outbox, copies valid regular files into the UUID store with streamed SHA-256 (opened non-blocking with `O_NOFOLLOW` and checked against the earlier `lstat` identity/size), binds generated attachments to the reply, removes delivered sources, and records a bounded warning event plus a short room message for rejected entries; prepare/cleanup failures use fixed path-free messages with outbox-relative paths. Failed/interrupted/unknown turns deliver nothing and leave the outbox for the next quarantine. `GET /api/attachments/:id/preview` returns at most 4096 bytes of text-like content as `text/plain`; generated cards render a `GENERATED` badge, lazy image thumbnail, and plain-text preview. The remote connector pull is Phase 2.
+12. Prepare, prompt, collect, bind, and cleanup all run inside the per-agent queue, so a later turn cannot quarantine or read files before the earlier turn finishes delivery. At turn start the Hub prunes `generated-stale` (UUID directories only, older than 7 days or beyond 100 entries), fails the turn if `<workspace>/outbox/` is a non-empty directory without the `.qenbet-outbox` marker, and quarantines marked leftovers to `<state>/generated-stale/<executionId>/`. On completion it validates the outbox, copies valid regular files into the UUID store with streamed SHA-256 (opened non-blocking with `O_NOFOLLOW` and checked against the earlier `lstat` identity/size), binds generated attachments to the reply, removes delivered sources, and records a bounded warning event plus a short room message for rejected entries; prepare/cleanup failures use fixed path-free messages with outbox-relative paths. Failed/interrupted/unknown turns deliver nothing and leave the outbox for the next quarantine. `GET /api/attachments/:id/preview` returns at most 4096 bytes of text-like content as `text/plain`; generated cards render a `GENERATED` badge, lazy image thumbnail, and plain-text preview. The remote connector pull is implemented (Phase 2A/2B) and Phase 2C-accepted.
 
 A repeated client message ID returns the original receipt and starts no new execution. Automatic recovery of an interrupted active turn is not implemented and must not be assumed safe. The DSH acceptance covers native file and image delivery, session resume, detailed permission approval, a native form question, active stop, an `unknown` provider crash with reparented-descendant cleanup, and subsequent execution in the same native session.
 
@@ -171,12 +171,11 @@ Known gaps (open):
 
 - A remote agent's `session/new` and `session/load` receive the Hub-side workspace path as `cwd`; the connector passes it through unchanged, so the first real remote harness would be handed a Mac mini path.
 - Descendant cleanup needs a compatible `ps`; on a stripped host (for example BusyBox) `/api/health` reports `descendantCleanup: unavailable` and reparented children may survive a hard crash.
-- FILE-02 Phase 2A remote pull and Phase 2B failure/race/restart hardening are implemented at `792e6bc`; the Phase 2C independent acceptance sweep remains. A Phase 1 stop landing inside source cleanup can remove outbox copies before the final no-publish guard, so the generated copies can be lost; this documented limitation is unchanged.
+- FILE-02 Phase 2A remote pull and Phase 2B failure/race/restart hardening are implemented at `792e6bc`, and the independent Phase 2C sweep at `98c7f51` accepted every gate (REAL-SUP via the recorded harness-only `xdf` prompt accommodation), so FILE-02 is Done. A Phase 1 stop landing inside source cleanup can remove outbox copies before the final no-publish guard, so the generated copies can be lost; this documented limitation is unchanged.
 
 Not yet implemented:
 
 - Reusable teams and controlled delegation, including per-task owner attribution (TEAM-03).
 - Physical Dell and MacBook enrollment.
 - Qoder as an optional second adapter (undocumented `--acp` flag, version-pinned CLI path); Hermes and Grok adapters.
-- The Phase 2C FILE-02 acceptance sweep.
 - Network user authentication and production hardening.
