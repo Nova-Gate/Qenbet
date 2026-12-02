@@ -125,8 +125,9 @@ test("a pre-dispatch failure is failed, not unknown", { timeout: 20_000 }, async
     id: "broken",
     name: "Broken",
     nodeId: "mac-mini",
-    transport: "local-opencode",
-    command: join(directoryPath, "missing-opencode-binary"),
+    transport: "local-acp",
+    command: join(directoryPath, "missing-harness-binary"),
+    args: [],
     centralWorkspace: join(directoryPath, "central"),
     color: "yellow",
     enabled: true,
@@ -286,8 +287,9 @@ test("a session-request timeout retires the wedged client", { timeout: 20_000 },
       id: "silent",
       name: "Silent",
       nodeId: "mac-mini",
-      transport: "local-opencode",
+      transport: "local-acp",
       command: silent,
+      args: [],
       centralWorkspace: join(directory, "central"),
       color: "yellow",
       enabled: true,
@@ -370,4 +372,55 @@ test("shutdown awaits an in-flight client retirement and leaves no orphan", { ti
   const waited = Date.now() - started;
   assert.equal(processAlive(pid), false, "shutdown returned while the retiring child was still alive");
   assert.ok(waited >= 1_000, `shutdown did not wait for the retirement (${waited} ms)`);
+});
+
+test("persisted OpenCode definitions migrate to local ACP or are marked misconfigured without crashing startup", { timeout: 30_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-migration-"));
+  const harness = join(root, "connectors/remote-acp/fake-harness.mjs");
+  const workspace = join(directory, "migrated-workspace");
+  const agentState = join(directory, "migrated-state");
+  const wrapper = join(directory, "migrated-harness.sh");
+  await writeFile(wrapper, [
+    "#!/bin/sh",
+    "export QENBET_NODE_ID=mac-mini",
+    "export QENBET_AGENT_TITLE=Migrated",
+    `export QENBET_WORKSPACE=${JSON.stringify(workspace)}`,
+    `export QENBET_STATE_ROOT=${JSON.stringify(agentState)}`,
+    `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(harness)} "$@"`,
+  ].join("\n") + "\n", { mode: 0o755 });
+  const statePath = join(directory, "hub-state.json");
+  await writeFile(statePath, `${JSON.stringify({
+    version: 7,
+    rooms: [{ id: "army", name: "Army", purpose: "Army", global: true, agentIds: [] }],
+    agentDefinitions: [
+      { id: "migrated", name: "Migrated", nodeId: "mac-mini", transport: "local-opencode", command: wrapper, centralWorkspace: join(directory, "central"), color: "yellow", enabled: true },
+      { id: "orphaned", name: "Orphaned", nodeId: "mac-mini", transport: "local-opencode", color: "pink", enabled: true },
+    ],
+    messages: [],
+    executions: [],
+    approvals: [],
+  })}\n`);
+  const hub = new Hub({ root, statePath, agents: [], shutdownGraceMs: 500 });
+  await hub.load();
+  t.after(async () => { await hub.stop(); await rm(directory, { recursive: true, force: true }); });
+
+  const migrated = hub.state.agentDefinitions.find((agent) => agent.id === "migrated");
+  assert.equal(migrated.transport, "local-acp");
+  assert.deepEqual(migrated.args, ["acp"]);
+  assert.deepEqual(migrated.env, {});
+  assert.equal(migrated.centralWorkspace, join(directory, "central"));
+  assert.equal(hub.state.agents.find((agent) => agent.id === "migrated").health.status, "unknown");
+
+  const orphaned = hub.state.agentDefinitions.find((agent) => agent.id === "orphaned");
+  assert.equal(orphaned.transport, "local-acp");
+  assert.equal(orphaned.command, "");
+  const orphanedHealth = hub.state.agents.find((agent) => agent.id === "orphaned").health;
+  assert.equal(orphanedHealth.status, "misconfigured");
+  assert.match(orphanedHealth.error, /retired OpenCode/);
+
+  const health = await hub.testAgent("migrated");
+  assert.equal(health.status, "available", JSON.stringify(health));
+  const posted = await hub.post({ text: "@Migrated hello", clientMessageId: "migrated-turn" });
+  const execution = await waitForStatus(hub, posted.executions[0].id, "completed");
+  assert.ok(execution.resultMessageId);
 });

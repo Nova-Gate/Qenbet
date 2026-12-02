@@ -51,13 +51,6 @@ export class AgentRuntime {
         command: process.execPath,
         args: [resolve(this.root, "connectors/remote-acp/proxy.mjs"), "--config", resolve(this.root, agent.config)],
       });
-    } else if (agent.transport === "local-opencode") {
-      client = new AcpClient({
-        ...common,
-        command: agent.command,
-        args: ["acp"],
-        cwd: this.workspace(agent),
-      });
     } else if (agent.transport === "local-acp") {
       client = new AcpClient({
         ...common,
