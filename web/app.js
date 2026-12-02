@@ -563,7 +563,16 @@ function collectEnvironment() {
   return env;
 }
 
-const TRANSPORT_LABELS = { "local-fake": "local-fake", "local-opencode": "opencode", "local-acp": "custom-acp", "remote-acp": "remote-acp" };
+const TRANSPORT_LABELS = { "local-fake": "local-fake", "local-acp": "custom-acp", "remote-acp": "remote-acp" };
+const DSH_PRESET = {
+  command: "/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness",
+  args: [
+    "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js",
+    "--profile",
+    "acp",
+  ],
+  env: { ELECTRON_RUN_AS_NODE: "1" },
+};
 
 function openAgentDialog(agent = null) {
   const dialog = document.querySelector("#agent-dialog");
@@ -835,23 +844,23 @@ document.querySelector("#delete-room-button").addEventListener("click", async ()
 function updateTransportFields() {
   const transport = document.querySelector("#agent-transport").value;
   const local = transport === "local-fake";
-  const opencode = transport === "local-opencode";
   const acp = transport === "local-acp";
   const remote = transport === "remote-acp";
-  const command = opencode || acp;
+  const command = acp;
   document.querySelector("#local-agent-fields").hidden = !local;
-  document.querySelector("#opencode-agent-fields").hidden = !command;
+  document.querySelector("#harness-command-fields").hidden = !command;
+  document.querySelector("#acp-preset-fields").hidden = !acp;
   document.querySelector("#acp-args-fields").hidden = !acp;
   document.querySelector("#acp-env-fields").hidden = !acp;
   document.querySelector("#remote-agent-fields").hidden = !remote;
   document.querySelector("#agent-workspace").required = local;
   document.querySelector("#agent-state").required = local;
   document.querySelector("#agent-command").required = command;
-  document.querySelector("#agent-central-workspace").required = opencode || acp;
+  document.querySelector("#agent-central-workspace").required = acp;
   document.querySelector("#agent-config").required = remote;
-  document.querySelector("#command-label").textContent = acp ? "Command" : "OpenCode CLI path";
-  document.querySelector("#agent-command").placeholder = acp ? "/path/to/harness or name on PATH" : "/full/path/to/opencode-cli";
-  document.querySelector("#central-workspace-label").textContent = acp ? "ACP workspace" : opencode ? "OpenCode workspace" : "Central workspace";
+  document.querySelector("#command-label").textContent = "Command";
+  document.querySelector("#agent-command").placeholder = "/path/to/harness or name on PATH";
+  document.querySelector("#central-workspace-label").textContent = acp ? "ACP workspace" : "Central workspace";
   if (!document.querySelector("#agent-id").value && local && !document.querySelector("#agent-workspace").value) {
     const suffix = crypto.randomUUID().slice(0, 8);
     document.querySelector("#agent-workspace").value = `runtime/hub/agents/${suffix}-workspace`;
@@ -860,9 +869,26 @@ function updateTransportFields() {
   }
   updateArgumentsPreview();
 }
+function applyDshPreset() {
+  document.querySelector("#agent-transport").value = "local-acp";
+  document.querySelector("#agent-transport").dispatchEvent(new Event("change"));
+  document.querySelector("#agent-command").value = DSH_PRESET.command;
+  const argsField = document.querySelector("#agent-acp-args");
+  argsField.value = formatArguments(DSH_PRESET.args);
+  argsField.dispatchEvent(new Event("input"));
+  const rows = [...document.querySelectorAll("#acp-env-rows .env-row")];
+  const known = new Set(rows.map((row) => row.querySelector("input").value.trim()));
+  const missing = Object.entries(DSH_PRESET.env).filter(([name]) => !known.has(name));
+  if (missing.length) {
+    document.querySelector("#acp-env-rows").prepend(...missing.map(([name, value]) => environmentRow(name, value)));
+  }
+  if (!document.querySelector("#agent-name-input").value.trim()) document.querySelector("#agent-name-input").value = "DeepSeek Harness";
+  if (!document.querySelector("#agent-node-input").value.trim()) document.querySelector("#agent-node-input").value = "mac-mini";
+  updateArgumentsPreview();
+}
 document.querySelector("#agent-transport").addEventListener("change", () => {
   const transport = document.querySelector("#agent-transport").value;
-  if (!document.querySelector("#agent-id").value && (transport === "local-opencode" || transport === "local-acp")) {
+  if (!document.querySelector("#agent-id").value && transport === "local-acp") {
     document.querySelector("#agent-central-workspace").value = "";
   }
   updateTransportFields();
@@ -885,6 +911,7 @@ function updateArgumentsPreview() {
   }
 }
 document.querySelector("#agent-acp-args").addEventListener("input", updateArgumentsPreview);
+document.querySelector("#dsh-preset-button").addEventListener("click", applyDshPreset);
 document.querySelector("#acp-env-add").addEventListener("click", addEnvironmentRow);
 document.querySelector("#add-agent-button").addEventListener("click", () => openAgentDialog());
 

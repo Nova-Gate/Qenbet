@@ -297,20 +297,28 @@ try {
   await cdp.evaluate(`(() => {
     document.querySelector('#agent-name-input').value = 'Browser Helper';
     document.querySelector('#agent-node-input').value = 'mac-mini';
-    document.querySelector('#agent-transport').value = 'local-opencode';
-    document.querySelector('#agent-transport').dispatchEvent(new Event('change'));
-  })()`);
-  const opencodeFields = await cdp.evaluate(`!document.querySelector('#opencode-agent-fields').hidden && document.querySelector('#agent-command').required && document.querySelector('#agent-central-workspace').required && document.querySelector('#central-workspace-label').textContent === 'OpenCode workspace'`);
-  if (!opencodeFields) throw new Error("OpenCode agent form acceptance failed");
-  await cdp.evaluate(`(() => {
     document.querySelector('#agent-transport').value = 'local-acp';
     document.querySelector('#agent-transport').dispatchEvent(new Event('change'));
+    document.querySelector('#dsh-preset-button').click();
+  })()`);
+  const dshPreset = await cdp.evaluate(`({
+    commandVisible: !document.querySelector('#harness-command-fields').hidden,
+    presetVisible: !document.querySelector('#acp-preset-fields').hidden,
+    commandRequired: document.querySelector('#agent-command').required,
+    workspaceRequired: document.querySelector('#agent-central-workspace').required,
+    commandLabel: document.querySelector('#command-label').textContent === 'Command',
+    workspaceLabel: document.querySelector('#central-workspace-label').textContent === 'ACP workspace',
+    command: document.querySelector('#agent-command').value,
+    preview: document.querySelector('#acp-args-preview').textContent,
+    envRows: [...document.querySelectorAll('#acp-env-rows .env-row')].map((row) => [...row.querySelectorAll('input')].map((input) => input.value))
+  })`);
+  const expectedCommand = '/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness';
+  if (!dshPreset.commandVisible || !dshPreset.presetVisible || !dshPreset.commandRequired || !dshPreset.workspaceRequired || !dshPreset.commandLabel || !dshPreset.workspaceLabel || dshPreset.command !== expectedCommand || dshPreset.preview !== '3 arguments' || dshPreset.envRows.length !== 1 || dshPreset.envRows[0][0] !== 'ELECTRON_RUN_AS_NODE' || dshPreset.envRows[0][1] !== '1') {
+    throw new Error(`DSH preset agent form acceptance failed: ${JSON.stringify(dshPreset)}`);
+  }
+  await cdp.evaluate(`(() => {
     document.querySelector('#agent-acp-args').value = '"quoted value" --flag';
     document.querySelector('#agent-acp-args').dispatchEvent(new Event('input'));
-    document.querySelector('#acp-env-add').click();
-    const inputs = document.querySelectorAll('#acp-env-rows .env-row input');
-    inputs[0].value = 'ELECTRON_RUN_AS_NODE';
-    inputs[1].value = '1';
   })()`);
   const customAcpForm = await cdp.evaluate(`({
     argsVisible: !document.querySelector('#acp-args-fields').hidden,
