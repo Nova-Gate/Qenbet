@@ -1,10 +1,24 @@
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { dirname, extname, isAbsolute, join, resolve, sep } from "node:path";
 import { attachmentName, mediaTypeAllows, MAX_ATTACHMENT_BYTES } from "./attachments.mjs";
 import { MAX_GENERATED_FILES, MAX_GENERATED_TOTAL_BYTES } from "./generated-files.mjs";
 
 const UUID = /^[-a-f0-9]{36}$/;
 const SHA256 = /^[a-f0-9]{64}$/i;
 const MAX_WARNINGS = 50;
+
+function uniqueDisplayName(name, used) {
+  if (!used.has(name.toLowerCase())) return name;
+  const ext = extname(name);
+  const base = name.slice(0, name.length - ext.length);
+  let suffix = 2;
+  let candidate;
+  do {
+    const marker = `-${suffix}`;
+    candidate = `${base.slice(0, Math.max(0, 120 - ext.length - marker.length))}${marker}${ext}`;
+    suffix += 1;
+  } while (used.has(candidate.toLowerCase()));
+  return candidate;
+}
 
 function cleanRel(rel) {
   if (typeof rel !== "string" || !rel || rel.includes("\u0000") || isAbsolute(rel)) return null;
@@ -32,6 +46,7 @@ export function validateRemotePull({ files, warnings, incomingDir }) {
   }
   let total = 0;
   const tempIds = new Set();
+  const usedNames = new Set();
   for (const file of files) {
     if (out.length >= MAX_GENERATED_FILES) {
       addWarning(file?.rel, "more than 4 generated files");
@@ -56,7 +71,7 @@ export function validateRemotePull({ files, warnings, incomingDir }) {
     }
     let name;
     try {
-      name = attachmentName(file.name);
+      name = uniqueDisplayName(attachmentName(file.name), usedNames);
     } catch {
       addWarning(rel, "invalid display name");
       continue;
@@ -86,6 +101,7 @@ export function validateRemotePull({ files, warnings, incomingDir }) {
     // Reserve only after every field passed, so a rejected entry cannot make a
     // later valid entry look like a duplicate.
     tempIds.add(file.tempId);
+    usedNames.add(name.toLowerCase());
     out.push({ tempId: file.tempId, rel, name, mediaType: file.mediaType, size, sha256: file.sha256.toLowerCase(), tempPath });
     total += size;
   }

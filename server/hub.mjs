@@ -1162,7 +1162,7 @@ export class Hub {
         );
       } catch (error) {
         const code = typeof error.code === "string" && /^[A-Z0-9_]+$/.test(error.code) ? error.code : "pull";
-        const detail = redactWorkspaceRoots(error.message, await this.pullRedactionRoots(agent, incoming));
+        const detail = truncateWarning(redactWorkspaceRoots(error.message, await this.pullRedactionRoots(agent, incoming)), MAX_WARNING_REASON);
         const summary = `pull failed (${code})${detail ? `: ${detail}` : ""}`;
         return {
           attachments: [],
@@ -1234,6 +1234,7 @@ export class Hub {
   }
 
   recordGeneratedWarning(execution, agent, origin, warnings, { title = "Generated files not returned", summary = "Generated files not returned", workspace = null } = {}) {
+    if (this.stopping || (execution.status && execution.status !== "running")) return;
     const at = new Date().toISOString();
     const roots = [workspace, this.generatedWorkspace(agent)];
     const prepared = warnings.map((warning) => ({
@@ -1343,7 +1344,10 @@ export class Hub {
     }
     // A stop or shutdown that lands during collection must not publish a reply
     // or bind attachments after the terminal transition.
-    if (this.stopping || execution.status !== "running") return;
+    if (this.stopping || execution.status !== "running") {
+      for (const attachment of generated.attachments) await this.attachmentStore.remove(attachment.id).catch(() => {});
+      return;
+    }
     const replyId = randomUUID();
     const attachments = generated.attachments;
     for (const attachment of attachments) attachment.messageId = replyId;
@@ -1489,6 +1493,7 @@ export class Hub {
     this.transitionExecution(execution, "interrupted", { error: "Stopped by Mo.", resultMessageId: null });
     execution.retrySafe = false;
     if (status === "running" || status === "waiting") await this.runtime.interrupt(execution.agentId);
+    await rm(incomingDirectory(this.statePath, execution.id), { recursive: true, force: true }).catch(() => {});
     await this.save();
     this.emit("change");
     return publicExecution(execution);
@@ -1576,8 +1581,17 @@ export class Hub {
       }
     };
     await persist();
-    await this.runtime.shutdown({ graceMs: this.shutdownGraceMs });
-    await persist();
+    try {
+      await this.runtime.shutdown({ graceMs: this.shutdownGraceMs });
+    } finally {
+      // A killed proxy cannot always finish its own incoming cleanup. Remove
+      // every active/queued execution's Hub-owned incoming directory before
+      // the final state save, so a shutdown mid-pull leaves no partial temp.
+      for (const execution of [...queued, ...active]) {
+        await rm(incomingDirectory(this.statePath, execution.id), { recursive: true, force: true }).catch(() => {});
+      }
+      await persist();
+    }
     if (saveError) throw new Error(`Terminal execution state could not be persisted: ${redactError(saveError.message)}`);
   }
 }

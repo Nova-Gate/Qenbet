@@ -1,15 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import net from "node:net";
 import { once } from "node:events";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { lstat, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Hub } from "../server/hub.mjs";
 import { validateRemotePull } from "../server/remote-generated.mjs";
+import { inspectNodeOutbox, prepareNodeOutbox } from "../connectors/remote-acp/outbox.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const serverScript = resolve(root, "server/server.mjs");
@@ -132,8 +133,148 @@ async function startNode(directory, { control = true, command = fakeHarness } = 
   return { child, port: listening.port, stderr: () => stderr };
 }
 
-async function setupRemote(t, nodeOptions = {}) {
-  const directory = await mkdtemp(join(tmpdir(), "qenbet-remote-gen-"));
+function lineReader(socket, onLine) {
+  let buffer = "";
+  socket.setEncoding("utf8");
+  socket.on("data", (chunk) => {
+    buffer += chunk;
+    for (let index = buffer.indexOf("\n"); index >= 0; index = buffer.indexOf("\n")) {
+      const line = buffer.slice(0, index);
+      buffer = buffer.slice(index + 1);
+      if (line.trim()) onLine(line);
+    }
+  });
+}
+
+const controlResult = (socket, id, result) => socket.write(`${JSON.stringify({ type: "qenbet.control.result", id, result })}\n`);
+const pullEvent = (socket, value) => socket.write(`${JSON.stringify({ type: value.type, ...value })}\n`);
+
+// A deterministic remote node for Hub/proxy integration cases: it speaks just
+// enough ACP for one prompt and lets each test script the control plane.
+async function startFakeRemoteNode({ onPrepare, onPull, onCleanup, reply = "remote reply" } = {}) {
+  const calls = { prepares: 0, pulls: 0, cleanups: 0 };
+  const sockets = new Set();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    socket.on("error", () => {});
+    socket.setEncoding("utf8");
+    let buffer = "";
+    const onHandshake = (chunk) => {
+      buffer += chunk;
+      const index = buffer.indexOf("\n");
+      if (index < 0) return;
+      const line = buffer.slice(0, index);
+      buffer = buffer.slice(index + 1);
+      socket.off("data", onHandshake);
+      let handshake;
+      try { handshake = JSON.parse(line); } catch { socket.destroy(); return; }
+      if (handshake.type === "qenbet.connect") {
+        socket.write(`${JSON.stringify({ type: "qenbet.ready", nodeId: "gate-node", hostname: "gate" })}\n`);
+        lineReader(socket, (entry) => {
+          const message = JSON.parse(entry);
+          if (message.method === "initialize") socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: 1 } })}\n`);
+          else if (message.method === "session/new") socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { sessionId: "gate-session" } })}\n`);
+          else if (message.method === "session/load") socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: message.id, result: {} })}\n`);
+          else if (message.method === "session/prompt") {
+            socket.write(`${JSON.stringify({ method: "session/update", params: { sessionId: message.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply } } } })}\n`);
+            socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } })}\n`);
+          }
+        });
+        if (buffer) { const rest = buffer; buffer = ""; socket.emit("data", rest); }
+        return;
+      }
+      if (handshake.type === "qenbet.control" && handshake.version === 1) {
+        socket.write(`${JSON.stringify({ type: "qenbet.control.ready", version: 1, nodeId: "gate-node", features: ["generated-files/1"] })}\n`);
+        lineReader(socket, (entry) => {
+          const message = JSON.parse(entry);
+          if (message.type !== "qenbet.control.request") return;
+          if (message.method === "qenbet/generated/prepare") {
+            calls.prepares += 1;
+            if (onPrepare) onPrepare(message, socket);
+            else controlResult(socket, message.id, { supported: true, warnings: [] });
+            return;
+          }
+          if (message.method === "qenbet/generated/pull") {
+            calls.pulls += 1;
+            if (onPull) onPull(message, socket);
+            else {
+              pullEvent(socket, { type: "qenbet.pull.start", fileCount: 0 });
+              pullEvent(socket, { type: "qenbet.pull.done" });
+              controlResult(socket, message.id, { supported: true, warnings: [], manifest: false });
+            }
+            return;
+          }
+          if (message.method === "qenbet/generated/cleanup") {
+            calls.cleanups += 1;
+            if (onCleanup) onCleanup(message, socket);
+            else controlResult(socket, message.id, { supported: true, warnings: [] });
+            return;
+          }
+          controlResult(socket, message.id, { supported: false });
+        });
+        if (buffer) { const rest = buffer; buffer = ""; socket.emit("data", rest); }
+        return;
+      }
+      socket.destroy();
+    };
+    socket.on("data", onHandshake);
+  });
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  const { port } = server.address();
+  return {
+    port,
+    calls,
+    close: async () => {
+      for (const socket of sockets) socket.destroy();
+      await new Promise((resolveClose) => server.close(resolveClose));
+    },
+  };
+}
+
+async function setupGuardedRemote(t, handlers = {}) {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-fake-gate-"));
+  const node = await startFakeRemoteNode(handlers);
+  const token = randomBytes(32).toString("hex");
+  await writeFile(join(directory, "token"), `${token}\n`, { mode: 0o600 });
+  await writeFile(join(directory, "agent.json"), JSON.stringify({
+    agentId: "gate",
+    host: "127.0.0.1",
+    port: node.port,
+    tokenFile: join(directory, "token"),
+  }));
+  await writeFile(join(directory, "agents.json"), JSON.stringify([{
+    id: "gate",
+    name: "Gate",
+    nodeId: "gate-node",
+    transport: "remote-acp",
+    config: join(directory, "agent.json"),
+    centralWorkspace: join(directory, "central"),
+    color: "pink",
+    enabled: true,
+  }]));
+  const app = await startApp(directory);
+  t.after(async () => {
+    await stopProcess(app.child);
+    await node.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  return { app, directory, node, incomingRoot: join(directory, "incoming") };
+}
+
+async function waitForAbsent(path, timeout = 5_000) {
+  return withTimeout((async () => {
+    while (await exists(path)) await delay(20);
+  })(), timeout, `${path} was not removed`);
+}
+
+async function assertNoProxy(directory) {
+  await delay(150);
+  const commands = execFileSync("ps", ["-axo", "command="], { encoding: "utf8", timeout: 5_000 });
+  assert.equal(commands.includes(join(directory, "agent.json")), false, "the proxy process must not be orphaned");
+}
+
+async function setupRemote(t, nodeOptions = {}) {  const directory = await mkdtemp(join(tmpdir(), "qenbet-remote-gen-"));
   const node = await startNode(directory, nodeOptions);
   await writeFile(join(directory, "agents.json"), JSON.stringify([{
     id: "dell-fake",
@@ -201,6 +342,165 @@ test("a remote fake-Dell agent returns generated files without a shared filesyst
   for (const path of [workspace, stateRoot, central, join(directory, "incoming")]) {
     assert.equal(surface.includes(path), false, `state must not expose ${path}`);
   }
+});
+
+test("a remote control disconnect mid-file retains the reply and binds nothing", { timeout: 30_000 }, async (t) => {
+  const { app, directory, node } = await setupGuardedRemote(t, {
+    onPull(message, socket) {
+      pullEvent(socket, { type: "qenbet.pull.start", fileCount: 1 });
+      pullEvent(socket, { type: "qenbet.pull.file", index: 0, rel: "partial.txt", name: "partial.txt", mediaType: "text/plain", size: 12 });
+      pullEvent(socket, { type: "qenbet.pull.chunk", index: 0, seq: 0, data: Buffer.from("partial").toString("base64"), final: false });
+      socket.destroy();
+    },
+  });
+  const posted = await post(app, { text: "@Gate disconnect", clientMessageId: "remote-disconnect" });
+  const { execution, state } = await waitForExecution(app, posted.executions[0].id, "failed");
+  const reply = replyOf(state, execution);
+  assert.equal(reply.text, "remote reply");
+  assert.equal(reply.attachments, undefined);
+  assert.equal(execution.retrySafe, false);
+  const warning = execution.events.find((event) => event.kind === "warning");
+  assert.ok(warning);
+  assert.match(warning.entries.join("\n"), /pull failed/i);
+  assert.equal(JSON.stringify({ error: execution.error, events: execution.events, messages: state.messages }).includes(directory), false);
+  await waitForAbsent(join(directory, "incoming", execution.id));
+  assert.equal(node.calls.cleanups, 0, "the node outbox must be retained for quarantine");
+  assert.equal(state.executions.length, 1, "no automatic retry may be created");
+});
+
+test("a stop during an active remote pull publishes nothing and cleans incoming", { timeout: 30_000 }, async (t) => {
+  let markStarted;
+  const started = new Promise((resolveStarted) => { markStarted = resolveStarted; });
+  const { app, directory, node } = await setupGuardedRemote(t, {
+    onPull(message, socket) {
+      pullEvent(socket, { type: "qenbet.pull.start", fileCount: 1 });
+      pullEvent(socket, { type: "qenbet.pull.file", index: 0, rel: "stop.txt", name: "stop.txt", mediaType: "text/plain", size: 20 });
+      markStarted();
+    },
+  });
+  const posted = await post(app, { text: "@Gate stop-pull", clientMessageId: "remote-stop-pull" });
+  await withTimeout(started, 5_000, "the pull did not start");
+  await request(app, `/api/executions/${posted.executions[0].id}/stop`, { method: "POST" });
+  const { execution, state } = await waitForExecution(app, posted.executions[0].id, "interrupted");
+  assert.equal(execution.resultMessageId, null);
+  assert.equal(execution.error, "Stopped by Mo.");
+  assert.equal(state.messages.some((message) => message.authorType === "agent"), false);
+  assert.deepEqual(state.attachments, []);
+  await waitForAbsent(join(directory, "incoming", execution.id));
+  assert.equal(node.calls.cleanups, 0, "the node outbox must be retained");
+  await assertNoProxy(directory);
+});
+
+test("a stop after collection during remote cleanup removes the copied attachment", { timeout: 30_000 }, async (t) => {
+  let markCleanup;
+  const cleanupStarted = new Promise((resolveStarted) => { markCleanup = resolveStarted; });
+  const content = "cleanup-race";
+  const { app, directory, node } = await setupGuardedRemote(t, {
+    onPull(message, socket) {
+      pullEvent(socket, { type: "qenbet.pull.start", fileCount: 1 });
+      pullEvent(socket, { type: "qenbet.pull.file", index: 0, rel: "cleanup.md", name: "cleanup.md", mediaType: "text/markdown", size: content.length });
+      pullEvent(socket, { type: "qenbet.pull.chunk", index: 0, seq: 0, data: Buffer.from(content).toString("base64"), final: true });
+      pullEvent(socket, { type: "qenbet.pull.file.end", index: 0, sha256: sha256(content), size: content.length });
+      pullEvent(socket, { type: "qenbet.pull.done" });
+      controlResult(socket, message.id, { supported: true, warnings: [], manifest: false });
+    },
+    onCleanup() {
+      markCleanup();
+    },
+  });
+  const posted = await post(app, { text: "@Gate stop-cleanup", clientMessageId: "remote-stop-cleanup" });
+  await withTimeout(cleanupStarted, 5_000, "remote cleanup did not start");
+  await request(app, `/api/executions/${posted.executions[0].id}/stop`, { method: "POST" });
+  const { execution, state } = await waitForExecution(app, posted.executions[0].id, "interrupted");
+  assert.equal(execution.resultMessageId, null);
+  assert.equal(state.messages.some((message) => message.authorType === "agent"), false);
+  assert.deepEqual(state.attachments, []);
+  assert.deepEqual(await readdir(join(directory, "attachments")).catch(() => []), []);
+  await waitForAbsent(join(directory, "incoming", execution.id));
+  assert.equal(node.calls.cleanups, 1);
+  await assertNoProxy(directory);
+});
+
+test("shutdown during an active remote pull is bounded and leaves no published attachment", { timeout: 30_000 }, async (t) => {
+  let markStarted;
+  const started = new Promise((resolveStarted) => { markStarted = resolveStarted; });
+  const { app, directory, node } = await setupGuardedRemote(t, {
+    onPull(message, socket) {
+      pullEvent(socket, { type: "qenbet.pull.start", fileCount: 1 });
+      pullEvent(socket, { type: "qenbet.pull.file", index: 0, rel: "shutdown.txt", name: "shutdown.txt", mediaType: "text/plain", size: 20 });
+      markStarted();
+    },
+  });
+  const posted = await post(app, { text: "@Gate shutdown-pull", clientMessageId: "remote-shutdown-pull" });
+  await withTimeout(started, 5_000, "the pull did not start");
+  const exited = once(app.child, "exit");
+  app.child.kill("SIGTERM");
+  const [code] = await withTimeout(exited, 15_000, "shutdown did not finish");
+  assert.equal(code, 0);
+  const saved = JSON.parse(await readFile(join(directory, "hub-state.json"), "utf8"));
+  const execution = saved.executions.find((candidate) => candidate.id === posted.executions[0].id);
+  assert.equal(execution.status, "unknown");
+  assert.equal(execution.resultMessageId, null);
+  assert.equal(saved.messages.some((message) => message.authorType === "agent" && message.text === "remote reply"), false);
+  assert.deepEqual(saved.attachments, []);
+  await waitForAbsent(join(directory, "incoming", execution.id));
+  assert.equal(node.calls.cleanups, 0);
+  await assertNoProxy(directory);
+});
+
+test("remote generated attachments survive a Hub restart with matching bytes and state v8", { timeout: 60_000 }, async (t) => {
+  const { app, directory } = await setupRemote(t);
+  const posted = await post(app, { text: "@Fake Dell write-outbox", clientMessageId: "remote-restart" });
+  const { execution, state } = await waitForExecution(app, posted.executions[0].id, "completed");
+  const report = replyOf(state, execution).attachments.find((attachment) => attachment.name === "Generated report.md");
+  const content = "# Generated report\n\nHello from the outbox.\n";
+  await stopProcess(app.child);
+  const restarted = await startApp(directory);
+  try {
+    const response = await fetch(new URL(`/api/attachments/${report.id}/content`, restarted.base));
+    assert.equal(response.status, 200);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    assert.equal(bytes.toString("utf8"), content);
+    assert.equal(report.sha256, sha256(bytes));
+    const preview = await fetch(new URL(`/api/attachments/${report.id}/preview`, restarted.base));
+    assert.equal(await preview.text(), content);
+    const saved = JSON.parse(await readFile(join(directory, "hub-state.json"), "utf8"));
+    assert.equal(saved.version, 8);
+  } finally {
+    await stopProcess(restarted.child);
+  }
+});
+
+test("a restart during a pull leaves only an empty incoming directory and no attachment", { timeout: 30_000 }, async (t) => {
+  let markStarted;
+  const started = new Promise((resolveStarted) => { markStarted = resolveStarted; });
+  const { app, directory } = await setupGuardedRemote(t, {
+    onPull(message, socket) {
+      pullEvent(socket, { type: "qenbet.pull.start", fileCount: 1 });
+      pullEvent(socket, { type: "qenbet.pull.file", index: 0, rel: "restart.txt", name: "restart.txt", mediaType: "text/plain", size: 20 });
+      markStarted();
+    },
+  });
+  const posted = await post(app, { text: "@Gate restart-pull", clientMessageId: "remote-restart-pull" });
+  await withTimeout(started, 5_000, "the pull did not start");
+  const exited = once(app.child, "exit");
+  app.child.kill("SIGKILL");
+  await withTimeout(exited, 10_000, "the crashed Hub did not exit");
+  const restarted = await startApp(directory);
+  try {
+    const state = await request(restarted, "/api/state");
+    const execution = state.executions.find((candidate) => candidate.id === posted.executions[0].id);
+    assert.equal(execution.status, "unknown");
+    assert.equal(execution.resultMessageId, null);
+    assert.equal(state.messages.some((message) => message.authorType === "agent"), false);
+    assert.deepEqual(state.attachments, []);
+    assert.deepEqual(await readdir(join(directory, "incoming", execution.id)).catch(() => []), []);
+    const saved = JSON.parse(await readFile(join(directory, "hub-state.json"), "utf8"));
+    assert.equal(saved.version, 8);
+  } finally {
+    await stopProcess(restarted.child);
+  }
+  await assertNoProxy(directory);
 });
 
 test("an older connector without the control handshake is a silent no-op", { timeout: 45_000 }, async (t) => {
@@ -400,4 +700,367 @@ test("a pipelined control handshake remainder is processed (normal-path serializ
     });
   }), 5_000, "pipelined control request timed out");
   assert.equal(result.supported, true);
+});
+
+test("Hub remote validation rejects depth, path, metadata, and cap violations while valid files survive", () => {
+  const incoming = join(tmpdir(), `qenbet-remote-validate-matrix-${randomUUID()}`);
+  const base = { name: "ok.md", mediaType: "text/markdown", sha256: "a".repeat(64), size: 3 };
+  const file = (overrides) => ({ ...base, tempId: randomUUID(), rel: "ok.md", ...overrides });
+  const result = validateRemotePull({
+    incomingDir: incoming,
+    warnings: [],
+    files: [
+      file({ rel: "level/one/two/three.md" }),
+      file({ rel: "level/one/two/three/four.md" }),
+      file({ rel: "/absolute.md" }),
+      file({ rel: ".hidden.md" }),
+      file({ rel: "a\\b.md" }),
+      file({ rel: "a//b.md" }),
+      file({ rel: "nul\u0000.md" }),
+      file({ rel: "badname.md", name: "" }),
+      file({ rel: "badtype.md", mediaType: "application/octet-stream" }),
+      file({ rel: "badsize.md", size: -1 }),
+      file({ rel: "badsha.md", sha256: "not-a-sha" }),
+      file({ rel: "big.md", size: 8 * 1024 * 1024 + 1 }),
+    ],
+  });
+  assert.deepEqual(result.files.map((entry) => entry.rel), ["level/one/two/three.md"]);
+  const reasons = result.warnings.map((warning) => warning.reason).join("\n");
+  for (const expected of ["invalid outbox path", "invalid display name", "unsupported media type", "exceeds 8 MiB", "invalid SHA-256"]) {
+    assert.match(reasons, new RegExp(expected));
+  }
+});
+
+test("Hub remote validation enforces the total cap after valid files", () => {
+  const incoming = join(tmpdir(), `qenbet-remote-validate-total-${randomUUID()}`);
+  const eight = 8 * 1024 * 1024;
+  const base = { name: "ok.txt", mediaType: "text/plain", sha256: "a".repeat(64), size: eight };
+  const result = validateRemotePull({
+    incomingDir: incoming,
+    warnings: [],
+    files: [
+      { ...base, tempId: randomUUID(), rel: "a.txt" },
+      { ...base, tempId: randomUUID(), rel: "b.txt" },
+      { ...base, tempId: randomUUID(), rel: "c.txt" },
+    ],
+  });
+  assert.equal(result.files.length, 2);
+  assert.match(result.warnings.map((warning) => warning.reason).join("\n"), /total exceeds 16 MiB/);
+});
+
+test("node outbox inspection rejects hardlinks, FIFOs, hidden entries, depth, and manifests", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-node-matrix-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const workspace = join(directory, "workspace");
+  const outbox = join(workspace, "outbox");
+  await mkdir(join(outbox, "sub"), { recursive: true });
+  await writeFile(join(outbox, ".qenbet-outbox"), "managed by Qenbet\n");
+  await writeFile(join(outbox, "good.md"), "# Good\n");
+  await writeFile(join(outbox, "sub", "nested.txt"), "nested\n");
+  await writeFile(join(outbox, ".hidden.md"), "hidden\n");
+  await mkdir(join(outbox, "deep", "a", "b", "c", "d", "e"), { recursive: true });
+  await writeFile(join(outbox, "deep", "a", "b", "c", "d", "e", "deep.md"), "deep\n");
+  await symlink("/etc/hosts", join(outbox, "link.md"));
+  execFileSync("mkfifo", [join(outbox, "pipe.md")]);
+  const target = join(outbox, "target.md");
+  await writeFile(target, "target\n");
+  await link(target, join(outbox, "hard.md"));
+  for (const name of ["a", "b"]) {
+    await mkdir(join(outbox, name));
+    await writeFile(join(outbox, name, "report.md"), `${name}\n`);
+  }
+  await writeFile(join(outbox, "manifest.json"), JSON.stringify({ files: [], padding: "x".repeat(70 * 1024) }));
+
+  const oversized = await inspectNodeOutbox({ workspace });
+  assert.deepEqual(oversized.candidates.map((candidate) => candidate.name).sort(), ["good.md", "nested.txt", "report-2.md", "report.md"]);
+  const warningText = oversized.warnings.map((warning) => warning.reason).join("\n");
+  for (const expected of ["hardlinks are not returned", "symlink", "not a regular file", "hidden file", "path depth exceeds 4", "manifest exceeds 64 KiB"]) {
+    assert.match(warningText, new RegExp(expected));
+  }
+
+  await writeFile(join(outbox, "manifest.json"), JSON.stringify({
+    files: [
+      { path: "/absolute.md" },
+      { path: "../escape.md" },
+      { path: "bad\u0000.md" },
+      { path: "good.md", name: "Good.md" },
+    ],
+  }));
+  const inspected = await inspectNodeOutbox({ workspace });
+  assert.ok(inspected.candidates.some((candidate) => candidate.rel === "good.md" && candidate.name === "Good.md"));
+  const manifestWarnings = inspected.warnings.map((warning) => warning.reason).join("\n");
+  assert.match(manifestWarnings, /path must be a relative non-hidden outbox path/);
+});
+
+test("node prepare quarantines leftovers and applies stale retention", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-node-retention-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const workspace = join(directory, "workspace");
+  const stateRoot = join(directory, "state");
+  await prepareNodeOutbox({ workspace, stateRoot, executionId: randomUUID() });
+  await writeFile(join(workspace, "outbox", "leftover.md"), "leftover\n");
+  const second = randomUUID();
+  await prepareNodeOutbox({ workspace, stateRoot, executionId: second });
+  assert.equal(await exists(join(stateRoot, "generated-stale", second, "leftover.md")), true);
+  assert.equal(await exists(join(workspace, "outbox", "leftover.md")), false);
+  assert.equal(await exists(join(workspace, "outbox", ".qenbet-outbox")), true);
+
+  const staleRoot = join(stateRoot, "generated-stale");
+  const oldId = randomUUID();
+  const freshId = randomUUID();
+  const operator = "operator-project";
+  for (const name of [oldId, freshId, operator]) {
+    await mkdir(join(staleRoot, name), { recursive: true });
+    await writeFile(join(staleRoot, name, "keep.txt"), name);
+  }
+  const old = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+  await utimes(join(staleRoot, oldId), old, old);
+  await utimes(join(staleRoot, operator), old, old);
+  await prepareNodeOutbox({ workspace, stateRoot, executionId: randomUUID() });
+  assert.equal(await exists(join(staleRoot, oldId)), false);
+  assert.equal(await exists(join(staleRoot, freshId, "keep.txt")), true);
+  assert.equal(await exists(join(staleRoot, operator, "keep.txt")), true);
+});
+
+test("Hub startup sweeps only stale UUID incoming directories and preserves state v8", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-incoming-sweep-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const incomingRoot = join(directory, "incoming");
+  const oldId = randomUUID();
+  const freshId = randomUUID();
+  const operator = "operator-incoming";
+  for (const name of [oldId, freshId, operator]) {
+    await mkdir(join(incomingRoot, name), { recursive: true });
+    await writeFile(join(incomingRoot, name, "keep.txt"), name);
+  }
+  const outside = join(directory, "outside");
+  const symlinkedId = randomUUID();
+  await mkdir(join(outside, symlinkedId), { recursive: true });
+  await writeFile(join(outside, symlinkedId, "keep.txt"), "outside\n");
+  await symlink(join(outside, symlinkedId), join(incomingRoot, symlinkedId));
+  const old = new Date(Date.now() - 25 * 60 * 60 * 1000);
+  await utimes(join(incomingRoot, oldId), old, old);
+  await utimes(join(incomingRoot, operator), old, old);
+  const hub = new Hub({ root, statePath: join(directory, "hub-state.json"), agents: [] });
+  await hub.load();
+  assert.equal(await exists(join(incomingRoot, oldId)), false);
+  assert.equal(await exists(join(incomingRoot, freshId, "keep.txt")), true);
+  assert.equal(await exists(join(incomingRoot, operator, "keep.txt")), true, "non-Qenbet entries must be untouched");
+  assert.equal(await exists(join(outside, symlinkedId, "keep.txt")), true);
+  const saved = JSON.parse(await readFile(join(directory, "hub-state.json"), "utf8"));
+  assert.equal(saved.version, 8);
+});
+
+test("a symlinked incoming root is never pruned", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-incoming-link-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const outside = join(directory, "outside");
+  const victim = randomUUID();
+  await mkdir(join(outside, victim), { recursive: true });
+  await writeFile(join(outside, victim, "keep.txt"), "keep\n");
+  await symlink(outside, join(directory, "incoming"));
+  const hub = new Hub({ root, statePath: join(directory, "hub-state.json"), agents: [] });
+  await hub.load();
+  assert.equal(await exists(join(outside, victim, "keep.txt")), true);
+});
+
+test("Hub remote validation accepts the seven media types and rejects another", () => {
+  const incoming = join(tmpdir(), `qenbet-remote-media-${randomUUID()}`);
+  const cases = [
+    ["a.txt", "text/plain"],
+    ["a.md", "text/markdown"],
+    ["a.csv", "text/csv"],
+    ["a.json", "application/json"],
+    ["a.pdf", "application/pdf"],
+    ["a.png", "image/png"],
+    ["a.jpg", "image/jpeg"],
+  ];
+  const file = ([rel, mediaType]) => ({
+    tempId: randomUUID(), rel, name: rel, mediaType, sha256: "a".repeat(64), size: 3,
+  });
+  const first = validateRemotePull({ incomingDir: incoming, warnings: [], files: cases.slice(0, 4).map(file) });
+  assert.deepEqual(first.files.map((entry) => entry.rel), cases.slice(0, 4).map(([rel]) => rel));
+  const secondFiles = cases.slice(4).map(file);
+  secondFiles.push({ tempId: randomUUID(), rel: "a.bin", name: "a.bin", mediaType: "application/octet-stream", sha256: "a".repeat(64), size: 3 });
+  const second = validateRemotePull({ incomingDir: incoming, warnings: [], files: secondFiles });
+  assert.deepEqual(second.files.map((entry) => entry.rel), cases.slice(4).map(([rel]) => rel));
+  assert.match(second.warnings.map((warning) => warning.reason).join("\n"), /unsupported media type/);
+});
+
+const DISCONNECT_POINTS = [
+  ["after pull.file before chunks", (socket) => {
+    pullEvent(socket, { type: "qenbet.pull.start", fileCount: 1 });
+    pullEvent(socket, { type: "qenbet.pull.file", index: 0, rel: "partial.txt", name: "partial.txt", mediaType: "text/plain", size: 5 });
+    socket.destroy();
+  }],
+  ["after chunks before file.end", (socket) => {
+    pullEvent(socket, { type: "qenbet.pull.start", fileCount: 1 });
+    pullEvent(socket, { type: "qenbet.pull.file", index: 0, rel: "partial.txt", name: "partial.txt", mediaType: "text/plain", size: 5 });
+    pullEvent(socket, { type: "qenbet.pull.chunk", index: 0, seq: 0, data: Buffer.from("part").toString("base64"), final: false });
+    socket.destroy();
+  }],
+  ["between files", (socket) => {
+    pullEvent(socket, { type: "qenbet.pull.start", fileCount: 2 });
+    pullEvent(socket, { type: "qenbet.pull.file", index: 0, rel: "done.txt", name: "done.txt", mediaType: "text/plain", size: 3 });
+    pullEvent(socket, { type: "qenbet.pull.chunk", index: 0, seq: 0, data: Buffer.from("abc").toString("base64"), final: true });
+    pullEvent(socket, { type: "qenbet.pull.file.end", index: 0, sha256: sha256("abc"), size: 3 });
+    socket.destroy();
+  }],
+];
+
+for (const [label, stream] of DISCONNECT_POINTS) {
+  test(`a remote disconnect (${label}) retains the reply and binds nothing`, { timeout: 30_000 }, async (t) => {
+    const { app, directory, node } = await setupGuardedRemote(t, { onPull(message, socket) { stream(socket); } });
+    const posted = await post(app, { text: `@Gate disconnect ${label}`, clientMessageId: `remote-disconnect-${label}` });
+    const { execution, state } = await waitForExecution(app, posted.executions[0].id, "failed");
+    const reply = replyOf(state, execution);
+    assert.equal(reply.text, "remote reply");
+    assert.equal(reply.attachments, undefined);
+    assert.equal(execution.retrySafe, false);
+    const warning = execution.events.find((event) => event.kind === "warning");
+    assert.ok(warning);
+    assert.match(warning.entries.join("\n"), /pull failed/i);
+    assert.equal(JSON.stringify({ error: execution.error, events: execution.events, messages: state.messages }).includes(directory), false);
+    await waitForAbsent(join(directory, "incoming", execution.id));
+    assert.equal(node.calls.cleanups, 0);
+    assert.equal(state.executions.length, 1);
+  });
+}
+
+test("node prepare refuses a non-directory generated-stale root", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-node-stale-file-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const workspace = join(directory, "workspace");
+  const stateRoot = join(directory, "state");
+  await mkdir(join(workspace, "outbox"), { recursive: true });
+  await writeFile(join(workspace, "outbox", ".qenbet-outbox"), "managed by Qenbet\n");
+  await writeFile(join(workspace, "outbox", "leftover.md"), "leftover\n");
+  await mkdir(stateRoot, { recursive: true });
+  await writeFile(join(stateRoot, "generated-stale"), "not a directory\n");
+  await assert.rejects(
+    prepareNodeOutbox({ workspace, stateRoot, executionId: randomUUID() }),
+    (error) => error.code === "OUTBOX_STALE_UNSAFE" && !error.message.includes(directory),
+  );
+  assert.equal(await exists(join(workspace, "outbox", ".qenbet-outbox")), true);
+});
+
+test("a corrupt remote stream fails the turn but retains the reply and binds nothing", { timeout: 30_000 }, async (t) => {
+  const { app, directory, node } = await setupGuardedRemote(t, {
+    onPull(message, socket) {
+      pullEvent(socket, { type: "qenbet.pull.start", fileCount: 1 });
+      pullEvent(socket, { type: "qenbet.pull.file", index: 0, rel: "corrupt.txt", name: "corrupt.txt", mediaType: "text/plain", size: 3 });
+      pullEvent(socket, { type: "qenbet.pull.chunk", index: 0, seq: 0, data: Buffer.from("abc").toString("base64"), final: true });
+      pullEvent(socket, { type: "qenbet.pull.file.end", index: 0, sha256: sha256("abd"), size: 3 });
+    },
+  });
+  const posted = await post(app, { text: "@Gate corrupt", clientMessageId: "remote-corrupt-hub" });
+  const { execution, state } = await waitForExecution(app, posted.executions[0].id, "failed");
+  const reply = replyOf(state, execution);
+  assert.equal(reply.text, "remote reply");
+  assert.equal(reply.attachments, undefined);
+  assert.equal(execution.retrySafe, false);
+  const warning = execution.events.find((event) => event.kind === "warning");
+  assert.ok(warning);
+  assert.match(warning.entries.join("\n"), /pull failed/i);
+  assert.equal(JSON.stringify({ error: execution.error, events: execution.events, messages: state.messages }).includes(directory), false);
+  await waitForAbsent(join(directory, "incoming", execution.id));
+  assert.equal(node.calls.cleanups, 0);
+  assert.equal(state.executions.length, 1);
+});
+
+test("a stop after collection and before binding removes copied attachments", { timeout: 15_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-remote-stop-before-bind-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const storeRoot = join(directory, "attachments");
+  await mkdir(storeRoot, { recursive: true });
+  const content = "late\n";
+  const attachment = {
+    id: randomUUID(),
+    roomId: "army",
+    name: "late.md",
+    mediaType: "text/markdown",
+    size: content.length,
+    sha256: sha256(content),
+    createdAt: new Date().toISOString(),
+    messageId: null,
+    origin: "generated",
+    agentId: "gate",
+    executionId: "exec-late",
+    width: null,
+    height: null,
+  };
+  await writeFile(join(storeRoot, attachment.id), content);
+  const hub = new Hub({ root, statePath: join(directory, "hub-state.json"), agents: [] });
+  const execution = { id: "exec-late", status: "running", agentId: "gate", originId: "origin", roomId: "army", events: [], history: [], updatedAt: new Date().toISOString() };
+  const origin = { id: "origin", roomId: "army" };
+  const agent = { id: "gate", name: "Gate", nodeId: "gate-node", transport: "remote-acp", centralWorkspace: join(directory, "central") };
+  hub.state = { messages: [], attachments: [], executions: [execution] };
+  let releaseCollection;
+  let markCollected;
+  const collected = new Promise((resolveCollected) => { markCollected = resolveCollected; });
+  const gate = new Promise((resolveGate) => { releaseCollection = resolveGate; });
+  let cleanupCalls = 0;
+  hub.collectRemoteGeneratedReply = async () => {
+    markCollected();
+    await gate;
+    return { attachments: [attachment], warnings: [], error: null, delivered: [], manifestPath: null, outbox: null, remote: null };
+  };
+  hub.removeGeneratedSources = async () => { cleanupCalls += 1; };
+  const settling = hub.settleGeneratedReply(execution, origin, agent, { answer: "late answer" });
+  await collected;
+  execution.status = "interrupted";
+  releaseCollection();
+  await settling;
+  assert.equal(cleanupCalls, 0);
+  assert.equal(execution.status, "interrupted");
+  assert.equal(hub.state.messages.some((message) => message.authorType === "agent"), false);
+  assert.equal(hub.state.attachments.length, 0);
+  assert.equal(await exists(join(storeRoot, attachment.id)), false, "the copied attachment is removed on stop");
+});
+
+test("a long pull failure detail stays bounded and path-free", { timeout: 15_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-remote-detail-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const hub = new Hub({ root, statePath: join(directory, "hub-state.json"), agents: [] });
+  const execution = { id: randomUUID(), status: "running", agentId: "gate", originId: "origin", roomId: "army", events: [], history: [], updatedAt: new Date().toISOString() };
+  const origin = { id: "origin", roomId: "army" };
+  const agent = { id: "gate", name: "Gate", nodeId: "gate-node", transport: "remote-acp", centralWorkspace: join(directory, "central") };
+  const incoming = join(directory, "incoming", execution.id);
+  hub.state = { messages: [], attachments: [], executions: [execution] };
+  hub.runtime = {
+    controlRequest: async () => {
+      throw Object.assign(new Error(`${"x".repeat(1_000)} ${incoming}`), { code: "EIO" });
+    },
+  };
+  const generated = await hub.collectRemoteGeneratedReply(agent, execution, origin);
+  assert.match(generated.error, /pull failed \(EIO\)/);
+  assert.ok(generated.error.length <= 300, `execution detail is too long: ${generated.error.length}`);
+  assert.ok(generated.warnings[0].reason.length <= 200, `warning is too long: ${generated.warnings[0].reason.length}`);
+  assert.equal(generated.error.includes(directory), false);
+  assert.equal(generated.warnings[0].reason.includes(directory), false);
+});
+
+test("Hub remote validation suffixes duplicate display names", () => {
+  const incoming = join(tmpdir(), `qenbet-remote-dupe-names-${randomUUID()}`);
+  const base = { name: "duplicate.md", mediaType: "text/markdown", sha256: "a".repeat(64), size: 3 };
+  const result = validateRemotePull({
+    incomingDir: incoming,
+    warnings: [],
+    files: [
+      { ...base, tempId: randomUUID(), rel: "one.md" },
+      { ...base, tempId: randomUUID(), rel: "two.md" },
+    ],
+  });
+  assert.deepEqual(result.files.map((file) => file.name), ["duplicate.md", "duplicate-2.md"]);
+  assert.deepEqual(result.warnings, []);
+
+  const rejected = validateRemotePull({
+    incomingDir: incoming,
+    warnings: [],
+    files: [
+      { tempId: randomUUID(), rel: "bad.md", name: "same.md", mediaType: "application/octet-stream", sha256: "a".repeat(64), size: 3 },
+      { tempId: randomUUID(), rel: "ok.md", name: "same.md", mediaType: "text/markdown", sha256: "a".repeat(64), size: 3 },
+    ],
+  });
+  assert.deepEqual(rejected.files.map((file) => file.name), ["same.md"]);
 });

@@ -428,6 +428,94 @@ test("the proxy keeps incoming paths out of storage failures", { timeout: 15_000
   assert.equal(proxy.child.exitCode, null);
 });
 
+const CORRUPT_PULL_CASES = [
+  ["a complete oversized control frame", (socket) => socket.write(`${"x".repeat(300 * 1024)}\n`)],
+  ["malformed control JSON", (socket) => socket.write("{not json}\n")],
+  ["an unknown pull event", (socket) => {
+    pull(socket, { type: "qenbet.pull.start", fileCount: 1 });
+    pull(socket, { type: "qenbet.pull.explode" });
+  }],
+  ["duplicate pull.file headers", (socket) => {
+    pull(socket, { type: "qenbet.pull.start", fileCount: 2 });
+    pull(socket, { type: "qenbet.pull.file", index: 0, rel: "a.txt", name: "a.txt", mediaType: "text/plain", size: 1 });
+    pull(socket, { type: "qenbet.pull.file", index: 1, rel: "b.txt", name: "b.txt", mediaType: "text/plain", size: 1 });
+  }],
+  ["a bad chunk sequence", (socket) => {
+    pull(socket, { type: "qenbet.pull.start", fileCount: 1 });
+    pull(socket, { type: "qenbet.pull.file", index: 0, rel: "a.txt", name: "a.txt", mediaType: "text/plain", size: 3 });
+    pull(socket, { type: "qenbet.pull.chunk", index: 0, seq: 1, data: Buffer.from("abc").toString("base64"), final: true });
+  }],
+  ["a duplicate chunk sequence", (socket) => {
+    pull(socket, { type: "qenbet.pull.start", fileCount: 1 });
+    pull(socket, { type: "qenbet.pull.file", index: 0, rel: "a.txt", name: "a.txt", mediaType: "text/plain", size: 3 });
+    pull(socket, { type: "qenbet.pull.chunk", index: 0, seq: 0, data: Buffer.from("abc").toString("base64"), final: true });
+    pull(socket, { type: "qenbet.pull.chunk", index: 0, seq: 0, data: Buffer.from("abc").toString("base64"), final: true });
+  }],
+  ["a chunk after file.end", (socket) => {
+    pull(socket, { type: "qenbet.pull.start", fileCount: 1 });
+    pull(socket, { type: "qenbet.pull.file", index: 0, rel: "a.txt", name: "a.txt", mediaType: "text/plain", size: 3 });
+    pull(socket, { type: "qenbet.pull.chunk", index: 0, seq: 0, data: Buffer.from("abc").toString("base64"), final: true });
+    pull(socket, { type: "qenbet.pull.file.end", index: 0, sha256: sha256("abc"), size: 3 });
+    pull(socket, { type: "qenbet.pull.chunk", index: 0, seq: 1, data: Buffer.from("abc").toString("base64"), final: true });
+  }],
+  ["a short body against its declared size", (socket) => {
+    pull(socket, { type: "qenbet.pull.start", fileCount: 1 });
+    pull(socket, { type: "qenbet.pull.file", index: 0, rel: "a.txt", name: "a.txt", mediaType: "text/plain", size: 5 });
+    pull(socket, { type: "qenbet.pull.chunk", index: 0, seq: 0, data: Buffer.from("abc").toString("base64"), final: true });
+    pull(socket, { type: "qenbet.pull.file.end", index: 0, sha256: sha256("abc"), size: 3 });
+  }],
+  ["a trailing SHA mismatch", (socket) => {
+    pull(socket, { type: "qenbet.pull.start", fileCount: 1 });
+    pull(socket, { type: "qenbet.pull.file", index: 0, rel: "a.txt", name: "a.txt", mediaType: "text/plain", size: 3 });
+    pull(socket, { type: "qenbet.pull.chunk", index: 0, seq: 0, data: Buffer.from("abc").toString("base64"), final: true });
+    pull(socket, { type: "qenbet.pull.file.end", index: 0, sha256: sha256("abd"), size: 3 });
+  }],
+  ["a file.end size mismatch", (socket) => {
+    pull(socket, { type: "qenbet.pull.start", fileCount: 1 });
+    pull(socket, { type: "qenbet.pull.file", index: 0, rel: "a.txt", name: "a.txt", mediaType: "text/plain", size: 3 });
+    pull(socket, { type: "qenbet.pull.chunk", index: 0, seq: 0, data: Buffer.from("abc").toString("base64"), final: true });
+    pull(socket, { type: "qenbet.pull.file.end", index: 0, sha256: sha256("abc"), size: 2 });
+  }],
+  ["a pull.done count mismatch", (socket) => {
+    pull(socket, { type: "qenbet.pull.start", fileCount: 2 });
+    pull(socket, { type: "qenbet.pull.file", index: 0, rel: "a.txt", name: "a.txt", mediaType: "text/plain", size: 3 });
+    pull(socket, { type: "qenbet.pull.chunk", index: 0, seq: 0, data: Buffer.from("abc").toString("base64"), final: true });
+    pull(socket, { type: "qenbet.pull.file.end", index: 0, sha256: sha256("abc"), size: 3 });
+    pull(socket, { type: "qenbet.pull.done" });
+  }],
+];
+
+for (const [label, stream] of CORRUPT_PULL_CASES) {
+  test(`stream corruption (${label}) fails closed without a temp`, { timeout: 15_000 }, async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "qenbet-remote-corrupt-"));
+    t.after(async () => rm(directory, { recursive: true, force: true }));
+    const node = await startFakeNode({
+      onControl(message, socket) {
+        if (message.method === "qenbet/generated/prepare") controlResult(socket, message.id, { supported: true, warnings: [] });
+        else if (message.method === "qenbet/generated/pull") stream(socket);
+      },
+    });
+    const proxy = await startDirectProxy(directory, node.port);
+    t.after(async () => {
+      await stopProcess(proxy.child);
+      await node.close();
+    });
+    await proxy.request("qenbet/generated/prepare", { executionId: randomUUID() });
+    const incoming = join(directory, "incoming-corrupt");
+    await assert.rejects(
+      proxy.request("qenbet/generated/pull", { executionId: randomUUID(), incomingDir: incoming }),
+      (error) => {
+        assert.equal(error.code, "CONTROL_FAILED");
+        assert.ok(error.message.length <= 200, `message is not bounded: ${error.message.length}`);
+        assert.equal(error.message.includes(directory), false);
+        return true;
+      },
+    );
+    assert.equal(proxy.child.exitCode, null, "the proxy must stay alive");
+    assert.deepEqual(await readdir(incoming).catch(() => []), [], "no partial temp may remain");
+  });
+}
+
 test("the node emits a code-only abort when the source is gone before its header", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "qenbet-node-preopen-"));
   t.after(async () => rm(directory, { recursive: true, force: true }));
