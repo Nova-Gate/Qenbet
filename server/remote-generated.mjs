@@ -49,7 +49,6 @@ export function validateRemotePull({ files, warnings, incomingDir }) {
       addWarning(file.rel, "duplicate temporary identity");
       continue;
     }
-    tempIds.add(file.tempId);
     const rel = cleanRel(file.rel);
     if (!rel) {
       addWarning(file.rel, "invalid outbox path");
@@ -84,6 +83,9 @@ export function validateRemotePull({ files, warnings, incomingDir }) {
       addWarning(rel, "temporary path escaped the incoming directory");
       continue;
     }
+    // Reserve only after every field passed, so a rejected entry cannot make a
+    // later valid entry look like a duplicate.
+    tempIds.add(file.tempId);
     out.push({ tempId: file.tempId, rel, name, mediaType: file.mediaType, size, sha256: file.sha256.toLowerCase(), tempPath });
     total += size;
   }

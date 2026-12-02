@@ -1,4 +1,5 @@
 import { constants } from "node:fs";
+import { createHash } from "node:crypto";
 import { lstat, mkdir, open, realpath, rm } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import {
@@ -8,6 +9,7 @@ import {
 } from "../../server/generated-files.mjs";
 
 const REL_PART = /^[^\\/\u0000]+$/;
+const CHUNK = 64 * 1024;
 
 export function nodeOutboxPaths(workspace, stateRoot) {
   return {
@@ -48,6 +50,38 @@ export async function openNodeSource(file) {
   } catch (error) {
     await handle.close().catch(() => {});
     throw error;
+  }
+}
+
+// Stream one inspected candidate to the pull writer. A failure before the
+// header (the source vanished, changed, or is unreadable) still emits an abort
+// with the attempted index so the proxy can consume that attempt and keep its
+// counters aligned. Reasons stay code-only and path-free.
+export async function streamNodeSource({ file, index, write }) {
+  let handleSource = null;
+  try {
+    handleSource = await openNodeSource(file);
+    await write({ type: "qenbet.pull.file", index, rel: file.rel, name: file.name, mediaType: file.mediaType, size: file.size });
+    const hash = createHash("sha256");
+    let offset = 0;
+    let seq = 0;
+    while (offset < file.size || (file.size === 0 && seq === 0)) {
+      const buffer = Buffer.alloc(Math.min(CHUNK, Math.max(file.size - offset, 0)));
+      const { bytesRead } = await handleSource.read(buffer, 0, buffer.length, offset);
+      if (!bytesRead) break;
+      const chunk = buffer.subarray(0, bytesRead);
+      hash.update(chunk);
+      offset += bytesRead;
+      const final = offset >= file.size;
+      await write({ type: "qenbet.pull.chunk", index, seq, data: chunk.toString("base64"), final });
+      seq += 1;
+    }
+    await write({ type: "qenbet.pull.file.end", index, sha256: hash.digest("hex"), size: offset });
+  } catch (error) {
+    const code = typeof error?.code === "string" && /^[A-Z0-9_]+$/.test(error.code) ? error.code : "error";
+    await write({ type: "qenbet.pull.file.abort", index, rel: file.rel, reason: `read failed (${code})` });
+  } finally {
+    await handleSource?.close().catch(() => {});
   }
 }
 

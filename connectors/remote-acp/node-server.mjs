@@ -1,13 +1,11 @@
 import net from "node:net";
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { readConfig, readToken, tokensEqual, jsonLine } from "./lib.mjs";
-import { cleanupNodeOutbox, ensureNodeDirs, inspectNodeOutbox, openNodeSource, prepareNodeOutbox } from "./outbox.mjs";
+import { cleanupNodeOutbox, ensureNodeDirs, inspectNodeOutbox, prepareNodeOutbox, streamNodeSource } from "./outbox.mjs";
 
 const MAX_CONTROL_FRAME = 256 * 1024;
-const CHUNK = 64 * 1024;
 
 const args = process.argv.slice(2);
 const configIndex = args.indexOf("--config");
@@ -135,43 +133,8 @@ async function serveControl(socket, handshake, rest) {
         }
         let index = 0;
         for (const file of files) {
-          let handleSource;
-          let opened = false;
-          try {
-            handleSource = await openNodeSource(file);
-            await writeLine(socket, {
-              type: "qenbet.pull.file",
-              index,
-              rel: file.rel,
-              name: file.name,
-              mediaType: file.mediaType,
-              size: file.size,
-            });
-            opened = true;
-            const hash = createHash("sha256");
-            let offset = 0;
-            let seq = 0;
-            let final = false;
-            while (offset < file.size || (file.size === 0 && seq === 0)) {
-              const buffer = Buffer.alloc(Math.min(CHUNK, Math.max(file.size - offset, 0)));
-              const { bytesRead } = await handleSource.read(buffer, 0, buffer.length, offset);
-              if (!bytesRead) break;
-              const chunk = buffer.subarray(0, bytesRead);
-              hash.update(chunk);
-              offset += bytesRead;
-              final = offset >= file.size;
-              await writeLine(socket, { type: "qenbet.pull.chunk", index, seq, data: chunk.toString("base64"), final });
-              seq += 1;
-            }
-            await writeLine(socket, { type: "qenbet.pull.file.end", index, sha256: hash.digest("hex"), size: offset });
-          } catch (error) {
-            const reason = `read failed (${error.code ?? "error"})`;
-            if (opened) await writeLine(socket, { type: "qenbet.pull.file.abort", index, rel: file.rel, reason });
-            else await writeLine(socket, { type: "qenbet.pull.warning", rel: file.rel, reason });
-          } finally {
-            await handleSource?.close().catch(() => {});
-            index += 1;
-          }
+          await streamNodeSource({ file, index, write: (message) => writeLine(socket, message) });
+          index += 1;
         }
         await writeLine(socket, { type: "qenbet.pull.done" });
         await reply({ supported: true, warnings: inspected.warnings.map((warning) => ({ rel: warning.path, reason: warning.reason })), manifest: Boolean(inspected.manifestPath) });

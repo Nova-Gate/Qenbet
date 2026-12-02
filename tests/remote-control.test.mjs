@@ -10,7 +10,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AcpClient } from "../server/acp-client.mjs";
 import { Hub } from "../server/hub.mjs";
-import { cleanupNodeOutbox } from "../connectors/remote-acp/outbox.mjs";
+import { cleanupNodeOutbox, streamNodeSource } from "../connectors/remote-acp/outbox.mjs";
 import { prepareManagedOutbox } from "../server/generated-files.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -113,6 +113,7 @@ async function startDirectProxy(directory, port, env = {}) {
   const sideband = child.stdio[3];
   const pending = new Map();
   let nextId = 1;
+  let sidebandClosed = false;
   lineReader(sideband, (line) => {
     const message = JSON.parse(line);
     const entry = pending.get(message.id);
@@ -124,7 +125,13 @@ async function startDirectProxy(directory, port, env = {}) {
       entry.reject(error);
     } else entry.resolve(message.result);
   });
+  sideband.once("close", () => {
+    sidebandClosed = true;
+    for (const entry of pending.values()) entry.reject(new Error("The proxy sideband closed."));
+    pending.clear();
+  });
   const request = (method, params = {}) => {
+    if (sidebandClosed) return Promise.reject(new Error("The proxy sideband closed."));
     const id = nextId++;
     const promise = withTimeout(new Promise((resolveRequest, rejectRequest) => {
       pending.set(id, { resolve: resolveRequest, reject: rejectRequest });
@@ -196,6 +203,70 @@ test("a mid-file abort drops only that file and continues the pull", { timeout: 
   assert.equal((await readdir(incoming)).length, 2);
 });
 
+test("pre-open aborts advance the attempt counter while stray aborts are ignored", { timeout: 15_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-remote-preopen-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const content = "bbb";
+  const node = await startFakeNode({
+    onControl(message, socket) {
+      if (message.method === "qenbet/generated/prepare") controlResult(socket, message.id, { supported: true, warnings: [] });
+      if (message.method !== "qenbet/generated/pull") return;
+      pull(socket, { type: "qenbet.pull.start", fileCount: 3 });
+      // A stray index that was never attempted must not change the counters.
+      pull(socket, { type: "qenbet.pull.file.abort", index: 9, rel: "stray.txt", reason: `read failed (EIO) ${"x".repeat(300)}` });
+      // Pre-open failure: no qenbet.pull.file header was sent for index 0.
+      pull(socket, { type: "qenbet.pull.file.abort", index: 0, rel: "gone.txt", reason: "read failed (ENOENT)" });
+      pull(socket, { type: "qenbet.pull.file", index: 1, rel: "b.txt", name: "b.txt", mediaType: "text/plain", size: content.length });
+      pull(socket, chunkMessage(1, 0, content));
+      pull(socket, { type: "qenbet.pull.file.end", index: 1, sha256: sha256(content), size: content.length });
+      // Last-file pre-open failure must still let pull.done succeed.
+      pull(socket, { type: "qenbet.pull.file.abort", index: 2, rel: "last.txt", reason: "read failed (ECHANGED)" });
+      pull(socket, { type: "qenbet.pull.done" });
+      controlResult(socket, message.id, { supported: true, warnings: [], manifest: false });
+    },
+  });
+  const proxy = await startDirectProxy(directory, node.port);
+  t.after(async () => {
+    await stopProcess(proxy.child);
+    await node.close();
+  });
+  await proxy.request("qenbet/generated/prepare", { executionId: randomUUID() });
+  const incoming = join(directory, "incoming-preopen");
+  const result = await proxy.request("qenbet/generated/pull", { executionId: randomUUID(), incomingDir: incoming });
+  assert.deepEqual(result.files.map((file) => file.rel), ["b.txt"]);
+  assert.deepEqual(result.warnings.map((warning) => warning.rel), ["gone.txt", "last.txt"]);
+  assert.match(result.warnings.map((warning) => warning.reason).join("\n"), /read failed \(ENOENT\)/);
+  assert.equal(result.warnings.some((warning) => warning.rel === "stray.txt"), false);
+  assert.equal(result.warnings.every((warning) => warning.reason.length <= 200), true);
+  assert.equal((await readdir(incoming)).length, 1);
+});
+
+test("the node emits a code-only abort when the source is gone before its header", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-node-preopen-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const messages = [];
+  await streamNodeSource({
+    file: {
+      sourcePath: join(directory, "gone.txt"),
+      rel: "gone.txt",
+      name: "gone.txt",
+      mediaType: "text/plain",
+      size: 4,
+      dev: 0,
+      ino: 0,
+    },
+    index: 0,
+    write: async (message) => { messages.push(message); },
+  });
+  assert.deepEqual(messages, [{
+    type: "qenbet.pull.file.abort",
+    index: 0,
+    rel: "gone.txt",
+    reason: "read failed (ENOENT)",
+  }]);
+  assert.equal(messages[0].reason.includes(directory), false);
+});
+
 test("the proxy rejects a fifth file header before writing it", { timeout: 15_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "qenbet-remote-five-"));
   t.after(async () => rm(directory, { recursive: true, force: true }));
@@ -236,8 +307,46 @@ test("an unterminated 300 KiB control frame closes the channel", { timeout: 15_0
     await stopProcess(proxy.child);
     await node.close();
   });
-  await assert.rejects(proxy.request("qenbet/generated/prepare", { executionId: randomUUID() }));
+  await assert.rejects(
+    proxy.request("qenbet/generated/prepare", { executionId: randomUUID() }),
+    (error) => error.code === "CONTROL_FAILED" && /control connection closed/i.test(error.message),
+  );
   assert.equal(proxy.child.exitCode, null);
+});
+
+test("a 300 KiB unterminated fd-3 frame closes the channel and rejects the request", { timeout: 15_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-sideband-frame-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  let prepareSeen;
+  const seen = new Promise((resolveSeen) => { prepareSeen = resolveSeen; });
+  const node = await startFakeNode({
+    onControl(message) {
+      if (message.method === "qenbet/generated/prepare") prepareSeen();
+      // Never reply: the request stays pending while the frame guard trips.
+    },
+  });
+  const token = randomBytes(32).toString("hex");
+  await writeFile(join(directory, "token"), `${token}\n`, { mode: 0o600 });
+  const configPath = join(directory, "agent.json");
+  await writeFile(configPath, JSON.stringify({ agentId: "fake", host: "127.0.0.1", port: node.port, tokenFile: join(directory, "token") }));
+  const client = new AcpClient({
+    command: process.execPath,
+    args: [proxyScript, "--config", configPath],
+    cwd: directory,
+    control: true,
+    requestTimeoutMs: 5_000,
+  });
+  t.after(async () => {
+    await client.stop().catch(() => {});
+    await node.close();
+  });
+  await client.start();
+  const pending = client.controlRequest("qenbet/generated/prepare", { executionId: randomUUID() });
+  await withTimeout(seen, 2_000, "prepare never reached the fake node");
+  client.controlStream.write("x".repeat(300 * 1024));
+  await assert.rejects(pending, /control channel closed/i);
+  assert.equal(client.controlStream, null);
+  assert.equal(client.child.exitCode, null);
 });
 
 test("AcpClient rejects an unterminated oversized sideband frame", { timeout: 15_000 }, async (t) => {

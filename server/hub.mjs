@@ -1151,10 +1151,12 @@ export class Hub {
         );
       } catch (error) {
         const code = typeof error.code === "string" && /^[A-Z0-9_]+$/.test(error.code) ? error.code : "pull";
+        const detail = redactWorkspaceRoots(error.message, await this.workspaceRedactionRoots(agent));
+        const summary = `pull failed (${code})${detail ? `: ${detail}` : ""}`;
         return {
           attachments: [],
-          warnings: [{ path: "outbox", reason: `pull failed (${code})` }],
-          error: `Remote generated-file pull failed (${code}).`,
+          warnings: [{ path: "outbox", reason: truncateWarning(summary, MAX_WARNING_REASON) }],
+          error: `Remote generated-file pull failed (${code})${detail ? `: ${detail}` : ""}.`,
           delivered: [],
           manifestPath: null,
           outbox: null,

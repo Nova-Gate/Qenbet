@@ -263,7 +263,7 @@ async function pullFiles(params, executionId) {
   const incomingDir = params?.incomingDir;
   if (typeof incomingDir !== "string" || !resolve(incomingDir)) throw new Error("The pull destination is invalid.");
   await mkdir(incomingDir, { recursive: true, mode: 0o700 });
-  const state = { files: [], warnings: [], current: null, total: 0, fileCount: null, nextIndex: 0, aborted: 0, error: null };
+  const state = { files: [], warnings: [], current: null, total: 0, fileCount: null, nextIndex: 0, aborted: 0, abortedIndexes: new Set(), error: null };
   let idleTimer = null;
   const resetIdle = () => {
     clearTimeout(idleTimer);
@@ -349,11 +349,28 @@ async function pullFiles(params, executionId) {
         }
         case "qenbet.pull.file.abort": {
           const current = state.current;
-          if (current && (message.index === undefined || message.index === state.nextIndex - 1)) state.current = null;
+          const index = message.index === undefined && current ? state.nextIndex - 1 : message.index;
+          if (!Number.isInteger(index)) break;
+          let matched = false;
+          if (current) {
+            // The node opened this file; only its own index may close it.
+            if (index === state.nextIndex - 1) {
+              state.current = null;
+              matched = true;
+            }
+          } else if (index === state.nextIndex) {
+            // The node failed before the header, so no file was opened. Consume
+            // the attempted index just like a header would have.
+            state.nextIndex = Math.max(state.nextIndex, index + 1);
+            matched = true;
+          }
+          // A stray or duplicate abort must not inflate the done-count check.
+          if (!matched || state.abortedIndexes.has(index)) break;
+          state.abortedIndexes.add(index);
+          state.aborted += 1;
           if (message.rel || message.reason) {
             state.warnings.push({ rel: typeof message.rel === "string" ? message.rel.slice(0, 120) : "", reason: typeof message.reason === "string" ? message.reason.slice(0, 200) : "read failed" });
           }
-          state.aborted += 1;
           break;
         }
         case "qenbet.pull.warning":
@@ -458,11 +475,22 @@ if (sideband) {
   sideband.setEncoding("utf8");
   sideband.on("data", (chunk) => {
     sidebandBuffer += chunk;
+    // Mirror the node-side guard: never buffer an unterminated frame past the
+    // cap. Close the channel so a pending Hub request rejects instead of
+    // waiting for its timeout.
+    if (sidebandBuffer.length > MAX_CONTROL_FRAME && !sidebandBuffer.includes("\n")) {
+      sidebandBuffer = "";
+      closeControl();
+      sideband.destroy();
+      return;
+    }
     for (let index = sidebandBuffer.indexOf("\n"); index >= 0; index = sidebandBuffer.indexOf("\n")) {
       const line = sidebandBuffer.slice(0, index);
       sidebandBuffer = sidebandBuffer.slice(index + 1);
       if (!line.trim()) continue;
       if (line.length > MAX_CONTROL_FRAME) {
+        sidebandBuffer = "";
+        closeControl();
         sideband.destroy();
         return;
       }

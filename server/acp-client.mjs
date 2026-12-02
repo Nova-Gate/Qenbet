@@ -261,9 +261,17 @@ export class AcpClient {
       });
       this.child = child;
       if (this.control) {
-        this.controlStream = child.stdio[3] ?? null;
-        this.controlStream?.on("data", (chunk) => this.#consumeControl(chunk));
-        this.controlStream?.once("error", () => {});
+        const controlStream = child.stdio[3] ?? null;
+        this.controlStream = controlStream;
+        controlStream?.on("data", (chunk) => this.#consumeControl(chunk));
+        controlStream?.once("error", () => {});
+        // A closed sideband (for example the proxy's pre-newline frame guard)
+        // must reject in-flight control requests instead of waiting for their
+        // timeout. A child exit rejects with its own more specific reason first.
+        controlStream?.once("close", () => {
+          if (this.controlStream === controlStream) this.controlStream = null;
+          this.#rejectControl(failure("The control channel closed.", { dispatched: false }));
+        });
       }
       child.stderr.on("data", (chunk) => {
         this.stderr = redactError(`${this.stderr}${chunk.toString("utf8")}`).slice(-16_000);

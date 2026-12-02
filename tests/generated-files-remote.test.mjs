@@ -286,6 +286,20 @@ test("Hub validation rejects bad remote metadata and keeps temps inside incoming
   assert.match(reasons, /duplicate temporary identity/);
 });
 
+test("a rejected remote entry does not poison its tempId for a later entry", () => {
+  const shared = randomUUID();
+  const result = validateRemotePull({
+    incomingDir: join(tmpdir(), `qenbet-remote-poison-${randomUUID()}`),
+    warnings: [],
+    files: [
+      { tempId: shared, rel: "bad.bin", name: "bad.bin", mediaType: "application/octet-stream", sha256: "a".repeat(64), size: 3 },
+      { tempId: shared, rel: "ok.md", name: "ok.md", mediaType: "text/markdown", sha256: "a".repeat(64), size: 3 },
+    ],
+  });
+  assert.deepEqual(result.files.map((file) => file.rel), ["ok.md"]);
+  assert.equal(result.warnings.some((warning) => /duplicate temporary identity/.test(warning.reason)), false);
+});
+
 test("a whole-pull transport failure keeps the reply, warns, and is not retry-safe", { timeout: 15_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "qenbet-remote-pullfail-"));
   t.after(async () => rm(directory, { recursive: true, force: true }));
@@ -294,7 +308,11 @@ test("a whole-pull transport failure keeps the reply, warns, and is not retry-sa
   const origin = { id: "origin", roomId: "army" };
   const agent = { id: "dell-fake", name: "Fake Dell", nodeId: "fake-dell", transport: "remote-acp", centralWorkspace: join(directory, "central") };
   hub.state = { messages: [], attachments: [], executions: [execution] };
-  hub.runtime = { controlRequest: async () => { throw Object.assign(new Error("socket closed"), { code: "EPIPE" }); } };
+  hub.runtime = {
+    controlRequest: async () => {
+      throw Object.assign(new Error(`socket closed near ${join(directory, "central")}/nested`), { code: "EPIPE" });
+    },
+  };
   await hub.settleGeneratedReply(execution, origin, agent, { answer: "retained answer" });
   assert.equal(execution.status, "failed");
   assert.equal(execution.retrySafe, false);
@@ -303,7 +321,10 @@ test("a whole-pull transport failure keeps the reply, warns, and is not retry-sa
   assert.equal(reply.attachments, undefined);
   const warning = execution.events.find((event) => event.kind === "warning");
   assert.ok(warning);
-  assert.match(warning.entries.join("\n"), /pull failed/);
+  assert.match(warning.entries.join("\n"), /pull failed \(EPIPE\): socket closed near <workspace>\/nested/);
+  assert.match(execution.error, /pull failed \(EPIPE\): socket closed near <workspace>\/nested/);
+  assert.equal(execution.error.includes(join(directory, "central")), false);
+  assert.equal(warning.entries.join("\n").includes(join(directory, "central")), false);
 });
 
 test("a remote unmanaged outbox fails with its actionable code and no path", { timeout: 45_000 }, async (t) => {
@@ -321,7 +342,7 @@ test("a remote unmanaged outbox fails with its actionable code and no path", { t
   assert.equal(await exists(join(workspace, "outbox", "operator.md")), true);
 });
 
-test("a pipelined control handshake remainder is processed", { timeout: 20_000 }, async (t) => {
+test("a pipelined control handshake remainder is processed (normal-path serialization)", { timeout: 20_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "qenbet-remote-pipeline-"));
   t.after(async () => rm(directory, { recursive: true, force: true }));
   const node = await startNode(directory);
