@@ -1,6 +1,6 @@
 # FILE-02 design — generated-file return
 
-Status: Phase 1 implemented (local outbox return, `feat/m2-file02`); Phase 2 (remote connector pull) pending. Merged design text retained for Phase 2.
+Status: Phase 1 (local outbox return) and Phase 2A (remote generated-file pull, fake-Dell end-to-end) are implemented on `feat/m2-file02-remote`. Phase 2B (deferred failure/race/restart cases) and Phase 2C (final FILE-02 acceptance) remain; FILE-02 stays Partial.
 
 ## DSH delivery constraints (2026-12-02)
 
@@ -76,7 +76,7 @@ Archives, logs, and arbitrary binaries are deliberately out of scope for v1; add
 
 - Resolve every candidate with `lstat`; reject symlinks and non-regular files.
 - Resolve the real path and require it to stay under the real outbox path; reject `..`, absolute paths, and NUL bytes.
-- Open sources with `O_NOFOLLOW|O_NONBLOCK` and read from the descriptor, verifying regularity and `dev`/`ino` (and the manifest size) against the earlier `lstat`. `O_NONBLOCK` returns immediately for a FIFO/device instead of blocking, and the descriptor check rejects it. A final-component symlink swap is not followed. Hardlinks cannot be detected by path checks and remain a known limitation of the local Phase 1 model.
+- Open sources with `O_NOFOLLOW|O_NONBLOCK` and read from the descriptor, verifying regularity and `dev`/`ino` (and the manifest size) against the earlier `lstat`. `O_NONBLOCK` returns immediately for a FIFO/device instead of blocking, and the descriptor check rejects it. A final-component symlink swap is not followed, and sources with `nlink > 1` are rejected as hardlinks.
 - Read `manifest.json` through a non-blocking, no-follow descriptor, re-check regular-file status and size, and read at most 64 KiB + 1 byte so a post-`lstat` growth or swap is rejected.
 - Stream each file through SHA-256 while copying into the UUID store; enforce the byte cap during the copy, not after.
 - Re-read the stored file and compare hash and size before publishing the attachment; on mismatch, delete the copy and surface an error.
@@ -136,14 +136,18 @@ If delivery itself fails after the reply is saved (e.g., disk full), mark the ex
 
 Phase 1 is local only; `local-fake` and `local-acp` agents write to their own workspace.
 
-Phase 2 extends the connector handshake (already versioned) with a **generated-files pull**:
+Phase 2A (implemented) adds a generated-files pull with no ACP framing changes and no state-schema bump:
 
-1. After the prompt completes, the proxy asks the node to collect its outbox for that execution.
-2. The node validates and hashes files under its own workspace, then streams metadata plus bytes with a bounded frame size.
-3. The Hub writes them into its attachment store and verifies the hashes.
-4. Node tokens, workspace containment, and size caps apply exactly as on the local path; the Hub never receives a raw path and never reads the node filesystem directly.
+1. For `remote-acp`, the Hub spawns the proxy with a fourth stdio fd (`fd 3`). The Hub and proxy exchange newline JSON-RPC on fd 3: `qenbet/generated/prepare`, `qenbet/generated/pull`, and `qenbet/generated/cleanup`. Results are `{supported, warnings}`, `{supported, files:[{tempId,rel,name,mediaType,size,sha256}], warnings, manifest}`, and `{supported, warnings}`. `{supported:false}` is a normal no-op for older connectors.
+2. On the first control request the proxy opens a second authenticated TCP connection: `{"type":"qenbet.control","version":1,"agentId","token"}`; the node replies `{"type":"qenbet.control.ready","version":1,"nodeId","features":["generated-files/1"]}`. Requests use `qenbet.control.request/result`. The control accept branch never starts a harness; tokens are compared with `timingSafeEqual`.
+3. Pull is a chunked stream: `qenbet.pull.start`, `qenbet.pull.file`, `qenbet.pull.chunk` (64 KiB raw, base64, seq/final), `qenbet.pull.file.end` (sha256/size), `qenbet.pull.warning` (rel plus a code-only reason), then `qenbet.pull.done` and the control result. Bytes only cross the control TCP connection, never fd 3.
+4. The proxy writes verified chunks to a random `tempId` under the Hub-provided `incomingDir`, checks trailing size/SHA, and never accepts a raw path from the node. The Hub creates `<stateDir>/incoming/<executionId>` with 0700, validates name/type/count/size/total and temp identity, saves through `AttachmentStore.saveFile` with the declared SHA-256, binds generated attachments, deletes the incoming directory in `finally`, then runs two-phase cleanup.
+5. Node outbox: `<workspaceRoot>/<agentId>/outbox` with `.qenbet-outbox`; leftovers quarantine to `<stateRoot>/<agentId>/generated-stale/<executionId>`. Node and Hub share `inspectGeneratedOutbox`, `prepareManagedOutbox`, and `sweepGeneratedStaleRoot` so ownership, containment, hardlink rejection, naming, and caps cannot drift. Sources are opened `O_RDONLY|O_NOFOLLOW|O_NONBLOCK`, checked for regular file + `nlink <= 1` + dev/ino/size, and streamed from the descriptor.
+6. Caps and timeouts: control frame 256 KiB; 4 files, 8 MiB each, 16 MiB total, depth 4, seven media types; manifest 64 KiB; control connect 5 s, prepare 10 s, pull 120 s total / 15 s idle, cleanup 10 s, sideband request 150 s. One pull per execution; duplicate IDs rejected. On timeout/abort the control socket is destroyed, partial temps are deleted, and the node outbox is left for the next prepare to quarantine.
+7. Cleanup removes only delivered rels plus the manifest under the real outbox and leaves the marker; failures are code-only warnings and never fail the turn. Cleanup warnings are bounded and path-free.
+8. A whole-pull transport failure keeps the reply text, marks the execution `failed`, records a bounded warning, and does not auto-retry. Startup sweeps stale `incoming` UUID directories older than 24 hours.
 
-No shared filesystem is assumed. The remote acceptance case uses the fake Dell harness writing into its node outbox and the Hub retrieving identical bytes.
+Remaining **Phase 2B:** corruption/truncated streams, hash mismatch, oversized/malformed frames, disconnect mid-file, stop/shutdown during pull, restart-specific remote cases, the full rejection matrix, and retention edge cases. Remaining **Phase 2C:** the final FILE-02 acceptance sweep across offline, fake-Dell, and local DSH evidence before FILE-02 can move to Done. No shared filesystem is assumed; the fake Dell harness writes into its node outbox and the Hub retrieves identical bytes.
 
 ## Tests
 
@@ -157,6 +161,7 @@ Offline:
 - Failed execution leaves no attachment; next run quarantines the leftover.
 - Restart: generated attachment still downloads; v7 → v8 migration defaults to upload.
 - Upload paths unchanged.
+- Remote: node/Hub limits (oversize/count/type), malformed metadata rejection, whole-pull failure retains the reply and is not retry-safe, shared outbox unit rules, and fake-Dell end-to-end.
 
 Browser:
 
@@ -166,7 +171,8 @@ Browser:
 Live:
 
 - DSH writes `outbox/report.md` and replies; the Hub returns an attachment whose SHA-256 matches the file on disk.
-- Remote fake Dell writes a file; the Hub retrieves identical bytes with no shared filesystem.
+- Remote fake Dell writes a file; the Hub retrieves identical bytes with no shared filesystem, separate Hub/node roots, node cleanup, and no raw path in state.
+- An older connector without the control handshake returns `supported:false` with a text reply and no warning.
 - Restart, download again, hash matches.
 
 ## Acceptance for FILE-02

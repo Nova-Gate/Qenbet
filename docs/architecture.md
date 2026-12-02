@@ -55,11 +55,11 @@ Owns:
 - Room-bound ACP permission requests and native form questions with explicit pending and terminal decision records; permission operation details are preserved, redacted, and rendered as text.
 - Direct mentions, room-scoped `@everyone`, idempotent user-post receipts, and a six-turn request limit.
 - Deliberate room-bound attachments with owner-only UUID storage, size/type checks, SHA-256 receipts, retry deduplication, verified downloads, and one-message use. Bytes remain outside JSON state; text and images travel as ACP content blocks, while binaries for custom-ACP agents are written into that agent's workspace. Each execution records the prepared delivery mode (workspace or inline) in its state for acceptance and status inspection.
-- Local generated-file return through a Hub-marked agent `outbox/`: a marker distinguishes managed directories from operator data (an unmarked non-empty outbox fails the turn untouched with a path-free message), manifest-optional names/types with a 64 KiB manifest cap, streamed SHA-256 and size, 4-file/8 MiB each/16 MiB total limits (re-checked after copy), sanitized inferred names, containment checks, non-blocking `O_NOFOLLOW` descriptor reads with size/identity checks (hardlinks remain undetectable by path), bounded rejection warnings, delivered-source removal with separately labelled and path-redacted cleanup failures, managed-leftover quarantine with 7-day/100-entry UUID-only retention, state v8 provenance, a bounded text preview endpoint, and generated reply cards. Prepare → prompt → collect → cleanup is one per-agent queue critical section.
+- Local generated-file return through a Hub-marked agent `outbox/`: a marker distinguishes managed directories from operator data (an unmarked non-empty outbox fails the turn untouched with a path-free message), manifest-optional names/types with a 64 KiB manifest cap, streamed SHA-256 and size, 4-file/8 MiB each/16 MiB total limits (re-checked after copy), sanitized inferred names, containment checks, non-blocking `O_NOFOLLOW` descriptor reads with size/identity checks and `nlink <= 1` (hardlinks rejected), bounded rejection warnings, delivered-source removal with separately labelled and path-redacted cleanup failures, managed-leftover quarantine with 7-day/100-entry UUID-only retention, state v8 provenance, a bounded text preview endpoint, and generated reply cards. Prepare → prompt → collect → cleanup is one per-agent queue critical section.
 - Live browser updates over server-sent events.
 - Host-independent agent addressing.
 
-It does not yet own the remote generated-file pull (FILE-02 Phase 2), autonomous delegation, or reusable teams.
+It does not yet own the Phase 2B remote failure/race/restart hardening, the Phase 2C acceptance sweep, autonomous delegation, or reusable teams.
 
 ### Execution-node connector
 
@@ -69,6 +69,7 @@ Owns:
 - Translation between central ACP requests and the node-local harness.
 - Node-specific workspace and state roots.
 - Durable harness sessions and execution-location evidence.
+- A separate authenticated generated-files control connection. For `remote-acp` the Hub launches the proxy with an extra fd 3 and calls `qenbet/generated/prepare|pull|cleanup`; the proxy opens a second TCP connection (`qenbet.control`) and streams verified chunks into a Hub-provided incoming directory. The control accept branch never starts a harness. An older node without the feature returns `supported:false`, which is a silent no-op. The Hub validates metadata, stores with the declared SHA-256, deletes the incoming directory, then requests two-phase cleanup. Whole-pull failures keep the reply text, warn, and are not retry-safe; cleanup warnings never fail the turn. Local Phase 1 behavior is unchanged.
 
 It must not:
 
@@ -170,12 +171,12 @@ Known gaps (open):
 
 - A remote agent's `session/new` and `session/load` receive the Hub-side workspace path as `cwd`; the connector passes it through unchanged, so the first real remote harness would be handed a Mac mini path.
 - Descendant cleanup needs a compatible `ps`; on a stripped host (for example BusyBox) `/api/health` reports `descendantCleanup: unavailable` and reparented children may survive a hard crash.
-- The remote generated-file pull (FILE-02 Phase 2) remains unimplemented; local generated-file return is implemented through the workspace `outbox/`.
+- FILE-02 Phase 2A remote pull is implemented; Phase 2B corruption/truncation/frame/disconnect/stop-mid-pull/restart/rejection/retention cases and the Phase 2C acceptance sweep remain.
 
 Not yet implemented:
 
 - Reusable teams and controlled delegation, including per-task owner attribution (TEAM-03).
 - Physical Dell and MacBook enrollment.
 - Qoder as an optional second adapter (undocumented `--acp` flag, version-pinned CLI path); Hermes and Grok adapters.
-- Remote generated-file pull (FILE-02 Phase 2).
+- Remote generated-file Phase 2B hardening and the Phase 2C acceptance sweep.
 - Network user authentication and production hardening.
