@@ -399,7 +399,6 @@ export class Hub {
     const members = this.members(room);
     let rest = text.trimStart().toLowerCase();
     if (!rest.startsWith("@")) return { agentIds: [], teamIds: [] };
-    if (/^@everyone(?![\p{L}\p{N}_@])/u.test(rest)) return { agentIds: members.map((agent) => agent.id), teamIds: [] };
     const memberIds = new Set(members.map((agent) => agent.id));
     const targets = [
       ...this.state.teams
@@ -408,12 +407,20 @@ export class Hub {
       ...members.map((agent) => ({ type: "agent", id: agent.id, name: agent.name.toLowerCase(), expansion: [agent.id] })),
     ];
     const selected = [];
+    const everyoneEnd = 9;
     while (rest.startsWith("@")) {
       const match = targets
         .filter(({ name }) => rest.startsWith(`@${name}`))
         .map((target) => ({ target, end: 1 + target.name.length }))
         .filter(({ end }) => !/^[\p{L}\p{N}_@]/u.test(rest.slice(end)))
         .sort((left, right) => right.end - left.end)[0];
+      // A team or agent name wins when it extends past the bare keyword. Only
+      // a standalone word-boundary "@everyone" selects the whole room.
+      if (/^@everyone(?![\p{L}\p{N}_@])/u.test(rest) && (!match || match.end <= everyoneEnd)) {
+        selected.push({ type: "everyone", expansion: members.map((agent) => agent.id) });
+        rest = rest.slice(everyoneEnd).replace(/^[\s,;:.!?]+/u, "");
+        continue;
+      }
       if (!match) break;
       selected.push(match.target);
       rest = rest.slice(match.end).replace(/^[\s,;:.!?]+/u, "");
@@ -465,7 +472,7 @@ export class Hub {
     const name = clean(value);
     if (!name) throw problem("Team name is required.");
     if (name.length > TEAM_NAME_LIMIT) throw problem(`Team name must be at most ${TEAM_NAME_LIMIT} characters.`);
-    if (name.includes("\n")) throw problem("Team name must be a single line.");
+    if (/[\u0000-\u001F\u007F]/.test(name)) throw problem("Team name must be a single line.");
     if (/^everyone$/i.test(name)) throw problem("Team name is reserved.", 409);
     if (this.state.teams.some((team) => team.id !== excludeId && team.name.toLowerCase() === name.toLowerCase())) {
       throw problem("A team with that name already exists.", 409);
@@ -607,7 +614,7 @@ export class Hub {
     const transport = clean(input.transport, existing?.transport ?? "local-fake");
     if (!name || !nodeId) throw problem("Agent name and node ID are required.");
     if (name.length > 60 || nodeId.length > 60) throw problem("Agent name and node ID must be at most 60 characters.");
-    if (name.includes("\n") || nodeId.includes("\n")) throw problem("Agent identity must be a single line.");
+    if (/[\u0000-\u001F\u007F]/.test(name) || /[\u0000-\u001F\u007F]/.test(nodeId)) throw problem("Agent identity must be a single line.");
     if (!TRANSPORTS.has(transport)) throw problem("Unsupported agent transport.");
     const color = clean(input.color, existing?.color ?? "yellow");
     if (!COLORS.has(color)) throw problem("Unsupported agent color.");
@@ -1672,6 +1679,13 @@ export class Hub {
       id: randomUUID(),
       roomId: previous.roomId,
       originId: previous.originId,
+      rootOriginId: previous.rootOriginId ?? previous.originId,
+      parentExecutionId: previous.parentExecutionId ?? null,
+      depth: previous.depth ?? 0,
+      delegatedBy: previous.delegatedBy ?? null,
+      taskId: previous.taskId ?? null,
+      teamId: previous.teamId ?? null,
+      promptText: previous.promptText ?? null,
       agentId: previous.agentId,
       status: "queued",
       createdAt: at,

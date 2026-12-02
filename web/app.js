@@ -779,20 +779,20 @@ function renderTeams() {
   list.replaceChildren();
   for (const team of state.teams ?? []) {
     const row = element("div", "team-row");
-    const address = element("button", "team-address");
-    address.type = "button";
-    address.setAttribute("aria-label", `Mention team ${team.name}`);
-    address.append(
+    const addressButton = element("button", "team-address");
+    addressButton.type = "button";
+    addressButton.setAttribute("aria-label", `Mention team ${team.name}`);
+    addressButton.append(
       element("span", "team-name", team.name),
       element("span", "team-meta", `${team.memberIds.length} member${team.memberIds.length === 1 ? "" : "s"} · lead ${teamLeadName(team)}${team.enabled ? "" : " · disabled"}`),
     );
-    address.addEventListener("click", () => address(team.name));
+    addressButton.addEventListener("click", () => address(team.name));
     const edit = element("button", "team-edit");
     edit.type = "button";
     edit.setAttribute("aria-label", `Edit team ${team.name}`);
     edit.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16-1 5 5-1L19 9l-4-4L4 16ZM13.5 6.5l4 4"/></svg>';
     edit.addEventListener("click", () => openTeamDialog(team));
-    row.append(address, edit);
+    row.append(addressButton, edit);
     list.append(row);
   }
 }

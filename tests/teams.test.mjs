@@ -162,6 +162,24 @@ test("team validation and agent/team name collisions hold in both directions", a
   await assert.rejects(hub.createTeam({ name: "Unknown member", leadAgentId: "mini", memberIds: ["missing"] }), /unknown agent/);
   await assert.rejects(hub.createTeam({ name: "x".repeat(61), leadAgentId: "mini", memberIds: ["mini"] }), /at most 60/);
   await assert.rejects(hub.createTeam({ name: "Long purpose", purpose: "x".repeat(241), leadAgentId: "mini", memberIds: ["mini"] }), /at most 240/);
+  await assert.rejects(hub.createTeam({ name: "Bad\tTeam", leadAgentId: "mini", memberIds: ["mini"] }), /single line/);
+
+  await assert.rejects(hub.createAgent({
+    name: "Bad\tAgent",
+    nodeId: "mac-mini",
+    transport: "local-fake",
+    workspace: "unused",
+    state: "unused",
+    centralWorkspace: "unused",
+  }), /single line/);
+  await assert.rejects(hub.createAgent({
+    name: "Good Agent",
+    nodeId: "bad\rnode",
+    transport: "local-fake",
+    workspace: "unused",
+    state: "unused",
+    centralWorkspace: "unused",
+  }), /single line/);
 
   await assert.rejects(hub.createAgent({
     name: "Ops",
@@ -187,4 +205,69 @@ test("team validation and agent/team name collisions hold in both directions", a
 
   await hub.removeTeam(team.id);
   assert.equal(hub.state.teams.some((candidate) => candidate.id === team.id), false);
+});
+
+test("@everyone-prefixed team names resolve as teams instead of the keyword", async (t) => {
+  const { hub } = await makeHub(t, 3);
+  const team = await hub.createTeam({ name: "Everyone Crew", leadAgentId: "mini", memberIds: ["mini"] });
+  const army = hub.state.rooms.find((room) => room.id === "army");
+  assert.deepEqual(hub.resolveMentions("@Everyone Crew hello", army), { agentIds: ["mini"], teamIds: [team.id] });
+  assert.deepEqual(hub.resolveMentions("@Everyone Crew @Dell hello", army), { agentIds: ["mini", "dell"], teamIds: [team.id] });
+  assert.deepEqual(hub.resolveMentions("@everyone hello", army), { agentIds: ["mini", "mini-fake", "dell"], teamIds: [] });
+  assert.deepEqual(hub.resolveMentions("@everyone.", army), { agentIds: ["mini", "mini-fake", "dell"], teamIds: [] });
+  const posted = await hub.post({ text: "@Everyone Crew hello", clientMessageId: "everyone-crew" });
+  assert.deepEqual(posted.recipients, ["mini"]);
+  assert.deepEqual(posted.executions.map((execution) => execution.agentId), ["mini"]);
+});
+
+test("retry preserves team and delegation provenance", async (t) => {
+  const { hub } = await makeHub(t, 3);
+  const at = new Date().toISOString();
+  const origin = {
+    id: "retry-origin",
+    roomId: "army",
+    authorId: "mo",
+    authorType: "user",
+    authorName: "Mo",
+    text: "@Ops retry target",
+    createdAt: at,
+  };
+  hub.state.messages.push(origin);
+  const previous = {
+    id: "retry-previous",
+    roomId: "army",
+    originId: origin.id,
+    rootOriginId: "root-message",
+    parentExecutionId: "parent-execution",
+    depth: 1,
+    delegatedBy: "mini",
+    taskId: "task-preview",
+    teamId: "team-preview",
+    promptText: "delegated instruction",
+    agentId: "dell",
+    status: "failed",
+    retrySafe: true,
+    createdAt: at,
+    updatedAt: at,
+    startedAt: at,
+    endedAt: at,
+    attempt: 1,
+    retryOf: null,
+    dispatched: false,
+    error: "pre-execution failure",
+    resultMessageId: null,
+    events: [],
+    history: [{ from: "queued", to: "failed", at }],
+  };
+  hub.state.executions.push(previous);
+  const retried = await hub.retryExecution(previous.id);
+  assert.equal(retried.rootOriginId, "root-message");
+  assert.equal(retried.parentExecutionId, "parent-execution");
+  assert.equal(retried.depth, 1);
+  assert.equal(retried.delegatedBy, "mini");
+  assert.equal(retried.taskId, "task-preview");
+  assert.equal(retried.teamId, "team-preview");
+  assert.equal(retried.promptText, "delegated instruction");
+  assert.equal(retried.retryOf, previous.id);
+  assert.equal(retried.attempt, 2);
 });

@@ -492,6 +492,10 @@ try {
   await cdp.wait(`document.querySelector('#message-input').value.startsWith('@Browser Team')`);
   const teamAddressed = await cdp.evaluate(`document.querySelector('#message-input').value.startsWith('@Browser Team')`);
   await cdp.evaluate(`document.querySelector('#message-input').value = ''`);
+  await cdp.evaluate(`document.querySelector('#team-list .team-address').click()`);
+  await cdp.wait(`document.querySelector('#message-input').value.startsWith('@Browser Team')`);
+  const teamRowAddressed = await cdp.evaluate(`document.querySelector('#message-input').value.startsWith('@Browser Team')`);
+  await cdp.evaluate(`document.querySelector('#message-input').value = ''`);
   await cdp.evaluate(`document.querySelector('#team-list .team-edit').click()`);
   await cdp.wait(`document.querySelector('#team-dialog').open`);
   await cdp.evaluate(`(() => {
@@ -598,7 +602,7 @@ try {
     composer: parseFloat(getComputedStyle(document.querySelector('#message-input')).fontSize),
     field: parseFloat(getComputedStyle(document.querySelector('#agent-name-input')).fontSize)
   })`);
-  const report = { url, desktop, attachmentUi, generated, supervision, registered, disabled, removed, customAgent, roomScoped, roomReply, roomLifecycle, teamCreated, teamAddressed, teamEdited, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTeam, mobileForm, inputFont, runtimeExceptions: failures };
+  const report = { url, desktop, attachmentUi, generated, supervision, registered, disabled, removed, customAgent, roomScoped, roomReply, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTeam, mobileForm, inputFont, runtimeExceptions: failures };
   await writeFile(join(artifacts, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
   console.log(JSON.stringify(report, null, 2));
   if (desktop.rooms !== 1 || desktop.agents !== 2 || !desktop.railVisible || !desktop.inspectorVisible || desktop.horizontalOverflow || !desktop.replyVisible) throw new Error("Desktop acceptance failed");
@@ -606,7 +610,7 @@ try {
   if (!Object.values(supervision).every(Boolean)) throw new Error("Browser supervision acceptance failed");
   if (!registered || !disabled || !removed || !customAgent) throw new Error("Agent management acceptance failed");
   if (roomScoped.rooms !== 2 || !roomScoped.mini || !roomScoped.dellExcluded || !roomReply || !Object.values(roomLifecycle).every(Boolean)) throw new Error("Room management acceptance failed");
-  if (!Object.values(teamCreated).every(Boolean) || !teamAddressed || !Object.values(teamEdited).every(Boolean)) throw new Error("Team management acceptance failed");
+  if (!Object.values(teamCreated).every(Boolean) || !teamAddressed || !teamRowAddressed || !Object.values(teamEdited).every(Boolean)) throw new Error("Team management acceptance failed");
   if (!drawer.inspectorOpen || !drawer.backdropVisible || drawer.horizontalOverflow) throw new Error("Mobile drawer acceptance failed");
   if (!mobile.railHidden || !mobile.inspectorClosed || !mobile.armySelected || !mobile.addressed || mobile.horizontalOverflow) throw new Error("Mobile acceptance failed");
   if (!mobileApproval || !mobileQuestion || !mobileProgress || !mobileAttachment || !mobileGenerated) throw new Error("Mobile interaction acceptance failed");
