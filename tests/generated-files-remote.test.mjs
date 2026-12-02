@@ -327,6 +327,35 @@ test("a whole-pull transport failure keeps the reply, warns, and is not retry-sa
   assert.equal(warning.entries.join("\n").includes(join(directory, "central")), false);
 });
 
+test("a pull failure message containing the incoming path is redacted everywhere", { timeout: 15_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-remote-incoming-redact-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const hub = new Hub({ root, statePath: join(directory, "hub-state.json"), agents: [] });
+  const execution = { id: randomUUID(), status: "running", agentId: "dell-fake", originId: "origin", roomId: "army", events: [], history: [], updatedAt: new Date().toISOString() };
+  const origin = { id: "origin", roomId: "army" };
+  const agent = { id: "dell-fake", name: "Fake Dell", nodeId: "fake-dell", transport: "remote-acp", centralWorkspace: join(directory, "central") };
+  const incoming = join(directory, "incoming", execution.id);
+  hub.state = { messages: [], attachments: [], executions: [execution] };
+  hub.runtime = {
+    controlRequest: async () => {
+      throw Object.assign(new Error(`The incoming directory could not be created (ENOTDIR): ${incoming}`), { code: "ENOTDIR" });
+    },
+  };
+  await hub.settleGeneratedReply(execution, origin, agent, { answer: "retained answer" });
+  assert.equal(execution.status, "failed");
+  assert.equal(execution.retrySafe, false);
+  assert.match(execution.error, /ENOTDIR/);
+  assert.match(execution.error, /The incoming directory could not be created/);
+  const warning = execution.events.find((event) => event.kind === "warning");
+  assert.ok(warning);
+  assert.match(warning.entries.join("\n"), /ENOTDIR/);
+  assert.match(warning.entries.join("\n"), /The incoming directory could not be created/);
+  assert.equal(hub.state.messages.find((message) => message.authorType === "agent").text, "retained answer");
+  const surface = JSON.stringify({ error: execution.error, events: execution.events, messages: hub.state.messages });
+  assert.equal(surface.includes(incoming), false, "the incoming path must not leak");
+  assert.equal(surface.includes(directory), false, "the state root must not leak");
+});
+
 test("a remote unmanaged outbox fails with its actionable code and no path", { timeout: 45_000 }, async (t) => {
   const { app, workspace } = await setupRemote(t);
   await import("node:fs/promises").then((fs) => fs.mkdir(join(workspace, "outbox"), { recursive: true }));

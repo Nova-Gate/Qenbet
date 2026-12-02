@@ -1056,6 +1056,17 @@ export class Hub {
     return roots;
   }
 
+  async pullRedactionRoots(agent, incoming) {
+    const roots = await this.workspaceRedactionRoots(agent);
+    const stateRoot = resolve(dirname(this.statePath));
+    for (const root of [incoming, dirname(incoming), stateRoot]) {
+      if (!root) continue;
+      roots.push(root);
+      try { roots.push(await realpath(root)); } catch {}
+    }
+    return roots;
+  }
+
   async sweepGeneratedStale(options = {}) {
     const stateRoot = resolve(dirname(this.statePath));
     await sweepGeneratedStaleRoot({ staleRoot: join(stateRoot, "generated-stale"), stateRoot, ...options });
@@ -1151,7 +1162,7 @@ export class Hub {
         );
       } catch (error) {
         const code = typeof error.code === "string" && /^[A-Z0-9_]+$/.test(error.code) ? error.code : "pull";
-        const detail = redactWorkspaceRoots(error.message, await this.workspaceRedactionRoots(agent));
+        const detail = redactWorkspaceRoots(error.message, await this.pullRedactionRoots(agent, incoming));
         const summary = `pull failed (${code})${detail ? `: ${detail}` : ""}`;
         return {
           attachments: [],

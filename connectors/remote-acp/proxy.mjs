@@ -249,6 +249,11 @@ async function controlRequest(method, params, onEvent = null) {
   });
 }
 
+function filesystemFailure(action, error) {
+  const code = typeof error?.code === "string" && /^[A-Z0-9_]+$/.test(error.code) ? error.code : "error";
+  return Object.assign(new Error(`${action} (${code}).`), { code });
+}
+
 function relParts(rel) {
   if (typeof rel !== "string" || !rel || rel.includes("\u0000")) return null;
   const segments = rel.split("/");
@@ -262,7 +267,11 @@ function relParts(rel) {
 async function pullFiles(params, executionId) {
   const incomingDir = params?.incomingDir;
   if (typeof incomingDir !== "string" || !resolve(incomingDir)) throw new Error("The pull destination is invalid.");
-  await mkdir(incomingDir, { recursive: true, mode: 0o700 });
+  try {
+    await mkdir(incomingDir, { recursive: true, mode: 0o700 });
+  } catch (error) {
+    throw filesystemFailure("The incoming directory could not be created", error);
+  }
   const state = { files: [], warnings: [], current: null, total: 0, fileCount: null, nextIndex: 0, aborted: 0, abortedIndexes: new Set(), error: null };
   let idleTimer = null;
   const resetIdle = () => {
@@ -405,8 +414,12 @@ async function pullFiles(params, executionId) {
       return { supported: false };
     }
     // Persist only after the stream has been fully verified.
-    for (const file of state.files) {
-      await writeFile(join(incomingDir, file.tempId), Buffer.concat(file.chunks), { mode: 0o600, flag: "wx" });
+    try {
+      for (const file of state.files) {
+        await writeFile(join(incomingDir, file.tempId), Buffer.concat(file.chunks), { mode: 0o600, flag: "wx" });
+      }
+    } catch (error) {
+      throw filesystemFailure("The pulled file could not be stored", error);
     }
     return {
       supported: true,

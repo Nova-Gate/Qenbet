@@ -241,6 +241,193 @@ test("pre-open aborts advance the attempt counter while stray aborts are ignored
   assert.equal((await readdir(incoming)).length, 1);
 });
 
+test("duplicate aborts are counted once and do not disturb the pull", { timeout: 15_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-remote-dup-abort-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const files = { "b.txt": "bbb", "c.txt": "ccc" };
+  const node = await startFakeNode({
+    onControl(message, socket) {
+      if (message.method === "qenbet/generated/prepare") controlResult(socket, message.id, { supported: true, warnings: [] });
+      if (message.method !== "qenbet/generated/pull") return;
+      pull(socket, { type: "qenbet.pull.start", fileCount: 3 });
+      pull(socket, { type: "qenbet.pull.file.abort", index: 0, rel: "gone.txt", reason: "read failed (ENOENT)" });
+      // Same pre-open abort twice: only the first may consume the attempt.
+      pull(socket, { type: "qenbet.pull.file.abort", index: 0, rel: "gone.txt", reason: "read failed (ENOENT)" });
+      pull(socket, { type: "qenbet.pull.file", index: 1, rel: "b.txt", name: "b.txt", mediaType: "text/plain", size: files["b.txt"].length });
+      pull(socket, chunkMessage(1, 0, files["b.txt"]));
+      pull(socket, { type: "qenbet.pull.file.end", index: 1, sha256: sha256(files["b.txt"]), size: files["b.txt"].length });
+      pull(socket, { type: "qenbet.pull.file", index: 2, rel: "c.txt", name: "c.txt", mediaType: "text/plain", size: files["c.txt"].length });
+      pull(socket, { type: "qenbet.pull.file.abort", index: 2, rel: "c.txt", reason: "read failed (EIO)" });
+      // Same open-file abort twice: only the first may count.
+      pull(socket, { type: "qenbet.pull.file.abort", index: 2, rel: "c.txt", reason: "read failed (EIO)" });
+      pull(socket, { type: "qenbet.pull.done" });
+      controlResult(socket, message.id, { supported: true, warnings: [], manifest: false });
+    },
+  });
+  const proxy = await startDirectProxy(directory, node.port);
+  t.after(async () => {
+    await stopProcess(proxy.child);
+    await node.close();
+  });
+  await proxy.request("qenbet/generated/prepare", { executionId: randomUUID() });
+  const incoming = join(directory, "incoming-dup-abort");
+  const result = await proxy.request("qenbet/generated/pull", { executionId: randomUUID(), incomingDir: incoming });
+  assert.deepEqual(result.files.map((file) => file.rel), ["b.txt"]);
+  assert.deepEqual(result.warnings.map((warning) => warning.rel), ["gone.txt", "c.txt"]);
+  assert.equal((await readdir(incoming)).length, 1);
+});
+
+test("a mismatched abort while a file is open is ignored", { timeout: 15_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-remote-mismatch-abort-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const contents = ["aaa", "bbb"];
+  const node = await startFakeNode({
+    onControl(message, socket) {
+      if (message.method === "qenbet/generated/prepare") controlResult(socket, message.id, { supported: true, warnings: [] });
+      if (message.method !== "qenbet/generated/pull") return;
+      pull(socket, { type: "qenbet.pull.start", fileCount: 2 });
+      pull(socket, { type: "qenbet.pull.file", index: 0, rel: "a.txt", name: "a.txt", mediaType: "text/plain", size: contents[0].length });
+      // Index 1 is the next attempt but file 0 is open: it must not close or consume it.
+      pull(socket, { type: "qenbet.pull.file.abort", index: 1, rel: "wrong.txt", reason: "read failed (EIO)" });
+      pull(socket, chunkMessage(0, 0, contents[0]));
+      pull(socket, { type: "qenbet.pull.file.end", index: 0, sha256: sha256(contents[0]), size: contents[0].length });
+      pull(socket, { type: "qenbet.pull.file", index: 1, rel: "b.txt", name: "b.txt", mediaType: "text/plain", size: contents[1].length });
+      pull(socket, chunkMessage(1, 0, contents[1]));
+      pull(socket, { type: "qenbet.pull.file.end", index: 1, sha256: sha256(contents[1]), size: contents[1].length });
+      pull(socket, { type: "qenbet.pull.done" });
+      controlResult(socket, message.id, { supported: true, warnings: [], manifest: false });
+    },
+  });
+  const proxy = await startDirectProxy(directory, node.port);
+  t.after(async () => {
+    await stopProcess(proxy.child);
+    await node.close();
+  });
+  await proxy.request("qenbet/generated/prepare", { executionId: randomUUID() });
+  const incoming = join(directory, "incoming-mismatch-abort");
+  const result = await proxy.request("qenbet/generated/pull", { executionId: randomUUID(), incomingDir: incoming });
+  assert.deepEqual(result.files.map((file) => file.rel), ["a.txt", "b.txt"]);
+  assert.deepEqual(result.warnings, []);
+  assert.equal((await readdir(incoming)).length, 2);
+});
+
+test("consecutive pre-open aborts advance the attempt counter", { timeout: 15_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-remote-consecutive-abort-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const content = "ccc";
+  const node = await startFakeNode({
+    onControl(message, socket) {
+      if (message.method === "qenbet/generated/prepare") controlResult(socket, message.id, { supported: true, warnings: [] });
+      if (message.method !== "qenbet/generated/pull") return;
+      pull(socket, { type: "qenbet.pull.start", fileCount: 3 });
+      pull(socket, { type: "qenbet.pull.file.abort", index: 0, rel: "gone-0.txt", reason: "read failed (ENOENT)" });
+      pull(socket, { type: "qenbet.pull.file.abort", index: 1, rel: "gone-1.txt", reason: "read failed (EACCES)" });
+      pull(socket, { type: "qenbet.pull.file", index: 2, rel: "c.txt", name: "c.txt", mediaType: "text/plain", size: content.length });
+      pull(socket, chunkMessage(2, 0, content));
+      pull(socket, { type: "qenbet.pull.file.end", index: 2, sha256: sha256(content), size: content.length });
+      pull(socket, { type: "qenbet.pull.done" });
+      controlResult(socket, message.id, { supported: true, warnings: [], manifest: false });
+    },
+  });
+  const proxy = await startDirectProxy(directory, node.port);
+  t.after(async () => {
+    await stopProcess(proxy.child);
+    await node.close();
+  });
+  await proxy.request("qenbet/generated/prepare", { executionId: randomUUID() });
+  const incoming = join(directory, "incoming-consecutive-abort");
+  const result = await proxy.request("qenbet/generated/pull", { executionId: randomUUID(), incomingDir: incoming });
+  assert.deepEqual(result.files.map((file) => file.rel), ["c.txt"]);
+  assert.deepEqual(result.warnings.map((warning) => warning.rel), ["gone-0.txt", "gone-1.txt"]);
+  assert.equal((await readdir(incoming)).length, 1);
+});
+
+test("a legitimate line of exactly 256 KiB plus a newline is accepted", { timeout: 15_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-remote-frame-limit-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const node = await startFakeNode({
+    onControl(message, socket) {
+      if (message.method === "qenbet/generated/prepare") controlResult(socket, message.id, { supported: true, warnings: [] });
+    },
+  });
+  const proxy = await startDirectProxy(directory, node.port);
+  t.after(async () => {
+    await stopProcess(proxy.child);
+    await node.close();
+  });
+  const max = 256 * 1024;
+  const base = JSON.stringify({ id: 1, method: "qenbet/generated/prepare", params: { executionId: "" } });
+  const executionId = "x".repeat(max - base.length);
+  const line = JSON.stringify({ id: 1, method: "qenbet/generated/prepare", params: { executionId } });
+  assert.equal(line.length, max);
+  const result = await proxy.request("qenbet/generated/prepare", { executionId });
+  assert.equal(result.supported, true);
+  assert.equal(proxy.child.exitCode, null);
+});
+
+test("the proxy keeps incoming paths out of directory-creation failures", { timeout: 15_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-remote-incoming-mkdir-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const node = await startFakeNode({ onControl() {} });
+  const proxy = await startDirectProxy(directory, node.port);
+  t.after(async () => {
+    await stopProcess(proxy.child);
+    await node.close();
+  });
+  const blocked = join(directory, "blocked");
+  await writeFile(blocked, "not a directory\n");
+  const incoming = join(blocked, "incoming");
+  await assert.rejects(
+    proxy.request("qenbet/generated/pull", { executionId: randomUUID(), incomingDir: incoming }),
+    (error) => {
+      assert.equal(error.code, "ENOTDIR");
+      assert.equal(error.message, "The incoming directory could not be created (ENOTDIR).");
+      assert.equal(error.message.includes(directory), false);
+      return true;
+    },
+  );
+  assert.equal(proxy.child.exitCode, null);
+});
+
+test("the proxy keeps incoming paths out of storage failures", { timeout: 15_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-remote-incoming-store-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const incoming = join(directory, "incoming-store");
+  const content = "stored";
+  const node = await startFakeNode({
+    onControl(message, socket) {
+      if (message.method === "qenbet/generated/prepare") controlResult(socket, message.id, { supported: true, warnings: [] });
+      if (message.method !== "qenbet/generated/pull") return;
+      void (async () => {
+        // The proxy created the directory before requesting the pull; removing
+        // it makes the post-verification write fail deterministically.
+        await rm(incoming, { recursive: true, force: true });
+        pull(socket, { type: "qenbet.pull.start", fileCount: 1 });
+        pull(socket, { type: "qenbet.pull.file", index: 0, rel: "stored.txt", name: "stored.txt", mediaType: "text/plain", size: content.length });
+        pull(socket, chunkMessage(0, 0, content));
+        pull(socket, { type: "qenbet.pull.file.end", index: 0, sha256: sha256(content), size: content.length });
+        pull(socket, { type: "qenbet.pull.done" });
+        controlResult(socket, message.id, { supported: true, warnings: [], manifest: false });
+      })();
+    },
+  });
+  const proxy = await startDirectProxy(directory, node.port);
+  t.after(async () => {
+    await stopProcess(proxy.child);
+    await node.close();
+  });
+  await assert.rejects(
+    proxy.request("qenbet/generated/pull", { executionId: randomUUID(), incomingDir: incoming }),
+    (error) => {
+      assert.equal(error.code, "ENOENT");
+      assert.equal(error.message, "The pulled file could not be stored (ENOENT).");
+      assert.equal(error.message.includes(directory), false);
+      return true;
+    },
+  );
+  assert.equal(proxy.child.exitCode, null);
+});
+
 test("the node emits a code-only abort when the source is gone before its header", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "qenbet-node-preopen-"));
   t.after(async () => rm(directory, { recursive: true, force: true }));
