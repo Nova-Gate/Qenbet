@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { AgentRuntime } from "./agent-runtime.mjs";
 import { acpAttachmentBlock, allowedAttachmentTypes, AttachmentStore, attachmentMediaType, attachmentName, deliverAttachmentToWorkspace, isPreviewableMediaType, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE, needsWorkspaceDelivery, publicAttachment, workspaceDeliveryText } from "./attachments.mjs";
 import { collectGeneratedFiles, prepareManagedOutbox, sweepGeneratedStaleRoot } from "./generated-files.mjs";
-import { incomingDirectory, validateRemotePull } from "./remote-generated.mjs";
+import { prepareIncomingDir, removeIncomingDir, validateRemotePull } from "./remote-generated.mjs";
 import { normalizeForm, protocolValue, validateFormContent } from "./elicitation.mjs";
 import { normalizeExecutionEvent } from "./execution-events.mjs";
 import { looksLikeCredential, redactError } from "./redact.mjs";
@@ -1148,9 +1148,8 @@ export class Hub {
   }
 
   async collectRemoteGeneratedReply(agent, execution, origin) {
-    const incoming = incomingDirectory(this.statePath, execution.id);
-    await rm(incoming, { recursive: true, force: true }).catch(() => {});
-    await mkdir(incoming, { recursive: true, mode: 0o700 });
+    await removeIncomingDir(this.statePath, execution.id);
+    const incoming = await prepareIncomingDir(this.statePath, execution.id);
     try {
       let pulled;
       try {
@@ -1229,7 +1228,7 @@ export class Hub {
         remote: { delivered: savedRels, manifest: savedRels.length > 0 && pulled.manifest === true },
       };
     } finally {
-      await rm(incoming, { recursive: true, force: true }).catch(() => {});
+      await removeIncomingDir(this.statePath, execution.id);
     }
   }
 
@@ -1493,7 +1492,7 @@ export class Hub {
     this.transitionExecution(execution, "interrupted", { error: "Stopped by Mo.", resultMessageId: null });
     execution.retrySafe = false;
     if (status === "running" || status === "waiting") await this.runtime.interrupt(execution.agentId);
-    await rm(incomingDirectory(this.statePath, execution.id), { recursive: true, force: true }).catch(() => {});
+    await removeIncomingDir(this.statePath, execution.id);
     await this.save();
     this.emit("change");
     return publicExecution(execution);
@@ -1588,7 +1587,7 @@ export class Hub {
       // every active/queued execution's Hub-owned incoming directory before
       // the final state save, so a shutdown mid-pull leaves no partial temp.
       for (const execution of [...queued, ...active]) {
-        await rm(incomingDirectory(this.statePath, execution.id), { recursive: true, force: true }).catch(() => {});
+        await removeIncomingDir(this.statePath, execution.id);
       }
       await persist();
     }

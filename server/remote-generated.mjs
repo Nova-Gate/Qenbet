@@ -1,3 +1,4 @@
+import { lstat, mkdir, realpath, rm, unlink } from "node:fs/promises";
 import { dirname, extname, isAbsolute, join, resolve, sep } from "node:path";
 import { attachmentName, mediaTypeAllows, MAX_ATTACHMENT_BYTES } from "./attachments.mjs";
 import { MAX_GENERATED_FILES, MAX_GENERATED_TOTAL_BYTES } from "./generated-files.mjs";
@@ -110,4 +111,99 @@ export function validateRemotePull({ files, warnings, incomingDir }) {
 
 export function incomingDirectory(statePath, executionId) {
   return join(dirname(resolve(statePath)), "incoming", executionId);
+}
+
+const incomingProblem = () => Object.assign(new Error("The incoming directory is not safe."), { code: "INCOMING_UNSAFE" });
+
+function incomingPaths(statePath, executionId) {
+  if (typeof executionId !== "string" || !UUID.test(executionId)) return null;
+  const stateRoot = resolve(dirname(resolve(statePath)));
+  return {
+    stateRoot,
+    incomingRoot: join(stateRoot, "incoming"),
+    target: join(stateRoot, "incoming", executionId),
+  };
+}
+
+async function safeIncomingRoot(paths) {
+  let info;
+  try {
+    info = await lstat(paths.incomingRoot);
+  } catch {
+    return null;
+  }
+  if (!info || info.isSymbolicLink() || !info.isDirectory()) return null;
+  let realState;
+  let realIncoming;
+  try {
+    realState = await realpath(paths.stateRoot);
+    realIncoming = await realpath(paths.incomingRoot);
+  } catch {
+    return null;
+  }
+  if (realIncoming !== join(realState, "incoming")) return null;
+  return { realIncoming };
+}
+
+// Create the per-execution incoming directory only when the incoming root is a
+// real directory inside the state root. A symlinked parent or final target is
+// refused instead of writing outside the state tree.
+export async function prepareIncomingDir(statePath, executionId) {
+  const paths = incomingPaths(statePath, executionId);
+  if (!paths) throw incomingProblem();
+  try {
+    await mkdir(paths.incomingRoot, { recursive: true, mode: 0o700 });
+    const safe = await safeIncomingRoot(paths);
+    if (!safe) throw incomingProblem();
+    await mkdir(paths.target, { recursive: true, mode: 0o700 });
+    const info = await lstat(paths.target);
+    if (!info || info.isSymbolicLink() || !info.isDirectory()) throw incomingProblem();
+    const realTarget = await realpath(paths.target);
+    if (realTarget !== join(safe.realIncoming, executionId)) throw incomingProblem();
+    return paths.target;
+  } catch (error) {
+    if (error.code === "INCOMING_UNSAFE") throw error;
+    throw incomingProblem();
+  }
+}
+
+// Best-effort stop/shutdown/collect cleanup. Never follows a symlinked
+// incoming root and never removes a symlinked final component's target.
+// Failures are swallowed: cleanup must not break a stop or shutdown.
+export async function removeIncomingDir(statePath, executionId) {
+  try {
+    const paths = incomingPaths(statePath, executionId);
+    if (!paths) return;
+    let rootInfo;
+    try {
+      rootInfo = await lstat(paths.incomingRoot);
+    } catch {
+      return;
+    }
+    if (!rootInfo || rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) return;
+    const safe = await safeIncomingRoot(paths);
+    if (!safe) return;
+    let targetInfo;
+    try {
+      targetInfo = await lstat(paths.target);
+    } catch {
+      return;
+    }
+    if (targetInfo.isSymbolicLink()) {
+      await unlink(paths.target).catch(() => {});
+      return;
+    }
+    if (targetInfo.isDirectory()) {
+      let realTarget;
+      try {
+        realTarget = await realpath(paths.target);
+      } catch {
+        return;
+      }
+      if (realTarget !== join(safe.realIncoming, executionId)) return;
+      await rm(paths.target, { recursive: true, force: true }).catch(() => {});
+      return;
+    }
+    await unlink(paths.target).catch(() => {});
+  } catch {}
 }

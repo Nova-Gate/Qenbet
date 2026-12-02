@@ -1064,3 +1064,104 @@ test("Hub remote validation suffixes duplicate display names", () => {
   });
   assert.deepEqual(rejected.files.map((file) => file.name), ["same.md"]);
 });
+
+function incomingTestHub(directory, executionId, status = "running") {
+  const hub = new Hub({ root, statePath: join(directory, "hub-state.json"), agents: [] });
+  const execution = { id: executionId, status, agentId: "gate", originId: "origin", roomId: "army", events: [], history: [], updatedAt: new Date().toISOString() };
+  hub.state = { approvals: [], messages: [], attachments: [], executions: [execution] };
+  hub.runtime = {
+    cancel() {},
+    interrupt: async () => {},
+    shutdown: async () => {},
+    controlRequest: async () => { throw Object.assign(new Error("collect failed"), { code: "EIO" }); },
+  };
+  return { hub, execution };
+}
+
+test("stop and shutdown refuse a symlinked incoming root and preserve the outside victim", { timeout: 15_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-incoming-root-link-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const outside = join(directory, "outside");
+  const stopId = randomUUID();
+  const shutdownId = randomUUID();
+  for (const id of [stopId, shutdownId]) {
+    await mkdir(join(outside, id), { recursive: true });
+    await writeFile(join(outside, id, "victim.txt"), "keep\n");
+  }
+  await symlink(outside, join(directory, "incoming"));
+
+  const stopped = incomingTestHub(directory, stopId);
+  await stopped.hub.stopExecution(stopId);
+  assert.equal(await exists(join(outside, stopId, "victim.txt")), true);
+  assert.equal((await lstat(join(directory, "incoming"))).isSymbolicLink(), true);
+
+  const shutdown = incomingTestHub(directory, shutdownId);
+  await shutdown.hub.stop();
+  assert.equal(await exists(join(outside, shutdownId, "victim.txt")), true);
+  assert.equal((await lstat(join(directory, "incoming"))).isSymbolicLink(), true);
+});
+
+test("stop and shutdown remove a normal incoming directory without the collect finally", { timeout: 15_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-incoming-normal-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const stopId = randomUUID();
+  const shutdownId = randomUUID();
+  for (const id of [stopId, shutdownId]) {
+    await mkdir(join(directory, "incoming", id), { recursive: true });
+    await writeFile(join(directory, "incoming", id, "partial.tmp"), "partial\n");
+  }
+
+  const stopped = incomingTestHub(directory, stopId);
+  await stopped.hub.stopExecution(stopId);
+  assert.equal(await exists(join(directory, "incoming", stopId)), false);
+
+  const shutdown = incomingTestHub(directory, shutdownId);
+  await shutdown.hub.stop();
+  assert.equal(await exists(join(directory, "incoming", shutdownId)), false);
+});
+
+test("a final-component incoming symlink removes only the link", { timeout: 15_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-incoming-final-link-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const executionId = randomUUID();
+  const outside = join(directory, "outside");
+  await mkdir(join(directory, "incoming"), { recursive: true });
+  await mkdir(join(outside, executionId), { recursive: true });
+  await writeFile(join(outside, executionId, "victim.txt"), "keep\n");
+  await symlink(join(outside, executionId), join(directory, "incoming", executionId));
+
+  const { hub } = incomingTestHub(directory, executionId);
+  await hub.stopExecution(executionId);
+  assert.equal(await exists(join(directory, "incoming", executionId)), false);
+  assert.equal(await exists(join(outside, executionId, "victim.txt")), true);
+});
+
+test("remote collect cleanup removes its incoming directory", { timeout: 15_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-incoming-collect-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const executionId = randomUUID();
+  const incoming = join(directory, "incoming", executionId);
+  await mkdir(incoming, { recursive: true });
+  await writeFile(join(incoming, "partial.tmp"), "partial\n");
+  const { hub, execution } = incomingTestHub(directory, executionId);
+  const agent = { id: "gate", name: "Gate", nodeId: "gate-node", transport: "remote-acp", centralWorkspace: join(directory, "central") };
+  await hub.collectRemoteGeneratedReply(agent, execution, { id: "origin", roomId: "army" });
+  assert.equal(await exists(incoming), false);
+});
+
+test("remote collect refuses a symlinked incoming root and writes nothing outside", { timeout: 15_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-incoming-collect-link-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const executionId = randomUUID();
+  const outside = join(directory, "outside");
+  await mkdir(join(outside, executionId), { recursive: true });
+  await symlink(outside, join(directory, "incoming"));
+  const { hub, execution } = incomingTestHub(directory, executionId);
+  const agent = { id: "gate", name: "Gate", nodeId: "gate-node", transport: "remote-acp", centralWorkspace: join(directory, "central") };
+  await assert.rejects(
+    hub.collectRemoteGeneratedReply(agent, execution, { id: "origin", roomId: "army" }),
+    (error) => error.code === "INCOMING_UNSAFE" && !error.message.includes(directory),
+  );
+  assert.equal(await exists(join(outside, executionId)), true);
+  assert.deepEqual(await readdir(join(outside, executionId)), []);
+});
