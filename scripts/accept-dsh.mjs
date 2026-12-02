@@ -18,8 +18,8 @@ const DSH_ARGS = [
 ];
 const DSH_ENV = { ELECTRON_RUN_AS_NODE: "1" };
 const DSH_HOME = process.env.DSH_HOME ?? join(homedir(), ".dsh");
-const PIXEL_PNG = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAEklEQVR4nGP4z8DwHx9mGBkKAMLXf4EvceABAAAAAElFTkSuQmCC",
+const SPLIT_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAFklEQVR4nGP4z8DwHxmjcf9jiAxPBQCDF3+BnkhDygAAAABJRU5ErkJggg==",
   "base64",
 );
 const SAMPLE_PDF = Buffer.from("%PDF-1.4\n%Qenbet acceptance PDF\n1 0 obj<</Type/Catalog>>endobj\n%%EOF\n", "utf8");
@@ -69,6 +69,8 @@ const definition = {
 await writeFile(agentsPath, `${JSON.stringify([definition], null, 2)}\n`);
 await writeFile(guardPath, "No DSH task artifact may replace this file.\n");
 const uploadedIds = [];
+let promptAttempts = 0;
+const countedExecutions = new Set();
 let app;
 
 function withTimeout(promise, milliseconds, message) {
@@ -151,6 +153,10 @@ async function waitForExecution(executionId, expected, timeout = 240_000) {
     for (;;) {
       const snapshot = await request("/api/state");
       const execution = snapshot.executions.find((candidate) => candidate.id === executionId);
+      if (execution.startedAt && !countedExecutions.has(execution.id)) {
+        countedExecutions.add(execution.id);
+        promptAttempts += 1;
+      }
       if (statuses.includes(execution.status)) {
         const reply = execution.resultMessageId ? snapshot.messages.find((message) => message.id === execution.resultMessageId) : null;
         return { execution, reply, snapshot };
@@ -176,22 +182,20 @@ async function filesBelow(directory, base = directory) {
   return files.sort();
 }
 
-function filePrompt(includeImage) {
+function filePrompt() {
   return [
     "@DeepSeek Harness Read the embedded text attachment (source.txt) in this message. Its content is inlined as a context block; the token is a single line inside that embedded content and is deliberately absent from this instruction.",
     "Create only evidence.txt in the current workspace containing exactly that token followed by a newline. Do not create or modify any other file.",
-    "Reply with exactly QENBET_DSH_DONE and nothing else.",
-    ...(includeImage ? ["An image is attached only to verify image delivery; you do not need to describe or use it."] : []),
+    "An image is also attached to this message. Reply with exactly `QENBET_DSH_DONE <left> <right>` where <left> and <right> are the dominant visible colors of the left and right halves of that image, in lowercase English, in that order. Use only the image for the colors; do not guess.",
   ].join(" ");
 }
 
-async function runFileTask(includeImage) {
+async function runFileTask() {
   const source = await upload("text/plain", "source.txt", `${marker}\n`, `dsh-real-source-${randomUUID()}`);
-  const image = includeImage ? await upload("image/png", "pixel.png", PIXEL_PNG, `dsh-real-image-${randomUUID()}`) : null;
-  const attachmentIds = [source.attachment.id, ...(image ? [image.attachment.id] : [])];
-  const text = filePrompt(includeImage);
+  const image = await upload("image/png", "split.png", SPLIT_PNG, `dsh-real-image-${randomUUID()}`);
+  const text = filePrompt();
   assert.equal(text.includes(marker), false);
-  const executionId = await post(text, `dsh-real-file-${randomUUID()}`, attachmentIds);
+  const executionId = await post(text, `dsh-real-file-${randomUUID()}`, [source.attachment.id, image.attachment.id]);
   const result = await waitForExecution(executionId, ["completed", "failed", "interrupted", "unknown"]);
   return { source, image, executionId, result };
 }
@@ -201,26 +205,15 @@ try {
   const health = await request("/api/agents/dsh-real/test", { method: "POST" });
   assert.equal(health.status, "available", health.error);
 
-  let attempt = await runFileTask(true);
-  let imageDelivery = true;
-  if (attempt.result.execution.status !== "completed") {
-    const detail = String(attempt.result.execution.error ?? "");
-    if (!/image/i.test(detail)) {
-      throw new Error(`DSH file task reached ${attempt.result.execution.status}: ${detail}`);
-    }
-    imageDelivery = `rejected: ${detail}`;
-    attempt = await runFileTask(false);
-  }
+  const attempt = await runFileTask();
   assert.equal(attempt.result.execution.status, "completed", attempt.result.execution.error);
   const first = attempt.result;
   const firstOrigin = first.snapshot.messages.find((message) => message.id === first.execution.originId);
   assert.equal(firstOrigin.text.includes(marker), false);
   assert.equal(firstOrigin.attachments[0].id, attempt.source.attachment.id);
   assert.equal(firstOrigin.attachments[0].sha256, attempt.source.attachment.sha256);
-  if (attempt.image) {
-    assert.equal(firstOrigin.attachments[1].id, attempt.image.attachment.id);
-    assert.equal(firstOrigin.attachments[1].sha256, attempt.image.attachment.sha256);
-  }
+  assert.equal(firstOrigin.attachments[1].id, attempt.image.attachment.id);
+  assert.equal(firstOrigin.attachments[1].sha256, attempt.image.attachment.sha256);
   assert.equal(first.reply.originId, first.execution.originId);
   assert.equal(first.execution.agentId, definition.id);
   assert.equal(first.execution.roomId, "army");
@@ -228,7 +221,9 @@ try {
   assert.equal(first.reply.authorId, definition.id);
   assert.equal(first.reply.authorType, "agent");
   assert.equal(first.reply.nodeId, definition.nodeId);
-  assert.equal(first.reply.text.trim(), "QENBET_DSH_DONE");
+  const colorReply = first.reply.text.trim().replace(/^`+|`+$/g, "").trim();
+  assert.match(colorReply, /^QENBET_DSH_DONE\s+red\s+blue$/i, `Image delivery was not confirmed by the reply: ${JSON.stringify(first.reply.text)}`);
+  const imageDelivery = { attachmentId: attempt.image.attachment.id, delivered: true, expectedColors: ["red", "blue"], replyConfirmed: true };
   const realTools = first.execution.events.filter((event) => event.kind === "tool");
   assert.ok(realTools.length > 0, "Real DSH file work must emit tool progress");
   const completedTool = realTools.find((event) => event.status === "completed"
@@ -296,12 +291,13 @@ try {
     dshApp: { path: DSH_APP, version: dshAppVersion },
     dshAdapter: { package: "@openma/deepseek-harness-acp", version: adapterVersion },
     permissionMode: "workspace-write (default)",
-    realModelCalls: 2,
+    declaredModelCalls: 2,
+    promptAttempts,
     connectivity: health.status,
     nativeFileEvidence: true,
     attachmentResourceDelivery: {
       text: { attachmentId: attempt.source.attachment.id, markerAbsentFromPrompt: true, exactTokenWritten: true, storedByUuid: true },
-      image: imageDelivery === true ? { attachmentId: attempt.image?.attachment.id, delivered: true } : imageDelivery,
+      image: imageDelivery,
     },
     realToolProgress: { count: realTools.length, completedWithResult: true, nodeId: completedTool.nodeId, replayDuplicates: 0 },
     workspaceOnlyTaskArtifacts: true,
@@ -313,6 +309,22 @@ try {
   };
   await writeFile(join(artifacts, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
   console.log(JSON.stringify(report, null, 2));
+} catch (error) {
+  await writeFile(join(artifacts, "failure.json"), `${JSON.stringify({
+    ok: false,
+    requirements: ["AGENT-02", "AGENT-03", "AGENT-04", "EXEC-02", "EXEC-06", "EXEC-07", "FILE-01"],
+    adapter: "local-acp",
+    harness: "DeepSeek Harness",
+    commit,
+    date: new Date().toISOString(),
+    node: process.version,
+    dshApp: { path: DSH_APP, version: dshAppVersion },
+    dshAdapter: { package: "@openma/deepseek-harness-acp", version: adapterVersion },
+    declaredModelCalls: 2,
+    promptAttempts,
+    error: error.message,
+  }, null, 2)}\n`);
+  throw error;
 } finally {
   await stopApp();
   await rm(acceptanceRoot, { recursive: true, force: true });

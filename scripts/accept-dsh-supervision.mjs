@@ -49,6 +49,8 @@ const agentsPath = join(control, "agents.json");
 const statePath = join(control, "hub-state.json");
 const providerPidPath = join(control, "provider.pid");
 const marker = `QENBET_SUP_${randomBytes(6).toString("hex")}`;
+let promptAttempts = 0;
+const countedExecutions = new Set();
 const wrapper = join(control, "dsh-wrapper.sh");
 await writeFile(wrapper, [
   "#!/bin/sh",
@@ -143,6 +145,10 @@ async function waitForExecution(executionId, expected, timeout = 300_000) {
     for (;;) {
       const snapshot = await state();
       const execution = snapshot.executions.find((candidate) => candidate.id === executionId);
+      if (execution.startedAt && !countedExecutions.has(execution.id)) {
+        countedExecutions.add(execution.id);
+        promptAttempts += 1;
+      }
       if (statuses.includes(execution.status)) return { execution, snapshot };
       await new Promise((resolveWait) => setTimeout(resolveWait, 100));
     }
@@ -181,6 +187,12 @@ async function assertProcessGone(pid, description) {
       } catch (error) {
         if (error.code === "ESRCH") return;
         throw error;
+      }
+      try {
+        const stat = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 }).trim();
+        if (!stat || stat.startsWith("Z")) return;
+      } catch {
+        return;
       }
       await new Promise((resolveWait) => setTimeout(resolveWait, 50));
     }
@@ -336,7 +348,8 @@ try {
     dshApp: { path: DSH_APP, version: dshAppVersion },
     dshAdapter: { package: "@openma/deepseek-harness-acp", version: adapterVersion },
     permissionMode: "workspace-write (default)",
-    realModelCalls: 5,
+    declaredModelCalls: 5,
+    promptAttempts,
     realPermissionRoundTrip: true,
     permissionOperationDetails: true,
     realQuestionRoundTrip: true,
@@ -364,6 +377,8 @@ try {
     node: process.version,
     dshApp: { path: DSH_APP, version: dshAppVersion },
     dshAdapter: { package: "@openma/deepseek-harness-acp", version: adapterVersion },
+    declaredModelCalls: 5,
+    promptAttempts,
     error: error.message,
   }, null, 2)}\n`);
   throw error;
