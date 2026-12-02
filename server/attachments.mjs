@@ -263,7 +263,7 @@ export class AttachmentStore {
     });
     let handle = null;
     try {
-      handle = await open(sourcePath, constants.O_RDONLY | constants.O_NOFOLLOW);
+      handle = await open(sourcePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       const info = await handle.stat();
       if (!info.isFile()) throw problem("Generated source is not a regular file.", 409);
       if (expected && (info.dev !== expected.dev || info.ino !== expected.ino)) {

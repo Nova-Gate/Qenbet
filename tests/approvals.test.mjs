@@ -34,8 +34,9 @@ function processAlive(pid) {
     const stat = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 }).trim();
     return stat.length > 0 && !stat.startsWith("Z");
   } catch (error) {
-    const text = `${error.stderr ?? ""} ${error.message ?? ""}`.trim();
-    if (error.status === 1 && (!text || /no such process|process id/i.test(text))) return false;
+    // procps/BusyBox exit 1 when the PID disappeared between kill(0) and ps.
+    // A missing ps or a genuine invocation failure does not carry status 1.
+    if (error.status === 1) return false;
     throw error;
   }
 }

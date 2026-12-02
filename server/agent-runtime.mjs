@@ -93,7 +93,7 @@ export class AgentRuntime {
     await this.onNotification({ agentId, executionId: active.executionId, sessionId: active.sessionId, params });
   }
 
-  run(agentId, sessionId, text, { executionId, attachments = [], prepare = null, onDispatch = null, onStart = async () => {} } = {}) {
+  run(agentId, sessionId, text, { executionId, attachments = [], prepare = null, onDispatch = null, onStart = async () => {}, afterPrompt = null } = {}) {
     if (this.stopping) return Promise.resolve({ cancelled: true });
     const previous = this.queues.get(agentId) ?? Promise.resolve();
     const next = previous.catch(() => {}).then(async () => {
@@ -128,8 +128,9 @@ export class AgentRuntime {
       // the conservative unknown classification was already recorded.
       if (this.stopping || this.cancellations.has(executionId)) return { cancelled: true };
       this.active.set(agentId, { executionId, sessionId: actualSession });
+      let result;
       try {
-        return await client.prompt(actualSession, text, promptAttachments);
+        result = await client.prompt(actualSession, text, promptAttachments);
       } catch (error) {
         if (error.cleanup) { try { await error.cleanup; } catch {} }
         if (error.fatal) await this.retireClient(agentId);
@@ -137,6 +138,11 @@ export class AgentRuntime {
       } finally {
         this.active.delete(agentId);
       }
+      // The outbox lifecycle (collect, bind, cleanup) must finish before the
+      // queue releases to the next turn; otherwise a later prepare can move
+      // files this turn has not collected yet.
+      if (afterPrompt) await afterPrompt(result);
+      return result;
     });
     this.queues.set(agentId, next.catch(() => {}));
     return next.finally(() => this.cancellations.delete(executionId));

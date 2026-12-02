@@ -1,4 +1,4 @@
-import { copyFile, cp, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, cp, lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { AgentRuntime } from "./agent-runtime.mjs";
@@ -33,6 +33,8 @@ const clean = (value, fallback = "") => typeof value === "string" ? value.trim()
 const MAX_WARNING_ENTRIES = 20;
 const MAX_WARNING_PATH = 120;
 const MAX_WARNING_REASON = 200;
+const GENERATED_STALE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const GENERATED_STALE_MAX_ENTRIES = 100;
 const truncateWarning = (value, limit) => {
   const text = String(value ?? "");
   return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
@@ -1043,49 +1045,82 @@ export class Hub {
     return resolve(this.root, agent.centralWorkspace ?? agent.workspace ?? "runtime/hub/central");
   }
 
+  async sweepGeneratedStale({ now = Date.now(), retentionMs = GENERATED_STALE_RETENTION_MS, maxEntries = GENERATED_STALE_MAX_ENTRIES } = {}) {
+    const staleRoot = resolve(dirname(this.statePath), "generated-stale");
+    const entries = await readdir(staleRoot, { withFileTypes: true }).catch((error) => error.code === "ENOENT" ? [] : Promise.reject(error));
+    const candidates = [];
+    for (const entry of entries) {
+      // Only Qenbet execution-ID directories are eligible; never touch other
+      // operator files that happen to live under the state directory.
+      if (!/^[-a-f0-9]{36}$/.test(entry.name)) continue;
+      const path = join(staleRoot, entry.name);
+      const info = await lstat(path).catch(() => null);
+      if (!info || info.isSymbolicLink() || !info.isDirectory()) continue;
+      candidates.push({ path, mtimeMs: info.mtimeMs });
+    }
+    candidates.sort((left, right) => left.mtimeMs - right.mtimeMs);
+    const survivors = [];
+    for (const candidate of candidates) {
+      if (now - candidate.mtimeMs > retentionMs) await rm(candidate.path, { recursive: true, force: true });
+      else survivors.push(candidate);
+    }
+    for (const candidate of survivors.slice(0, Math.max(0, survivors.length - maxEntries))) {
+      await rm(candidate.path, { recursive: true, force: true });
+    }
+  }
+
   async prepareGeneratedOutbox(agent, executionId) {
     if (agent.transport === "remote-acp") return;
+    await this.sweepGeneratedStale().catch(() => {});
     const outbox = join(this.generatedWorkspace(agent), "outbox");
-    const info = await lstat(outbox).catch((error) => error.code === "ENOENT" ? null : Promise.reject(error));
-    const markManaged = () => writeFile(join(outbox, OUTBOX_MARKER), "managed by Qenbet\n", { mode: 0o600 });
-    if (!info) {
+    try {
+      const info = await lstat(outbox).catch((error) => error.code === "ENOENT" ? null : Promise.reject(error));
+      const markManaged = () => writeFile(join(outbox, OUTBOX_MARKER), "managed by Qenbet\n", { mode: 0o600 });
+      if (!info) {
+        await mkdir(outbox, { recursive: true, mode: 0o700 });
+        await markManaged();
+        return;
+      }
+      if (info.isSymbolicLink() || !info.isDirectory()) {
+        throw problem("The agent outbox path exists but is not a directory managed by Qenbet. Move or remove it, then retry.", 409);
+      }
+      const marker = await lstat(join(outbox, OUTBOX_MARKER)).catch((error) => error.code === "ENOENT" ? null : Promise.reject(error));
+      if (marker && (marker.isSymbolicLink() || !marker.isFile())) {
+        throw problem("The agent outbox marker is not a regular file managed by Qenbet. Remove it, then retry.", 409);
+      }
+      const managed = Boolean(marker);
+      const entries = await readdir(outbox).catch((error) => error.code === "ENOENT" ? [] : Promise.reject(error));
+      const unmanagedEntries = entries.filter((name) => name !== OUTBOX_MARKER);
+      if (!managed) {
+        if (unmanagedEntries.length > 0) {
+          // Never move, read, or return operator files we did not create.
+          throw problem("The agent outbox directory is not empty and is not managed by Qenbet. Move or remove its contents, then retry; Qenbet will not read or move unmanaged files.", 409);
+        }
+        await markManaged();
+        return;
+      }
+      if (unmanagedEntries.length > 0) {
+        const staleRoot = resolve(dirname(this.statePath), "generated-stale");
+        const stale = join(staleRoot, executionId);
+        await mkdir(staleRoot, { recursive: true, mode: 0o700 });
+        await rm(stale, { recursive: true, force: true });
+        try {
+          await rename(outbox, stale);
+        } catch (error) {
+          if (error.code !== "EXDEV") throw error;
+          await cp(outbox, stale, { recursive: true, force: true });
+          await rm(outbox, { recursive: true, force: true });
+        }
+      }
       await mkdir(outbox, { recursive: true, mode: 0o700 });
       await markManaged();
-      return;
+    } catch (error) {
+      if (error.status) throw error;
+      const code = typeof error.code === "string" && /^[A-Z0-9_]+$/.test(error.code) ? error.code : "unknown";
+      // Never forward a raw fs error: its message usually contains the full
+      // workspace path. Give the operator a fixed, actionable reason instead.
+      throw problem(`The agent outbox could not be inspected (${code}); check its permissions.`, 409);
     }
-    if (info.isSymbolicLink() || !info.isDirectory()) {
-      throw problem("The agent outbox path exists but is not a directory managed by Qenbet. Move or remove it, then retry.", 409);
-    }
-    const marker = await lstat(join(outbox, OUTBOX_MARKER)).catch((error) => error.code === "ENOENT" ? null : Promise.reject(error));
-    if (marker && (marker.isSymbolicLink() || !marker.isFile())) {
-      throw problem("The agent outbox marker is not a regular file managed by Qenbet. Remove it, then retry.", 409);
-    }
-    const managed = Boolean(marker);
-    const entries = await readdir(outbox).catch((error) => error.code === "ENOENT" ? [] : Promise.reject(error));
-    const unmanagedEntries = entries.filter((name) => name !== OUTBOX_MARKER);
-    if (!managed) {
-      if (unmanagedEntries.length > 0) {
-        // Never move, read, or return operator files we did not create.
-        throw problem("The agent outbox directory is not empty and is not managed by Qenbet. Move or remove its contents, then retry; Qenbet will not read or move unmanaged files.", 409);
-      }
-      await markManaged();
-      return;
-    }
-    if (unmanagedEntries.length > 0) {
-      const staleRoot = resolve(dirname(this.statePath), "generated-stale");
-      const stale = join(staleRoot, executionId);
-      await mkdir(staleRoot, { recursive: true, mode: 0o700 });
-      await rm(stale, { recursive: true, force: true });
-      try {
-        await rename(outbox, stale);
-      } catch (error) {
-        if (error.code !== "EXDEV") throw error;
-        await cp(outbox, stale, { recursive: true, force: true });
-        await rm(outbox, { recursive: true, force: true });
-      }
-    }
-    await mkdir(outbox, { recursive: true, mode: 0o700 });
-    await markManaged();
   }
 
   async collectGeneratedReply(agent, execution, origin) {
@@ -1179,6 +1214,51 @@ export class Hub {
     return { attachment: publicAttachment(attachment), content: content.subarray(0, 4096) };
   }
 
+  async settleGeneratedReply(execution, origin, agent, result) {
+    if (this.stopping || execution.status !== "running") return;
+    let generated;
+    try {
+      generated = await this.collectGeneratedReply(agent, execution, origin);
+    } catch (error) {
+      // A catastrophic outbox read must not discard the agent's answer.
+      generated = { attachments: [], warnings: [], error: error.message, delivered: [], manifestPath: null, outbox: null };
+    }
+    // A stop or shutdown that lands during collection must not publish a reply
+    // or bind attachments after the terminal transition.
+    if (this.stopping || execution.status !== "running") return;
+    const replyId = randomUUID();
+    for (const attachment of generated.attachments) {
+      attachment.messageId = replyId;
+      this.state.attachments.push(attachment);
+    }
+    const reply = {
+      id: replyId,
+      roomId: origin.roomId,
+      authorId: execution.agentId,
+      authorType: "agent",
+      authorName: agent.name,
+      nodeId: agent.nodeId,
+      originId: origin.id,
+      text: result.answer || `Agent completed with stop reason ${result.stopReason}.`,
+      createdAt: new Date().toISOString(),
+      ...(generated.attachments.length ? { attachments: generated.attachments.map(publicAttachment) } : {}),
+    };
+    this.state.messages.push(reply);
+    if (generated.warnings.length) this.recordGeneratedWarning(execution, agent, origin, generated.warnings);
+    if (generated.error) {
+      execution.retrySafe = false;
+      const detail = redactWorkspaceRoots(generated.error, [this.generatedWorkspace(agent)]);
+      this.transitionExecution(execution, "failed", { error: `Generated-file delivery failed: ${detail}`, resultMessageId: reply.id });
+    } else {
+      // Cleanup runs before the terminal transition so its warnings are part
+      // of the same persisted snapshot the client observes on completion.
+      await this.removeGeneratedSources(generated, agent, execution, origin);
+      this.transitionExecution(execution, "completed", { error: null, resultMessageId: reply.id });
+    }
+    await this.save();
+    this.emit("change");
+  }
+
   async execute(executionId) {
     const execution = this.state.executions.find((candidate) => candidate.id === executionId);
     if (!execution) throw problem("Execution not found.", 404);
@@ -1229,49 +1309,24 @@ export class Hub {
           execution.dispatched = true;
           await this.save();
         },
+        // Runs inside the per-agent queue after the prompt resolves, so the
+        // next turn's prepare cannot move this turn's files before collection.
+        afterPrompt: async (promptResult) => {
+          await this.settleGeneratedReply(execution, origin, agent, promptResult);
+        },
       });
-      if (this.stopping || result.cancelled || execution.status !== "running") return execution;
-      let generated;
-      try {
-        generated = await this.collectGeneratedReply(agent, execution, origin);
-      } catch (error) {
-        // A catastrophic outbox read must not discard the agent's answer.
-        generated = { attachments: [], warnings: [], error: error.message, delivered: [], manifestPath: null, outbox: null };
-      }
-      const replyId = randomUUID();
-      for (const attachment of generated.attachments) {
-        attachment.messageId = replyId;
-        this.state.attachments.push(attachment);
-      }
-      const reply = {
-        id: replyId,
-        roomId: origin.roomId,
-        authorId: execution.agentId,
-        authorType: "agent",
-        authorName: agent.name,
-        nodeId: agent.nodeId,
-        originId: origin.id,
-        text: result.answer || `Agent completed with stop reason ${result.stopReason}.`,
-        createdAt: new Date().toISOString(),
-        ...(generated.attachments.length ? { attachments: generated.attachments.map(publicAttachment) } : {}),
-      };
-      this.state.messages.push(reply);
-      if (generated.warnings.length) this.recordGeneratedWarning(execution, agent, origin, generated.warnings);
-      if (generated.error) {
-        execution.retrySafe = false;
-        const detail = redactWorkspaceRoots(generated.error, [this.generatedWorkspace(agent)]);
-        this.transitionExecution(execution, "failed", { error: `Generated-file delivery failed: ${detail}`, resultMessageId: reply.id });
-      } else {
-        // Cleanup runs before the terminal transition so its warnings are part
-        // of the same persisted snapshot the client observes on completion.
-        await this.removeGeneratedSources(generated, agent, execution, origin);
-        this.transitionExecution(execution, "completed", { error: null, resultMessageId: reply.id });
-      }
-      await this.save();
-      this.emit("change");
+      return execution;
     } catch (error) {
       if (!["queued", "running", "waiting"].includes(execution.status)) return execution;
-      const message = redactError(error.message);
+      const roots = [];
+      if (agent) {
+        roots.push(this.generatedWorkspace(agent));
+        try { roots.push(this.runtime.workspace(agent)); } catch {}
+        for (const root of [...roots]) {
+          try { roots.push(await realpath(root)); } catch {}
+        }
+      }
+      const message = redactWorkspaceRoots(redactError(error.message), roots);
       const unknown = error.outcomeUnknown === true;
       const binaryRejected = inlineBinary && !unknown && /unsupported prompt content|resource \(binary\)|binary/i.test(message);
       const summary = binaryRejected

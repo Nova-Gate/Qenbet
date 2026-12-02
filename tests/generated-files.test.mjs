@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -137,12 +137,37 @@ const HARNESS = [
   "});",
 ].join("\n") + "\n";
 
-async function setupGenerated(t, spec, agent = {}) {
+const RACE_HARNESS = [
+  'import { mkdirSync, writeFileSync } from "node:fs";',
+  'import { join } from "node:path";',
+  'import { createInterface } from "node:readline";',
+  'const outbox = join(process.cwd(), "outbox");',
+  'const write = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\\n`);',
+  'createInterface({ input: process.stdin }).on("line", (line) => {',
+  "  const message = JSON.parse(line);",
+  '  if (message.method === "initialize") write({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });',
+  '  else if (message.method === "session/new") write({ id: message.id, result: { sessionId: "race-session" } });',
+  '  else if (message.method === "session/load") write({ id: message.id, result: {} });',
+  '  else if (message.method === "session/prompt") {',
+  '    const prompt = JSON.stringify(message.params.prompt ?? "");',
+  "    if (prompt.includes('write-large')) {",
+  "      mkdirSync(outbox, { recursive: true });",
+  "      for (const name of ['large-1.txt', 'large-2.txt']) writeFileSync(join(outbox, name), Buffer.alloc(7 * 1024 * 1024, 65));",
+  "      const start = Date.now();",
+  "      while (Date.now() - start < 300) {}",
+  "    }",
+  '    write({ method: "session/update", params: { sessionId: message.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: prompt.includes("write-large") ? "race-A" : "race-B" } } } });',
+  '    write({ id: message.id, result: { stopReason: "end_turn" } });',
+  "  }",
+  "});",
+].join("\n") + "\n";
+
+async function setupGenerated(t, spec, agent = {}, harness = HARNESS) {
   const directory = await mkdtemp(join(tmpdir(), "qenbet-generated-"));
   const workspace = join(directory, "workspace");
   const specPath = join(directory, "spec.json");
   const harnessPath = join(directory, "generated-harness.mjs");
-  await writeFile(harnessPath, HARNESS, { mode: 0o755 });
+  await writeFile(harnessPath, harness, { mode: 0o755 });
   await writeFile(specPath, JSON.stringify(spec));
   const definition = {
     id: "gen-acp",
@@ -394,6 +419,106 @@ test("many rejected entries produce bounded warnings and a bounded room message"
   assert.ok(system.text.length < 2_000, `room message must be bounded: ${system.text.length}`);
   assert.ok(system.text.includes("more warnings omitted"));
   assert.equal(system.text.includes(".hidden-79.md"), false);
+});
+
+test("a managed outbox inspection failure is actionable and path-free", { timeout: 30_000 }, async (t) => {
+  const rootUser = typeof process.getuid === "function" && process.getuid() === 0;
+  const longWorkspace = join(tmpdir(), `qenbet-long-${"x".repeat(300)}`);
+  const { app, workspace } = await setupGenerated(
+    t,
+    { files: [{ path: "keep.md", content: "keep\n" }], reply: "unused" },
+    rootUser ? { centralWorkspace: longWorkspace } : {},
+  );
+  const target = rootUser ? longWorkspace : workspace;
+  if (!rootUser) {
+    const first = await post(app, { text: "@Generated ACP first", clientMessageId: "generated-prepare-first" });
+    await waitForExecution(app, first.executions[0].id, "completed");
+    await chmod(join(workspace, "outbox"), 0o000);
+  }
+  try {
+    const posted = await post(app, { text: "@Generated ACP second", clientMessageId: "generated-prepare-second" });
+    const { execution, state } = await waitForExecution(app, posted.executions[0].id, ["failed", "unknown", "interrupted"]);
+    assert.equal(execution.status, "failed");
+    assert.match(execution.error, /could not be inspected \((EACCES|ENAMETOOLONG)\)/);
+    assert.equal(execution.error.includes(target), false, "the execution error must not contain the workspace path");
+    const reply = replyOf(state, execution);
+    assert.equal(reply.text.includes(target), false, "the room reply must not contain the workspace path");
+    assert.equal(JSON.stringify(execution.events ?? []).includes(target), false);
+    assert.equal(JSON.stringify(state.messages).includes(target), false);
+  } finally {
+    if (!rootUser) await chmod(join(workspace, "outbox"), 0o700).catch(() => {});
+  }
+});
+
+test("the outbox lifecycle is serialized so a later turn cannot move earlier files", { timeout: 40_000 }, async (t) => {
+  const { app, directory, workspace } = await setupGenerated(t, {}, {}, RACE_HARNESS);
+  const first = await post(app, { text: "@Generated ACP write-large A", clientMessageId: "generated-race-a" });
+  const second = await post(app, { text: "@Generated ACP no-files B", clientMessageId: "generated-race-b" });
+  const firstDone = await waitForExecution(app, first.executions[0].id, "completed", 40_000);
+  const secondDone = await waitForExecution(app, second.executions[0].id, "completed", 40_000);
+  const firstReply = replyOf(firstDone.state, firstDone.execution);
+  const secondReply = replyOf(secondDone.state, secondDone.execution);
+  assert.equal(firstReply.text, "race-A");
+  assert.equal(secondReply.text, "race-B");
+  assert.equal(firstReply.attachments.length, 2);
+  assert.deepEqual(firstReply.attachments.map((attachment) => attachment.name).sort(), ["large-1.txt", "large-2.txt"]);
+  for (const attachment of firstReply.attachments) assert.equal(attachment.size, 7 * 1024 * 1024);
+  assert.equal(secondReply.attachments, undefined);
+  assert.equal(await exists(join(directory, "generated-stale", second.executions[0].id)), false, "B must not quarantine A's files");
+  assert.equal(await exists(join(workspace, "outbox", "large-1.txt")), false);
+  assert.equal(await exists(join(workspace, "outbox", "large-2.txt")), false);
+  assert.equal(await exists(join(workspace, "outbox", ".qenbet-outbox")), true);
+});
+
+test("generated-stale retention removes only old Qenbet directories", { timeout: 15_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-generated-gc-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const hub = new Hub({ root, statePath: join(directory, "hub-state.json"), agents: [] });
+  const staleRoot = join(directory, "generated-stale");
+  const oldId = randomUUID();
+  const freshId = randomUUID();
+  const operator = "operator-project";
+  for (const name of [oldId, freshId, operator]) {
+    await mkdir(join(staleRoot, name), { recursive: true });
+    await writeFile(join(staleRoot, name, "file.txt"), name);
+  }
+  const old = new Date(Date.now() - 10_000);
+  await utimes(join(staleRoot, oldId), old, old);
+  await utimes(join(staleRoot, operator), old, old);
+  await hub.sweepGeneratedStale({ retentionMs: 5_000 });
+  assert.equal(await exists(join(staleRoot, oldId)), false);
+  assert.equal(await exists(join(staleRoot, freshId)), true);
+  assert.equal(await exists(join(staleRoot, operator, "file.txt")), true, "non-Qenbet directories must never be touched");
+  const ordered = [randomUUID(), randomUUID(), randomUUID()];
+  for (const [index, id] of ordered.entries()) {
+    await mkdir(join(staleRoot, id));
+    const at = new Date(Date.now() - (30 - index * 10) * 1_000);
+    await utimes(join(staleRoot, id), at, at);
+  }
+  await hub.sweepGeneratedStale({ retentionMs: 10_000_000, maxEntries: 3 });
+  assert.equal(await exists(join(staleRoot, ordered[0])), false, "the oldest excess directory is removed");
+  assert.equal(await exists(join(staleRoot, ordered[1])), true);
+  assert.equal(await exists(join(staleRoot, ordered[2])), true);
+});
+
+test("a source swapped to a FIFO is rejected without blocking", { timeout: 10_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-generated-fifo-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const store = new AttachmentStore(join(directory, "store"));
+  await store.init();
+  const source = join(directory, "swap.txt");
+  await writeFile(source, "regular\n");
+  const info = await lstat(source);
+  await rm(source);
+  execFileSync("mkfifo", [source]);
+  await withTimeout(
+    assert.rejects(
+      store.saveFile({ name: "swap.txt", mediaType: "text/plain", sourcePath: source, expected: { dev: info.dev, ino: info.ino } }),
+      (error) => error.status === 409 && /not a regular file/.test(error.message),
+    ),
+    3_000,
+    "opening a FIFO source blocked the collector",
+  );
 });
 
 test("a failed execution delivers nothing and the next run quarantines the outbox", { timeout: 30_000 }, async (t) => {

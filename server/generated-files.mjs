@@ -1,4 +1,5 @@
-import { lstat, readFile, readdir, realpath } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, sep } from "node:path";
 import { attachmentName, MAX_ATTACHMENT_BYTES, mediaTypeAllows } from "./attachments.mjs";
 
@@ -65,8 +66,42 @@ async function readManifest(outbox, warn) {
     return { entries: new Map(), path: manifestPath };
   }
   let parsed;
+  let buffer;
+  let handle = null;
   try {
-    parsed = JSON.parse(await readFile(manifestPath, "utf8"));
+    // Re-open through a descriptor so a regular-file swap to a FIFO cannot
+    // block the collector, and so a post-lstat size change is caught.
+    handle = await open(manifestPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const fdInfo = await handle.stat();
+    if (!fdInfo.isFile()) {
+      warn("manifest.json", "manifest is not a regular file");
+      return { entries: new Map(), path: null };
+    }
+    if (fdInfo.size > MAX_MANIFEST_BYTES) {
+      warn("manifest.json", "manifest exceeds 64 KiB");
+      return { entries: new Map(), path: manifestPath };
+    }
+    buffer = Buffer.alloc(MAX_MANIFEST_BYTES + 1);
+    let offset = 0;
+    while (offset < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    if (offset > MAX_MANIFEST_BYTES) {
+      warn("manifest.json", "manifest exceeds 64 KiB");
+      return { entries: new Map(), path: manifestPath };
+    }
+    buffer = buffer.subarray(0, offset);
+  } catch (error) {
+    const code = typeof error.code === "string" && /^[A-Z0-9_]+$/.test(error.code) ? error.code : "unknown";
+    warn("manifest.json", `manifest could not be read (${code})`);
+    return { entries: new Map(), path: null };
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+  try {
+    parsed = JSON.parse(buffer.toString("utf8"));
   } catch {
     warn("manifest.json", "invalid JSON");
     return { entries: new Map(), path: manifestPath };
