@@ -139,16 +139,20 @@ async function state() {
   return request("/api/state");
 }
 
+function countExecution(execution) {
+  if (execution?.startedAt && !countedExecutions.has(execution.id)) {
+    countedExecutions.add(execution.id);
+    promptAttempts += 1;
+  }
+}
+
 async function waitForExecution(executionId, expected, timeout = 300_000) {
   const statuses = Array.isArray(expected) ? expected : [expected];
   return withTimeout((async () => {
     for (;;) {
       const snapshot = await state();
       const execution = snapshot.executions.find((candidate) => candidate.id === executionId);
-      if (execution.startedAt && !countedExecutions.has(execution.id)) {
-        countedExecutions.add(execution.id);
-        promptAttempts += 1;
-      }
+      countExecution(execution);
       if (statuses.includes(execution.status)) return { execution, snapshot };
       await new Promise((resolveWait) => setTimeout(resolveWait, 100));
     }
@@ -292,6 +296,7 @@ try {
   );
   const stopChildPid = await waitForChildApproving(stopId, join(workspace, "stop-child.pid"));
   const stopped = await request(`/api/executions/${stopId}/stop`, { method: "POST" });
+  countExecution(stopped);
   assert.equal(stopped.status, "interrupted");
   await assertProcessGone(stopChildPid, "Stopped DSH tool child");
   assert.equal(JSON.parse(await readFile(statePath, "utf8")).agents.find((agent) => agent.id === definition.id)?.sessionId, sessionId);
