@@ -514,20 +514,42 @@ try {
     chip: [...document.querySelectorAll('#mention-row .team-chip')].some((chip) => chip.textContent === '@Browser Team Pro')
   })`);
 
+  const helperResponse = await fetch(new URL('/api/agents', url), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Helper Fake',
+      nodeId: 'mac-mini',
+      transport: 'local-fake',
+      workspace: 'runtime/ui-validation/helper-workspace',
+      state: 'runtime/ui-validation/helper-state',
+      centralWorkspace: 'runtime/ui-validation/helper-central',
+      color: 'lavender',
+      enabled: true,
+    }),
+  });
+  if (!helperResponse.ok) throw new Error(`Helper agent creation failed: ${helperResponse.status}`);
+  await cdp.wait(`document.querySelector('#agent-list').textContent.includes('Helper Fake')`);
+
   await cdp.evaluate(`(() => {
-    document.querySelector('#message-input').value = '@Browser Team Pro browser task';
+    document.querySelector('#message-input').value = '@Browser Team Pro QENBET_DELEGATE: @Helper Fake: delegated browser task|@Ghost: rejected';
     document.querySelector('#composer').requestSubmit();
   })()`);
   await cdp.wait(`document.querySelector('.task-card[data-status="completed"] .task-synthesis-text')`);
   const taskUi = await cdp.evaluate(`(() => {
     const card = document.querySelector('.task-card[data-status="completed"]');
+    const rows = [...card.querySelectorAll('.task-root')];
     return {
       team: card.textContent.includes('Browser Team Pro'),
       owner: card.querySelector('.task-meta')?.textContent.includes('OWNER Mini Fake'),
-      roots: card.querySelectorAll('.task-root').length === 1,
-      rootStatus: card.querySelector('.task-root-status')?.textContent === 'COMPLETED',
-      replyLink: Boolean(card.querySelector('.task-reply-link')),
-      synthesis: card.querySelector('.task-synthesis-text')?.textContent.includes('Task synthesis — team Browser Team Pro') && card.querySelector('.task-synthesis-text')?.textContent.includes('Mini Fake: completed'),
+      rows: rows.length === 2,
+      rootStatus: rows.every((row) => row.querySelector('.task-root-status')?.textContent === 'COMPLETED'),
+      child: card.querySelector('.task-root[data-depth="1"]')?.textContent.includes('Helper Fake'),
+      parentLink: Boolean(card.querySelector('.task-root[data-depth="1"] .task-parent-link')),
+      replyLinks: card.querySelectorAll('.task-reply-link').length === 2,
+      warning: [...document.querySelectorAll('.message-system')].some((node) => node.textContent.includes('Delegation warnings') && node.textContent.includes('@Ghost')),
+      nestedExecution: Boolean(document.querySelector('.execution-children .execution-card')),
+      synthesis: card.querySelector('.task-synthesis-text')?.textContent.includes('Mini Fake: completed') && card.querySelector('.task-synthesis-text')?.textContent.includes('↳ Helper Fake: completed'),
       fitsViewport: card.getBoundingClientRect().right <= innerWidth && card.getBoundingClientRect().left >= 0
     };
   })()`);
@@ -595,7 +617,9 @@ try {
     const bounds = card.getBoundingClientRect();
     return {
       fits: bounds.left >= 0 && bounds.right <= innerWidth,
-      synthesis: card.querySelector('.task-synthesis-text')?.textContent.includes('completed'),
+      rows: card.querySelectorAll('.task-root').length === 2,
+      child: Boolean(card.querySelector('.task-root[data-depth="1"]')),
+      synthesis: card.querySelector('.task-synthesis-text')?.textContent.includes('↳ Helper Fake: completed'),
       horizontalOverflow: document.documentElement.scrollWidth > innerWidth
     };
   })()`);
@@ -645,7 +669,7 @@ try {
   if (!drawer.inspectorOpen || !drawer.backdropVisible || drawer.horizontalOverflow) throw new Error("Mobile drawer acceptance failed");
   if (!mobile.railHidden || !mobile.inspectorClosed || !mobile.armySelected || !mobile.addressed || mobile.horizontalOverflow) throw new Error("Mobile acceptance failed");
   if (!mobileApproval || !mobileQuestion || !mobileProgress || !mobileAttachment || !mobileGenerated) throw new Error("Mobile interaction acceptance failed");
-  if (!mobileTask.fits || !mobileTask.synthesis || mobileTask.horizontalOverflow) throw new Error("Mobile task acceptance failed");
+  if (!mobileTask.fits || !mobileTask.rows || !mobileTask.child || !mobileTask.synthesis || mobileTask.horizontalOverflow) throw new Error("Mobile task acceptance failed");
   if (!mobileTeam.fitsViewport || !mobileTeam.optionsFit || !mobileTeam.chip || mobileTeam.horizontalOverflow) throw new Error("Mobile team acceptance failed");
   if (!mobileForm.fitsViewport || !mobileForm.singleColumn || !mobileForm.localFieldsVisible || !mobileForm.customFieldsVisible || !mobileForm.customFits) throw new Error("Mobile form acceptance failed");
   if (inputFont.composer < 16 || inputFont.field < 16) throw new Error("Form controls must use at least 16px text");

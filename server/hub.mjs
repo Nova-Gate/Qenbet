@@ -13,6 +13,7 @@ const MAX_TURNS_PER_REQUEST = 6;
 const MAX_DELEGATION_DEPTH = 2;
 const MAX_DELEGATION_FANOUT = 3;
 const MAX_TASK_TURNS = 6;
+const DELEGATION_DIRECTIVE = /^[ \t]*@delegate[ \t]+@([^:\n]+?)[ \t]*:[ \t]*(.*?)[ \t]*$/iu;
 const TEAM_NAME_LIMIT = 60;
 const TEAM_PURPOSE_LIMIT = 240;
 const COLORS = new Set(["yellow", "pink", "lavender"]);
@@ -575,25 +576,25 @@ export class Hub {
     return { removed: team.id };
   }
 
-  taskRoots(task) {
-    return task.rootExecutionIds.map((id) => this.state.executions.find((execution) => execution.id === id) ?? null);
+  taskExecutions(task) {
+    const rootIds = new Set(task.rootExecutionIds ?? []);
+    return this.state.executions.filter((execution) => execution.taskId === task.id || rootIds.has(execution.id));
   }
 
   taskIsActive(task) {
-    return this.taskRoots(task).some((execution) => execution && ["queued", "running", "waiting"].includes(execution.status));
+    return this.taskExecutions(task).some((execution) => ["queued", "running", "waiting"].includes(execution.status));
   }
 
-  allTaskRootsTerminal(task) {
-    const roots = this.taskRoots(task);
-    return roots.length > 0 &&
-      roots.length === task.rootExecutionIds.length &&
-      roots.every((execution) => execution && ["completed", "failed", "interrupted", "unknown"].includes(execution.status));
+  allTaskExecutionsTerminal(task) {
+    const executions = this.taskExecutions(task);
+    return executions.length > 0 &&
+      executions.every((execution) => ["completed", "failed", "interrupted", "unknown"].includes(execution.status));
   }
 
   deriveTaskStatus(task) {
-    const roots = this.taskRoots(task);
-    if (!roots.length || roots.some((execution) => !execution)) return "unknown";
-    const statuses = roots.map((execution) => execution.status);
+    const executions = this.taskExecutions(task);
+    if (!executions.length) return "unknown";
+    const statuses = executions.map((execution) => execution.status);
     if (statuses.includes("unknown")) return "unknown";
     if (statuses.includes("interrupted")) return "interrupted";
     if (statuses.includes("failed")) return "failed";
@@ -614,15 +615,16 @@ export class Hub {
     return truncateWarning(text, 240);
   }
 
-  taskSynthesisText(task, roots) {
+  taskSynthesisText(task, executions) {
     const owner = this.taskOwner(task);
-    const lines = roots.map((execution, index) => {
+    const lines = executions.map((execution, index) => {
       const agent = this.state.agentDefinitions.find((candidate) => candidate.id === execution.agentId);
       const name = agent?.name ?? execution.agentId;
       const detail = execution.resultMessageId
         ? `reply ${execution.resultMessageId}`
         : execution.error ? this.taskDetail(execution.error) : "";
-      return `${index + 1}. ${name}: ${execution.status}${detail ? ` — ${detail}` : ""}`;
+      const indent = execution.depth > 0 ? `${"  ".repeat(execution.depth)}↳ ` : "";
+      return `${index + 1}. ${indent}${name}: ${execution.status}${detail ? ` — ${detail}` : ""}`;
     });
     return truncateWarning([
       `Task synthesis — team ${task.teamName || task.teamId}`,
@@ -635,7 +637,7 @@ export class Hub {
     const at = new Date().toISOString();
     task.status = this.deriveTaskStatus(task);
     task.updatedAt = at;
-    if (this.allTaskRootsTerminal(task)) {
+    if (this.allTaskExecutionsTerminal(task)) {
       task.completedAt ??= at;
       if (synthesize && !task.synthesisMessageId) {
         void this.synthesizeTask(task).catch((error) => {
@@ -650,7 +652,7 @@ export class Hub {
 
   refreshTasksForExecution(execution) {
     for (const task of this.state.tasks ?? []) {
-      if (task.rootExecutionIds.includes(execution.id)) this.refreshTask(task);
+      if (execution.taskId === task.id || (task.rootExecutionIds ?? []).includes(execution.id)) this.refreshTask(task);
     }
   }
 
@@ -687,13 +689,171 @@ export class Hub {
     return task;
   }
 
+  taskForExecution(execution) {
+    if (execution.taskId) {
+      const direct = (this.state.tasks ?? []).find((task) => task.id === execution.taskId);
+      if (direct) return direct;
+    }
+    return (this.state.tasks ?? []).find((task) => (task.rootExecutionIds ?? []).includes(execution.id)) ?? null;
+  }
+
+  delegationChain(execution) {
+    const chain = new Set();
+    const seen = new Set();
+    let current = execution;
+    while (current && !seen.has(current.id)) {
+      seen.add(current.id);
+      chain.add(current.agentId);
+      current = current.parentExecutionId
+        ? this.state.executions.find((candidate) => candidate.id === current.parentExecutionId) ?? null
+        : null;
+    }
+    return chain;
+  }
+
+  delegationTurnCount(execution) {
+    const task = this.taskForExecution(execution);
+    if (task) return this.taskExecutions(task).length;
+    const root = execution.rootOriginId ?? execution.originId;
+    return this.state.executions.filter((candidate) => (candidate.rootOriginId ?? candidate.originId) === root).length;
+  }
+
+  delegationFanout(execution) {
+    return this.state.executions.filter((candidate) => candidate.parentExecutionId === execution.id).length;
+  }
+
+  resolveDelegationTarget(name, room) {
+    const normalized = clean(name).toLowerCase();
+    if (!normalized) return { reason: "agent name is required" };
+    const matches = this.state.agentDefinitions.filter((agent) => agent.name.toLowerCase() === normalized);
+    if (!matches.length) return { reason: "unknown agent" };
+    const enabled = matches.filter((agent) => agent.enabled);
+    if (!enabled.length) return { reason: "agent is disabled" };
+    if (!room) return { reason: "room is not available" };
+    const roomMemberIds = new Set(this.members(room).map((agent) => agent.id));
+    const eligible = enabled.filter((agent) => roomMemberIds.has(agent.id));
+    if (!eligible.length) return { reason: "agent is not a member of this room" };
+    if (eligible.length > 1) return { reason: "agent name is ambiguous" };
+    return { agent: eligible[0] };
+  }
+
+  applyDelegations(execution, answer) {
+    const text = typeof answer === "string" ? answer : "";
+    const lines = text.split("\n");
+    const acceptedLines = new Set();
+    const accepted = [];
+    const warnings = [];
+    const chain = this.delegationChain(execution);
+    const acceptedTargets = new Set();
+    const task = this.taskForExecution(execution);
+    if (task && !execution.taskId) execution.taskId = task.id;
+    const room = (this.state.rooms ?? []).find((candidate) => candidate.id === execution.roomId) ?? null;
+    for (const [index, line] of lines.entries()) {
+      const match = DELEGATION_DIRECTIVE.exec(line);
+      if (!match) continue;
+      const targetName = match[1].trim();
+      const instruction = match[2].trim();
+      const reject = (reason) => warnings.push({ target: targetName || "(empty)", reason });
+      if (!instruction) {
+        reject("instruction is required");
+        continue;
+      }
+      if (accepted.length >= MAX_DELEGATION_FANOUT) {
+        reject(`at most ${MAX_DELEGATION_FANOUT} delegation directives are accepted per reply`);
+        continue;
+      }
+      const depth = (Number.isInteger(execution.depth) ? execution.depth : 0) + 1;
+      if (depth > MAX_DELEGATION_DEPTH) {
+        reject(`depth limit of ${MAX_DELEGATION_DEPTH} reached`);
+        continue;
+      }
+      if (this.delegationFanout(execution) >= MAX_DELEGATION_FANOUT) {
+        reject(`fan-out limit of ${MAX_DELEGATION_FANOUT} children reached`);
+        continue;
+      }
+      if (this.delegationTurnCount(execution) >= MAX_TASK_TURNS) {
+        reject(`task turn limit of ${MAX_TASK_TURNS} reached`);
+        continue;
+      }
+      const target = this.resolveDelegationTarget(targetName, room);
+      if (target.reason) {
+        reject(target.reason);
+        continue;
+      }
+      if (chain.has(target.agent.id)) {
+        reject("agent is already in this delegation chain");
+        continue;
+      }
+      if (acceptedTargets.has(target.agent.id)) {
+        reject("agent is already targeted by this reply");
+        continue;
+      }
+      const at = new Date().toISOString();
+      const child = {
+        id: randomUUID(),
+        roomId: execution.roomId,
+        originId: execution.originId,
+        rootOriginId: execution.rootOriginId ?? execution.originId,
+        parentExecutionId: execution.id,
+        depth,
+        delegatedBy: execution.agentId,
+        taskId: task?.id ?? execution.taskId ?? null,
+        teamId: task?.teamId ?? execution.teamId ?? null,
+        agentId: target.agent.id,
+        promptText: instruction,
+        status: "queued",
+        createdAt: at,
+        updatedAt: at,
+        startedAt: null,
+        endedAt: null,
+        attempt: 1,
+        retryOf: null,
+        retrySafe: false,
+        dispatched: false,
+        error: null,
+        resultMessageId: null,
+        events: [],
+        history: [{ from: null, to: "queued", at }],
+      };
+      this.state.executions.push(child);
+      accepted.push(child);
+      acceptedTargets.add(target.agent.id);
+      acceptedLines.add(index);
+    }
+    if (accepted.length && task) this.refreshTask(task, { synthesize: false });
+    let visible = text;
+    if (accepted.length) {
+      visible = lines.filter((_, index) => !acceptedLines.has(index)).join("\n");
+      if (!visible.trim()) {
+        visible = `Delegated to ${accepted.map((child) => this.state.agentDefinitions.find((agent) => agent.id === child.agentId)?.name ?? child.agentId).join(", ")}.`;
+      }
+    }
+    return { text: visible, children: accepted, warnings };
+  }
+
+  delegationWarningMessage(execution, origin, warnings) {
+    const details = warnings.map((warning) => `- @${this.taskDetail(warning.target)}: ${this.taskDetail(warning.reason)}`);
+    return {
+      id: randomUUID(),
+      roomId: execution.roomId,
+      authorId: "system",
+      authorType: "system",
+      authorName: "Qenbet",
+      originId: origin.id,
+      taskId: execution.taskId ?? null,
+      delegationWarning: true,
+      text: truncateWarning(`Delegation warnings:\n${details.join("\n")}`, 1_000),
+      createdAt: new Date().toISOString(),
+    };
+  }
+
   async synthesizeTask(task) {
     if (task.synthesisMessageId) return null;
     if (this.synthesizingTasks.has(task.id)) return null;
-    if (!this.allTaskRootsTerminal(task)) return null;
+    if (!this.allTaskExecutionsTerminal(task)) return null;
     this.synthesizingTasks.add(task.id);
     try {
-      const existing = this.state.messages.find((message) => message.taskId === task.id && message.authorType === "system");
+      const existing = this.state.messages.find((message) => message.taskId === task.id && message.authorType === "system" && !message.delegationWarning);
       if (existing) {
         task.synthesisMessageId = existing.id;
         task.updatedAt = new Date().toISOString();
@@ -708,7 +868,8 @@ export class Hub {
         authorName: "Qenbet",
         originId: task.originId,
         taskId: task.id,
-        text: this.taskSynthesisText(task, this.taskRoots(task)),
+        synthesis: true,
+        text: this.taskSynthesisText(task, this.taskExecutions(task)),
         createdAt: new Date().toISOString(),
       };
       const previous = task.synthesisMessageId;
@@ -734,7 +895,7 @@ export class Hub {
     for (const task of this.state.tasks ?? []) this.refreshTask(task, { synthesize: false });
     await this.save();
     for (const task of this.state.tasks ?? []) {
-      if (this.allTaskRootsTerminal(task) && !task.synthesisMessageId) {
+      if (this.allTaskExecutionsTerminal(task) && !task.synthesisMessageId) {
         try {
           await this.synthesizeTask(task);
         } catch (error) {
@@ -1165,6 +1326,7 @@ export class Hub {
         taskId: null,
         teamId: teamForAgent.get(agentId) ?? null,
         agentId,
+        promptText: null,
         status: "queued",
         createdAt: at,
         updatedAt: at,
@@ -1181,6 +1343,7 @@ export class Hub {
       };
     });
     const task = this.createTask({ room, message, mentions, recipients, executions });
+    if (task) for (const execution of executions) execution.taskId = task.id;
     this.state.messages.push(message);
     this.state.executions.push(...executions);
     if (task) (this.state.tasks ??= []).push(task);
@@ -1725,46 +1888,54 @@ export class Hub {
       for (const attachment of generated.attachments) await this.attachmentStore.remove(attachment.id).catch(() => {});
       return;
     }
-    const replyId = randomUUID();
-    const attachments = generated.attachments;
-    for (const attachment of attachments) attachment.messageId = replyId;
-    const reply = {
-      id: replyId,
-      roomId: origin.roomId,
-      authorId: execution.agentId,
-      authorType: "agent",
-      authorName: agent.name,
-      nodeId: agent.nodeId,
-      originId: origin.id,
-      text: result.answer || `Agent completed with stop reason ${result.stopReason}.`,
-      createdAt: new Date().toISOString(),
-      ...(attachments.length ? { attachments: attachments.map(publicAttachment) } : {}),
+    const publish = async (deliveryError) => {
+      const delegation = this.applyDelegations(execution, result.answer ?? "");
+      const replyId = randomUUID();
+      const attachments = generated.attachments;
+      for (const attachment of attachments) attachment.messageId = replyId;
+      const reply = {
+        id: replyId,
+        roomId: origin.roomId,
+        authorId: execution.agentId,
+        authorType: "agent",
+        authorName: agent.name,
+        nodeId: agent.nodeId,
+        originId: origin.id,
+        text: delegation.text || `Agent completed with stop reason ${result.stopReason}.`,
+        createdAt: new Date().toISOString(),
+        ...(attachments.length ? { attachments: attachments.map(publicAttachment) } : {}),
+      };
+      if (generated.warnings.length) this.recordGeneratedWarning(execution, agent, origin, generated.warnings);
+      for (const attachment of attachments) this.state.attachments.push(attachment);
+      this.state.messages.push(reply);
+      if (delegation.warnings.length) this.state.messages.push(this.delegationWarningMessage(execution, origin, delegation.warnings));
+      if (deliveryError) {
+        execution.retrySafe = false;
+        this.transitionExecution(execution, "failed", { error: deliveryError, resultMessageId: reply.id });
+      } else {
+        this.transitionExecution(execution, "completed", { error: null, resultMessageId: reply.id });
+      }
+      await this.save();
+      this.emit("change");
+      for (const child of delegation.children) void this.execute(child.id);
     };
-    if (generated.warnings.length) this.recordGeneratedWarning(execution, agent, origin, generated.warnings);
     if (generated.error) {
       if (this.stopping || execution.status !== "running") {
-        for (const attachment of attachments) await this.attachmentStore.remove(attachment.id).catch(() => {});
+        for (const attachment of generated.attachments) await this.attachmentStore.remove(attachment.id).catch(() => {});
         return;
       }
-      for (const attachment of attachments) this.state.attachments.push(attachment);
-      this.state.messages.push(reply);
-      execution.retrySafe = false;
       const detail = redactWorkspaceRoots(generated.error, await this.workspaceRedactionRoots(agent));
-      this.transitionExecution(execution, "failed", { error: `Generated-file delivery failed: ${detail}`, resultMessageId: reply.id });
-    } else {
-      // Two-phase delivery: attachments are copied and bound to a reply ID, then
-      // cleanup runs, then a final stop guard decides whether to publish.
-      await this.removeGeneratedSources(generated, agent, execution, origin);
-      if (this.stopping || execution.status !== "running") {
-        for (const attachment of attachments) await this.attachmentStore.remove(attachment.id).catch(() => {});
-        return;
-      }
-      for (const attachment of attachments) this.state.attachments.push(attachment);
-      this.state.messages.push(reply);
-      this.transitionExecution(execution, "completed", { error: null, resultMessageId: reply.id });
+      await publish(`Generated-file delivery failed: ${detail}`);
+      return;
     }
-    await this.save();
-    this.emit("change");
+    // Two-phase delivery: attachments are copied and bound to a reply ID, then
+    // cleanup runs, then a final stop guard decides whether to publish.
+    await this.removeGeneratedSources(generated, agent, execution, origin);
+    if (this.stopping || execution.status !== "running") {
+      for (const attachment of generated.attachments) await this.attachmentStore.remove(attachment.id).catch(() => {});
+      return;
+    }
+    await publish(null);
   }
 
   async execute(executionId) {
@@ -1780,7 +1951,7 @@ export class Hub {
     try {
       if (!origin || !agent) throw problem("Execution origin or agent is missing.", 404);
       const sessionId = this.state.agents.find((candidate) => candidate.id === execution.agentId)?.sessionId;
-      const result = await this.runtime.run(execution.agentId, sessionId, origin.text, {
+      const result = await this.runtime.run(execution.agentId, sessionId, execution.promptText ?? origin.text, {
         executionId,
         onStart: async () => {
           if (this.stopping || execution.status !== "queued") return;
@@ -1793,7 +1964,10 @@ export class Hub {
           const attachments = [];
           const workspaceLines = [];
           const delivery = [];
-          for (const metadata of origin.attachments ?? []) {
+          // A delegated child receives only its instruction. Root attachments
+          // must not be re-delivered down the chain.
+          const metadataSource = execution.parentExecutionId ? [] : (origin.attachments ?? []);
+          for (const metadata of metadataSource) {
             const attachment = this.state.attachments.find((candidate) => candidate.id === metadata.id && candidate.roomId === origin.roomId);
             if (!attachment) throw problem("Execution attachment metadata is missing.", 409);
             const content = await this.attachmentStore.read(attachment);

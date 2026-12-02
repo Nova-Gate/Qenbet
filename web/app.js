@@ -352,14 +352,19 @@ function executionEvent(event) {
 
 function executionCard(execution) {
   const agent = state.agents.find((candidate) => candidate.id === execution.agentId);
-  const card = element("article", "execution-card");
+  const card = element("article", `execution-card${execution.parentExecutionId ? " execution-child-card" : ""}`);
   card.dataset.executionId = execution.id;
   card.dataset.status = execution.status;
+  card.dataset.depth = String(execution.depth ?? 0);
   card.title = (execution.history ?? []).map((entry) => `${entry.to} · ${entry.at}`).join("\n");
   const identity = element("div", "execution-identity");
+  const parentAgent = execution.delegatedBy ? state.agents.find((candidate) => candidate.id === execution.delegatedBy) : null;
+  const delegation = execution.parentExecutionId
+    ? ` · delegated by ${parentAgent?.name ?? execution.delegatedBy ?? "agent"} · depth ${execution.depth ?? 1}`
+    : "";
   identity.append(
     element("strong", "", agent?.name ?? execution.agentId),
-    element("span", "execution-meta", `${agent?.nodeId ?? "unknown node"} · attempt ${execution.attempt} · ${time(execution.updatedAt)}`),
+    element("span", "execution-meta", `${agent?.nodeId ?? "unknown node"} · attempt ${execution.attempt} · ${time(execution.updatedAt)}${delegation}`),
   );
   const status = element("span", `execution-status status-${execution.status}`, execution.status.toUpperCase());
   const controls = element("div", "execution-controls");
@@ -470,6 +475,14 @@ function executionCard(execution) {
     }
     card.append(decision);
   }
+  const children = state.executions
+    .filter((candidate) => candidate.parentExecutionId === execution.id)
+    .sort((left, right) => (left.createdAt ?? "").localeCompare(right.createdAt ?? ""));
+  if (children.length) {
+    const nested = element("div", "execution-children");
+    for (const child of children) nested.append(executionCard(child));
+    card.append(nested);
+  }
   return card;
 }
 
@@ -566,11 +579,23 @@ function taskExecutionRow(executionId) {
   const execution = state.executions.find((candidate) => candidate.id === executionId);
   const agent = state.agents.find((candidate) => candidate.id === execution?.agentId);
   const status = execution?.status ?? "unknown";
-  const row = element("li", "task-root");
+  const depth = execution?.depth ?? 0;
+  const row = element("li", `task-root${depth > 0 ? " task-root-child" : ""}`);
   row.dataset.executionId = executionId;
   row.dataset.status = status;
-  row.append(element("span", "task-root-agent", agent?.name ?? execution?.agentId ?? "Unknown agent"));
+  row.dataset.depth = String(depth);
+  row.append(element("span", "task-root-agent", `${depth > 0 ? "↳ " : ""}${agent?.name ?? execution?.agentId ?? "Unknown agent"}`));
   row.append(element("span", `task-root-status status-${status}`, status.toUpperCase()));
+  if (execution?.parentExecutionId) {
+    const parent = element("button", "task-parent-link", "Parent");
+    parent.type = "button";
+    parent.setAttribute("aria-label", `Jump to the parent execution of ${agent?.name ?? "agent"}`);
+    parent.addEventListener("click", () => {
+      const target = messagesElement.querySelector(`[data-execution-id="${execution.parentExecutionId}"]`);
+      target?.scrollIntoView({ block: "center" });
+    });
+    row.append(parent);
+  }
   if (execution?.resultMessageId && state.messages.some((message) => message.id === execution.resultMessageId)) {
     const link = element("button", "task-reply-link", "Reply");
     link.type = "button";
@@ -599,10 +624,14 @@ function taskCard(task) {
   );
   card.append(header);
   const owner = state.agents.find((candidate) => candidate.id === task.ownerAgentId);
-  const count = task.rootExecutionIds.length;
+  const rootIds = new Set(task.rootExecutionIds ?? []);
+  const executions = state.executions
+    .filter((execution) => execution.taskId === task.id || rootIds.has(execution.id))
+    .sort((left, right) => (left.depth ?? 0) - (right.depth ?? 0) || (left.createdAt ?? "").localeCompare(right.createdAt ?? ""));
+  const count = executions.length;
   card.append(element("div", "task-meta", `OWNER ${owner?.name ?? task.ownerAgentId ?? "UNASSIGNED"} · ${count} EXECUTION${count === 1 ? "" : "S"}`));
   const roots = element("ul", "task-roots");
-  for (const executionId of task.rootExecutionIds) roots.append(taskExecutionRow(executionId));
+  for (const execution of executions) roots.append(taskExecutionRow(execution.id));
   card.append(roots);
   const synthesis = state.messages.find((message) => message.id === task.synthesisMessageId);
   if (synthesis) {
@@ -636,7 +665,7 @@ function renderMessages() {
       messagesElement.append(row);
       const task = (state.tasks ?? []).find((candidate) => candidate.originId === message.id);
       if (task) messagesElement.append(taskCard(task));
-      const related = state.executions.filter((execution) => execution.originId === message.id);
+      const related = state.executions.filter((execution) => execution.originId === message.id && !execution.parentExecutionId);
       if (related.length) {
         const list = element("div", "message execution-list");
         for (const execution of related) list.append(executionCard(execution));

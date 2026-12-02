@@ -233,8 +233,14 @@ const handlers = {
       `Execution node: ${nodeId}`,
       `Machine hostname: ${hostname()}`,
       `Workspace: ${workspace}`,
-      `Received: ${text || "(empty prompt)"}`,
+      `Received: ${text.replace(/QENBET_DELEGATE:[^\n]*/g, "[delegation plan]") || "(empty prompt)"}`,
       "This is a deterministic offline response; no model or paid API call was made.",
+      ...text.split("\n")
+        .filter((line) => line.includes("QENBET_DELEGATE:"))
+        .flatMap((line) => line.slice(line.indexOf("QENBET_DELEGATE:") + "QENBET_DELEGATE:".length).split("|"))
+        .map((entry) => entry.trim())
+        .filter(Boolean)
+        .map((entry) => `@delegate ${entry}`),
     ].join("\n");
     const finish = (accepted = true, detail = "") => {
       releasePromptLock();
