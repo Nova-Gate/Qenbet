@@ -7,7 +7,7 @@ The repository contains a runnable, account-free application with:
 - A global Army room and member-scoped project rooms.
 - A persistent agent registry with add, edit, disable, re-enable, and remove controls.
 - Deterministic local-fake and authenticated remote-ACP execution.
-- A real local OpenCode ACP adapter with configurable CLI and workspace paths, native file tools, and durable native sessions.
+- DeepSeek Harness (DSH) as the reference real adapter through the generic custom-ACP transport, with native files, images, durable native sessions, permission requests, and form questions. The retired `local-opencode` transport is migrated on load and refused for new agents.
 - A custom ACP adapter that launches any ACP-speaking command with operator-supplied arguments and non-secret environment, rejects credential-like names, values, and arguments, and preserves the native session across presentation-only edits.
 - Live updates over server-sent events.
 - Node identity on every agent reply.
@@ -22,9 +22,9 @@ The repository contains a runnable, account-free application with:
 - Room rename, purpose/membership editing, and confirmed deletion in the UI and API.
 - Deterministic slow, fail-once, rich progress, native question, detailed approval, and wrong-session fake work for supervision acceptance.
 - Deliberate TXT, MD, CSV, JSON, PDF, PNG, and JPEG attachments with four-file/8 MiB limits, room binding, UUID storage, SHA-256 verification, ACP byte delivery, message downloads, and deletion cleanup.
-- Offline connector/application integration tests and separate live OpenCode file/session and supervision acceptance scripts.
+- Offline connector/application integration tests and separate live DeepSeek Harness file/session and supervision acceptance scripts.
 
-The offline demo and test suite require no upstream platform installation, email address, vendor account, API key, model provider, or paid API call. The optional real OpenCode tests use the CLI's existing provider authentication and make small model calls; they do not use a vendor account or copy provider credentials into the Hub.
+The offline demo and test suite require no upstream platform installation, email address, vendor account, API key, model provider, or paid API call. The optional real DSH tests use DSH's existing provider authentication and make small model calls; they do not use a vendor account or copy provider credentials into the Hub.
 
 ## Run automated checks
 
@@ -33,8 +33,8 @@ cd "$(git rev-parse --show-toplevel)"
 npm run check
 npm test
 npm run test:ui  # requires macOS and Google Chrome
-npm run test:opencode  # live file/session gate; two small model calls
-npm run test:opencode-supervision  # live question/approval/stop/failure gate; five model calls
+npm run test:dsh  # live file/session gate; two small model calls
+npm run test:dsh-supervision  # live permission/question/stop/crash/recovery gate; five model calls
 ```
 
 `tests/lifecycle.test.mjs` covers idle and absolute prompt timeouts with cancellation and process-group kill, a queued follow-up that cannot start until the timed-out process exits, pre-dispatch versus post-dispatch failure classification, approval-paused timers, wedged-client retirement after a session timeout or a malformed stream, waiting-approval shutdown, concurrent multi-agent shutdown, shutdown awaiting an in-flight retirement, orphan cleanup, and a real SIGTERM deadline with exit code 0. Server lifecycle defaults are `--prompt-idle-timeout-ms 600000`, `--prompt-absolute-timeout-ms 1800000`, `--approval-timeout-ms 600000`, `--shutdown-grace-ms 5000`, and `--shutdown-deadline-ms 12000`; `--request-timeout-ms` bounds handshake and session requests.
@@ -56,8 +56,9 @@ The integration tests verify:
 - Persisted queued → running → completed execution history and reply-message links.
 - Tool/plan normalization and redaction, pending-to-completed coalescing, preserved raw input/output, authoritative Mini/Dell node labels, event persistence across restart, and legacy executions without event arrays.
 - Available, unavailable, misconfigured, disabled, and untested connectivity health.
-- Explicit, unique OpenCode workspaces and non-secret registration/configuration preservation.
-- Two nonexistent-CLI connectivity attempts returning `misconfigured` without terminating the Hub.
+- Explicit, unique custom ACP workspaces and non-secret registration/configuration preservation.
+- Persisted `local-opencode` definitions migrating to `local-acp` when their stored command and workspace are sufficient, or being marked misconfigured with an actionable error instead of crashing startup.
+- Two nonexistent-command connectivity attempts returning `misconfigured` without terminating the Hub.
 - Foreign Origin and Host headers rejected before execution, non-JSON mutations rejected, and same-origin JSON work still accepted.
 - Malformed state aborting startup while leaving the original bytes unchanged; valid state creates a load backup before recovery writes.
 - Fake provider secrets in stderr redacted from health, execution errors, room messages, and persisted state.
@@ -85,38 +86,39 @@ The integration tests verify:
 - Whole-name, longest-first, punctuation-boundary mentions (including `@Mini.`, `@everyone!`, and `@Mini, @Dell`); room-scoped idempotency with a version 6→7 migration that also handles colon-prefixed legacy keys; and post rollback of message, executions, receipt, and attachment binding.
 - Deletion of unsent attachments, hourly expiry sweeps, temporary-file cleanup, grace-gated orphan collection, the sweep/upload race (a delayed listing with an upload completing inside it), orphan-receipt removal, SSE change delivery, and bounded ACP notification retention.
 
-## Real OpenCode acceptance
+## Real DeepSeek Harness acceptance
 
-Every acceptance report must record the commit SHA, the run date, the Node version, and the OpenCode CLI version it exercised.
+Every acceptance report must record the commit SHA, the run date, the Node version, the DeepSeek Harness application version, and the ACP adapter version it exercised.
 
-Both scripts resolve the newest installed CLI under `~/Library/Application Support/ai.opencode.desktop/cli/*/opencode-cli`, or use `OPENCODE_CLI=/full/path/to/opencode-cli` when set. Both scripts create isolated roots under ignored `.runtime/`, start the actual Hub API with one `local-opencode` agent, stop temporary app processes, and remove their disposable roots. Evidence covers task artifacts inside each isolated acceptance root; it is not an operating-system sandbox and does not prohibit OpenCode's own provider profile or native session storage elsewhere.
+Both scripts use the installed `/Applications/DeepSeek Harness.app` (currently 0.2.2-rc.5) and the adapter at `$DSH_HOME/profiles/acp/node_modules/@openma/deepseek-harness-acp` (currently 0.4.40). Each creates an isolated root under ignored `.runtime/`, starts the actual Hub API with one `local-acp` agent using the verified command, arguments, and `ELECTRON_RUN_AS_NODE=1`, stops temporary app processes, and removes its disposable root. Evidence covers task artifacts inside each isolated acceptance root; it is not an operating-system sandbox and does not prohibit DSH's own provider profile or native session storage under `$DSH_HOME`.
 
-### Files and durable sessions
+### Files, images, and durable sessions
 
-Run `npm run test:opencode`. This makes two small model calls and verifies:
+Run `npm run test:dsh`. This makes two small model calls and verifies:
 
 1. Connectivity through real ACP initialization.
-2. A random marker is uploaded as `source.txt`, kept out of the instruction text, and delivered to OpenCode as an ACP embedded text resource. Central storage uses only the attachment UUID, not a Mini path in the prompt.
-3. A small live task reads that resource and creates `evidence.txt` with the exact random token and no additional workspace files.
+2. A random marker is uploaded as `source.txt`, kept out of the instruction text, and delivered to DSH as an ACP embedded text resource. A small RGBA PNG is delivered as an image block. Central storage uses only the attachment UUID, not a Mini path in the prompt.
+3. A small live task reads that resource and creates `evidence.txt` with the exact random token and no additional workspace files. If the adapter rejects the image, the script retries once without it and records the rejection; text delivery must still pass.
 4. The reply and execution retain Army-room, origin, agent, and `mac-mini` identity with queued → running → completed history.
-5. A real OpenCode tool reaches `completed` with operation result evidence, `evidence.txt` details, and authoritative `mac-mini` attribution.
+5. A real DSH tool reaches `completed` with operation result evidence, `evidence.txt` details, and authoritative `mac-mini` attribution.
 6. No unexpected task artifacts appear in the control directory outside the disposable workspace, and an outside guard file remains unchanged.
 7. The registry definition contains no provider credential fields.
-8. After a full Hub restart, OpenCode loads the same native session and recalls the token without rereading the file; the no-tool turn contains zero replayed progress events.
+8. After a full Hub restart, DSH loads the same native session and recalls the token without rereading the file; the no-tool turn contains zero replayed progress events.
+9. A PDF upload fails cleanly with an actionable binary-attachment message, never `unknown` and never a crash, until the FILE-02 workspace-delivery fallback lands.
 
-The JSON report is written to `artifacts/opencode-acceptance/report.json`.
+The JSON report is written to `artifacts/dsh-acceptance/report.json`.
 
 ### Questions, approvals, stop, failure, and recovery
 
-Run `npm run test:opencode-supervision`. This makes five small model calls against a disposable OpenCode workspace whose bash permission is `ask`, and verifies:
+Run `npm run test:dsh-supervision`. This makes five small model calls against a disposable DSH workspace in the default `workspace-write` mode, and verifies:
 
-1. A native OpenCode permission request becomes one room-bound pending approval; allow-once resumes the same execution through `queued → running → waiting → running → completed`, preserves the real command details, and produces the requested file.
-2. A genuine OpenCode `elicitation/create` form question becomes a native room question and resumes with the structured answer `npm`.
-3. Stopping active real work marks it `interrupted` and cleans up the tool descendant process.
-4. An induced provider-process crash marks active work `failed`, not retry-safe, and cleans up its tool descendant process.
-5. A subsequent execution completes and recalls the original token through the same durable native OpenCode session.
+1. A write that leaves the workspace raises one room-bound native permission request. The adapter sends only a tool-call ID, so Qenbet enriches the approval from the recorded tool progress; allow-once resumes the same execution through `queued → running → waiting → running → completed` and produces the requested file.
+2. A native `ask_user_question` form becomes a room question through `elicitation/create` and resumes with the structured `npm` answer.
+3. Stopping active real work marks it `interrupted` and cleans up the tool descendant process through `session/cancel` and process-group termination.
+4. A forced crash (SIGKILL) of the DSH process marks active work `unknown`, not retry-safe, and the subsequent execution completes through the same durable native session. **Known gap:** DSH runs bash tools in their own process group, so the forced crash leaves the tool child alive; the report records the surviving PID/PPID/PGID and the gate stays open until a descendant sweep or an owner decision resolves it.
+5. The report's `ok` field is false while that cleanup gap remains; the script still writes the full report and exits non-zero.
 
-The JSON report is written to `artifacts/opencode-supervision/report.json`.
+The JSON report is written to `artifacts/dsh-supervision/report.json`.
 
 ## Run the app
 
@@ -127,7 +129,7 @@ npm run dev -- --host 127.0.0.1 --port 7100
 
 Open `http://127.0.0.1:7100/`. Stop the app with Ctrl+C when finished.
 
-The launcher creates demo-only state under `runtime/`, generates a local connector credential if needed, starts the fake execution node, and then starts the web application. It never launches an upstream platform or touches Army Hub. Real OpenCode agents are registered separately through the execution directory and launch only when tested or addressed.
+The launcher creates demo-only state under `runtime/`, generates a local connector credential if needed, starts the fake execution node, and then starts the web application. It never launches an upstream platform or touches Army Hub. Real DSH/custom-ACP agents are registered separately through the execution directory and launch only when tested or addressed.
 
 ## Manual acceptance flow
 
@@ -147,7 +149,7 @@ The launcher creates demo-only state under `runtime/`, generates a local connect
 5. Re-enable it and send another message; its saved session should resume.
 6. Remove it and confirm its previous messages remain in the conversation.
 7. Restart the app and confirm registry changes persist.
-8. Open **+ ADD**, choose **OpenCode · real ACP**, and confirm only the CLI path and OpenCode workspace are additionally required. Use a full CLI path and a disposable workspace for a real agent.
+8. Open **+ ADD**, choose **Custom ACP · any harness**, select **Use DeepSeek Harness (DSH) preset**, and confirm the command, three arguments, and `ELECTRON_RUN_AS_NODE=1` are filled in and remain editable. Set a disposable ACP workspace, select **Check agent**, and expect **AVAILABLE** for DSH. The retired **OpenCode** transport is no longer offered.
 9. Choose **Custom ACP · any harness**, confirm the command, arguments, and environment fields appear, and select **Check agent**. For DeepSeek Harness Desktop use command `/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness`, arguments `"/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js" --profile acp`, and environment `ELECTRON_RUN_AS_NODE=1`; expect **AVAILABLE**.
 10. While an agent has queued, running, or waiting work, confirm its edit and remove actions are blocked until that work reaches a terminal state.
 
@@ -191,9 +193,9 @@ runtime/hub/mini-workspace/
 runtime/demo/dell-workspace/dell-fake/
 ```
 
-Each fake workspace contains `execution-proof.json`, `last-prompt.txt`, and `events.jsonl` after execution; received attachment bytes appear under its `received-attachments/` directory. Real OpenCode evidence consists of native task artifacts in its configured workspace plus the Hub's durable execution, progress, approval, attachment metadata, and session records.
+Each fake workspace contains `execution-proof.json`, `last-prompt.txt`, and `events.jsonl` after execution; received attachment bytes appear under its `received-attachments/` directory. Real DSH evidence consists of native task artifacts in its configured workspace plus the Hub's durable execution, progress, approval, attachment metadata, and session records.
 
-## Known gaps (as of 2026-11-12)
+## Known gaps (as of 2026-12-02)
 
 These are open defects, not out-of-scope limitations. Do not rely on the affected behaviour and do not treat a passing offline suite as coverage of them.
 
@@ -201,14 +203,16 @@ These are open defects, not out-of-scope limitations. Do not rely on the affecte
 - **Custom ACP credential screening is best-effort.** An innocuous env name (`FOO=my-secret`), a positional argument, or a `--config` file can carry a secret undetected; values are stored plaintext in the registry.
 - **Mention separator consumption covers whitespace and `, ; : . ! ?`**; a mention followed by `)` and then another mention (`@Mini) @Dell`) addresses only the first.
 - **A remote ACP agent receives the Hub-side workspace path as `cwd`.**
+- **A forced crash of the DSH process leaks a bash-tool child.** DSH runs tools in their own process group, so Qenbet's process-group kill cannot reach the child after the ACP process is SIGKILLed. Active stop is clean because `session/cancel` lets DSH abort the tool. The supervision report records the survivor; a descendant-tree sweep or an owner decision is required before EXEC-03/04 can claim crash cleanup.
+- **DSH rejects inline binary attachments such as PDF** with `UnsupportedPromptContentError("resource (binary)")`. Qenbet now surfaces an actionable failure instead of a crash; the accepted FILE-02 design delivers bytes in the agent workspace with a path reference and is not implemented yet.
 
 ## Current limitations
 
 - The node named `demo-dell` runs on the current Mac. It proves transport and execution separation, not execution on the physical Dell.
-- OpenCode is the only real adapter. DSH, Hermes, and Grok adapters are not implemented.
+- DeepSeek Harness is the reference real adapter through the generic custom-ACP transport; the retired OpenCode transport is no longer offered. Qoder is a future optional adapter via its undocumented `--acp` flag and version-pinned CLI path. Hermes and Grok adapters are not implemented.
 - Reusable teams, agent-to-agent delegation, generated-file return, and remote tool arbitration are not implemented.
-- Safe retry is limited to explicit pre-execution failures; interrupted and unknown outcomes require reconciliation rather than automatic resubmission. Real OpenCode active stop, descendant cleanup, one induced provider crash, and subsequent same-session recovery have passed the dedicated acceptance gate; broader provider, authentication, and usage-limit failures still require coverage.
-- OpenCode workspace acceptance is not an OS-level sandbox. Broader permission mediation and containment remain security work.
+- Safe retry is limited to explicit pre-execution failures; interrupted and unknown outcomes require reconciliation rather than automatic resubmission. The DSH file/session gate passes text and image delivery, native file evidence, session resume, and clean PDF rejection. The supervision gate passes permission, question, active stop, `unknown` classification, and same-session recovery, but the forced-crash descendant leak keeps it open; broader provider, authentication, and usage-limit failures still require coverage.
+- DSH workspace acceptance is not an OS-level sandbox; the adapter's own sandbox and permission presets apply. Broader permission mediation and containment remain security work.
 - The remote-ACP demo uses authenticated raw TCP on loopback. Physical-machine deployment requires protected Tailscale transport or TLS and explicit binding rules in M4.
 - The server is loopback-only by default and has no network user authentication. Tailscale/phone exposure requires an access-control design first.
 - This is a development proof of concept, not a production-hardened deployment.

@@ -2,6 +2,10 @@
 
 Status: draft for review. No implementation yet.
 
+## DSH delivery constraints (2026-12-02)
+
+DeepSeek Harness (`@openma/deepseek-harness-acp` 0.4.40) accepts inline ACP text and image blocks but rejects binary `resource` blocks with `UnsupportedPromptContentError("resource (binary)")`. PDF and other binaries therefore cannot be delivered inline. The chosen fallback is unchanged from this design: copy the exact bytes into the agent's own workspace, add a path reference to the prompt, and keep the SHA-256, size, preview, and containment checks. The Hub surfaces a clear actionable failure until that fallback is implemented. This note does not otherwise change the outbox design.
+
 ## Goal
 
 An agent creates a file on its execution node and Qenbet returns it in the reply as a downloadable, hash-verified, previewable attachment — without assuming the Hub and the node share a filesystem.
@@ -151,7 +155,7 @@ Browser:
 
 Live:
 
-- OpenCode writes `outbox/report.md` and replies; the Hub returns an attachment whose SHA-256 matches the file on disk.
+- DSH writes `outbox/report.md` and replies; the Hub returns an attachment whose SHA-256 matches the file on disk.
 - Remote fake Dell writes a file; the Hub retrieves identical bytes with no shared filesystem.
 - Restart, download again, hash matches.
 
