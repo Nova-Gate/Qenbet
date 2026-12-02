@@ -37,7 +37,11 @@ Each agent workspace has a fixed `outbox/` directory.
 3. On **completed**, the Hub walks the outbox, validates and copies files into the attachment store, binds them to the reply message, then removes the delivered files.
 4. On **failed / interrupted / unknown**, nothing is delivered. The outbox is left for diagnosis and quarantined at the next run.
 
-Ownership rule: only a marked Hub-managed outbox is quarantined, read, or cleaned. If `<workspace>/outbox/` already exists, is non-empty, and lacks the marker (for example an operator's project folder), the turn fails before dispatch with an actionable, path-redacted message and nothing is moved, read, or returned. An unmarked empty directory is adopted by writing the marker. A marker that is a symlink or not a regular file also fails the turn.
+Ownership rule: only a marked Hub-managed outbox is quarantined, read, or cleaned. If `<workspace>/outbox/` already exists, is non-empty, and lacks the marker (for example an operator's project folder), the turn fails before dispatch with an actionable, path-redacted message and nothing is moved, read, or returned. An unmarked empty directory is adopted by writing the marker. A marker that is a symlink or not a regular file also fails the turn. Any filesystem error while inspecting the outbox is converted to a fixed message with a code only (for example `The agent outbox could not be inspected (EACCES); check its permissions.`), so the absolute workspace path never reaches the execution error, events, or room messages.
+
+The whole prepare → prompt → collect/bind → cleanup lifecycle runs inside that agent's queue. A later execution cannot start its prepare until the earlier turn has finished collecting and cleaning, so a fast follow-up cannot quarantine files that are still being delivered.
+
+Quarantine retention: `<stateDir>/generated-stale/<executionId>/` keeps at most 100 execution-ID directories and removes entries older than 7 days. Only names matching a UUID are considered; other operator files under the state directory are never touched.
 
 Because each agent has a unique workspace and a FIFO queue, one outbox per agent is sufficient; executions do not overlap.
 
@@ -72,7 +76,8 @@ Archives, logs, and arbitrary binaries are deliberately out of scope for v1; add
 
 - Resolve every candidate with `lstat`; reject symlinks and non-regular files.
 - Resolve the real path and require it to stay under the real outbox path; reject `..`, absolute paths, and NUL bytes.
-- Open sources with `O_NOFOLLOW` and read from the descriptor, verifying `dev`/`ino` against the earlier `lstat` so a final-component symlink swap is not followed. Hardlinks cannot be detected by path checks and remain a known limitation of the local Phase 1 model.
+- Open sources with `O_NOFOLLOW|O_NONBLOCK` and read from the descriptor, verifying regularity and `dev`/`ino` (and the manifest size) against the earlier `lstat`. `O_NONBLOCK` returns immediately for a FIFO/device instead of blocking, and the descriptor check rejects it. A final-component symlink swap is not followed. Hardlinks cannot be detected by path checks and remain a known limitation of the local Phase 1 model.
+- Read `manifest.json` through a non-blocking, no-follow descriptor, re-check regular-file status and size, and read at most 64 KiB + 1 byte so a post-`lstat` growth or swap is rejected.
 - Stream each file through SHA-256 while copying into the UUID store; enforce the byte cap during the copy, not after.
 - Re-read the stored file and compare hash and size before publishing the attachment; on mismatch, delete the copy and surface an error.
 - Generated attachments are immutable and download-only. The UI never renders agent-supplied HTML; images render as `<img>` from a blob URL, text previews are plain text.
@@ -100,13 +105,13 @@ The reply is created only after delivery succeeds or partially succeeds; deliver
 ## Flow
 
 1. Execution queued.
-2. At start: if the marked, Hub-managed outbox has leftovers, quarantine them (`runtime/hub/generated-stale/<executionId>/`) and recreate an empty marked outbox. An unmarked non-empty outbox fails the turn untouched.
+2. At start: prune old/overflow `generated-stale` UUID directories. If the marked, Hub-managed outbox has leftovers, quarantine them (`runtime/hub/generated-stale/<executionId>/`) and recreate an empty marked outbox. An unmarked non-empty outbox fails the turn untouched. All of this runs inside the per-agent queue.
 3. Agent runs and writes files.
-4. On completion:
+4. On completion, still inside the queue:
    - Walk and validate the outbox.
    - Copy and hash valid files; create attachment records and bind them to the reply.
    - Create the reply message with `attachments`.
-   - Remove delivered files and the manifest; label cleanup failures separately.
+   - Remove delivered files and the manifest; label cleanup failures separately with path-redacted reasons.
    - If some entries were rejected, append a bounded warning event and a short room message naming them; do not fail the whole execution.
 5. Emit `change`; the UI renders the card.
 
