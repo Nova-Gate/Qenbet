@@ -14,8 +14,8 @@
     "start:node": "node connectors/remote-acp/node-server.mjs --config config/node.demo.json",
     "test": "node --test tests/*.test.mjs",
     "test:ui": "node scripts/validate-ui.mjs",
-    "test:opencode": "node scripts/accept-opencode.mjs",
-    "test:opencode-supervision": "node scripts/accept-opencode-supervision.mjs",
+    "test:dsh": "node scripts/accept-dsh.mjs",
+    "test:dsh-supervision": "node scripts/accept-dsh-supervision.mjs",
     "check": "node scripts/check.mjs"
   },
   "license": "MIT"
