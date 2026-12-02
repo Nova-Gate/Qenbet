@@ -2,17 +2,19 @@ import { execFile, spawn } from "node:child_process";
 import { redactError } from "./redact.mjs";
 
 const failure = (message, extra = {}) => Object.assign(new Error(redactError(message)), extra);
-const PROCESS_SNAPSHOT_TIMEOUT_MS = 3_000;
+const PROCESS_SNAPSHOT_TIMEOUT_MS = 1_500;
 const MIN_DESCENDANT_POLL_MS = 50;
 const DESCENDANT_WAIT_STEP_MS = 100;
+let processSnapshotStatusValue = "unknown";
 
-// Parse `ps -axo pid=,ppid=,pgid=,sess=,lstart=` output. `lstart` is the only
-// portable start marker available without platform APIs; it is compared before
-// every signal so a reused PID is never mistaken for the recorded process.
+// Parse `ps -axo pid=,ppid=,pgid=,sess=,stat=,lstart=` output. `lstart` is the
+// only portable start marker available without platform APIs; it is compared
+// before every signal so a reused PID is never mistaken for the recorded
+// process. `stat` lets a reaped-but-unwaited zombie count as gone.
 export function parseProcessSnapshot(output) {
   const processes = new Map();
   for (const line of String(output ?? "").split("\n")) {
-    const match = line.match(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/);
+    const match = line.match(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/);
     if (!match) continue;
     const pid = Number(match[1]);
     if (!Number.isInteger(pid) || pid <= 0) continue;
@@ -21,14 +23,43 @@ export function parseProcessSnapshot(output) {
       ppid: Number(match[2]),
       pgid: Number(match[3]),
       sid: Number(match[4]),
-      start: match[5],
+      stat: match[5],
+      start: match[6],
     });
   }
   return processes;
 }
 
+export function readProcessSnapshot() {
+  return new Promise((resolveSnapshot) => {
+    execFile("ps", ["-axo", "pid=,ppid=,pgid=,sess=,stat=,lstart="], { timeout: PROCESS_SNAPSHOT_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => {
+      if (error) {
+        processSnapshotStatusValue = "unavailable";
+        resolveSnapshot(null);
+        return;
+      }
+      processSnapshotStatusValue = "available";
+      resolveSnapshot(parseProcessSnapshot(stdout));
+    });
+  });
+}
+
+// `unknown` until the first probe; `unavailable` when `ps` is absent (for
+// example a stripped BusyBox image). Cleanup never falls back to a broad kill.
+export function processSnapshotStatus() {
+  return processSnapshotStatusValue;
+}
+
+export function isZombieProcess(entry) {
+  return typeof entry?.stat === "string" && entry.stat.startsWith("Z");
+}
+
 export function sameRecordedProcess(recorded, current) {
   return Boolean(recorded && current && recorded.pid === current.pid && recorded.start === current.start);
+}
+
+export function recordedProcessGone(recorded, current) {
+  return !sameRecordedProcess(recorded, current) || isZombieProcess(current);
 }
 
 export class AcpClient {
@@ -153,12 +184,7 @@ export class AcpClient {
   }
 
   #processSnapshot() {
-    return new Promise((resolveSnapshot) => {
-      execFile("ps", ["-axo", "pid=,ppid=,pgid=,sess=,lstart="], { timeout: PROCESS_SNAPSHOT_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => {
-        if (error) resolveSnapshot(null);
-        else resolveSnapshot(parseProcessSnapshot(stdout));
-      });
-    });
+    return readProcessSnapshot();
   }
 
   #sweepDescendants() {
@@ -172,7 +198,8 @@ export class AcpClient {
       const survivors = await this.#waitForRecordedGone(signaled, this.descendantSweepGraceMs);
       if (!survivors.length) return;
       const remaining = await this.#signalRecorded(survivors, "SIGKILL");
-      if (remaining.length) await this.#waitForRecordedGone(remaining, this.descendantSweepGraceMs);
+      // SIGKILL is definitive; only a short confirmation keeps shutdown bounded.
+      if (remaining.length) await this.#waitForRecordedGone(remaining, Math.min(500, this.descendantSweepGraceMs));
     })().catch(() => {}).finally(() => {
       this.descendantSweep = null;
       this.descendants.clear();
@@ -186,7 +213,8 @@ export class AcpClient {
     const signaled = [];
     const groups = new Set();
     for (const entry of entries) {
-      if (!sameRecordedProcess(entry, snapshot.get(entry.pid))) continue;
+      const current = snapshot.get(entry.pid);
+      if (!sameRecordedProcess(entry, current) || isZombieProcess(current)) continue;
       let delivered = false;
       try {
         process.kill(entry.pid, signal);
@@ -210,7 +238,8 @@ export class AcpClient {
       await new Promise((resolveWait) => setTimeout(resolveWait, DESCENDANT_WAIT_STEP_MS));
       const snapshot = await this.#processSnapshot();
       if (!snapshot) return remaining;
-      remaining = remaining.filter((entry) => sameRecordedProcess(entry, snapshot.get(entry.pid)));
+      remaining = remaining.filter((entry) => !recordedProcessGone(entry, snapshot.get(entry.pid)));
+      if (Date.now() >= deadline) return remaining;
     }
     return remaining;
   }

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile, chmod } from "node:fs/promises";
@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Hub } from "../server/hub.mjs";
-import { parseProcessSnapshot, sameRecordedProcess } from "../server/acp-client.mjs";
+import { isZombieProcess, parseProcessSnapshot, recordedProcessGone, sameRecordedProcess } from "../server/acp-client.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const delay = (milliseconds) => new Promise((resolveWait) => setTimeout(resolveWait, milliseconds));
@@ -57,10 +57,15 @@ async function waitForStatus(hub, executionId, expected, timeout = 15_000) {
 function processAlive(pid) {
   try {
     process.kill(pid, 0);
-    return true;
   } catch (error) {
     if (error.code === "ESRCH") return false;
     throw error;
+  }
+  try {
+    const stat = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 }).trim();
+    return stat.length > 0 && !stat.startsWith("Z");
+  } catch {
+    return false;
   }
 }
 
@@ -196,7 +201,7 @@ test("SIGTERM returns within the deadline with terminal states and no orphans", 
     "--state", statePath,
     "--agents", agentsPath,
     "--shutdown-grace-ms", "800",
-    "--shutdown-deadline-ms", "8000",
+    "--shutdown-deadline-ms", "12000",
   ], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
   let errors = "";
@@ -426,19 +431,24 @@ test("persisted OpenCode definitions migrate to local ACP or are marked misconfi
   assert.ok(execution.resultMessageId);
 });
 
-test("process snapshots only match a recorded process with the same start time", () => {
+test("process snapshots only match a recorded process with the same start time and treat zombies as gone", () => {
   const output = [
-    "  10     1    10    10 Wed Dec  2 11:33:55 2026  ",
-    "  11    10    11    11 Wed Dec  2 11:33:56 2026",
+    "  10     1    10    10 Ss   Wed Dec  2 11:33:55 2026  ",
+    "  11    10    11    11 Z    Wed Dec  2 11:33:56 2026",
+    "  12    10    12    12 Z+   Wed Dec  2 11:33:57 2026",
     "not a process line",
   ].join("\n");
   const snapshot = parseProcessSnapshot(output);
-  assert.equal(snapshot.size, 2);
-  assert.deepEqual(snapshot.get(10), { pid: 10, ppid: 1, pgid: 10, sid: 10, start: "Wed Dec  2 11:33:55 2026" });
-  const recorded = snapshot.get(11);
-  assert.equal(sameRecordedProcess(recorded, snapshot.get(11)), true);
-  assert.equal(sameRecordedProcess(recorded, { ...snapshot.get(11), start: "Wed Dec  2 11:33:57 2026" }), false);
-  assert.equal(sameRecordedProcess(recorded, undefined), false);
+  assert.equal(snapshot.size, 3);
+  assert.deepEqual(snapshot.get(10), { pid: 10, ppid: 1, pgid: 10, sid: 10, stat: "Ss", start: "Wed Dec  2 11:33:55 2026" });
+  const running = snapshot.get(10);
+  const zombie = snapshot.get(11);
+  assert.equal(sameRecordedProcess(running, snapshot.get(10)), true);
+  assert.equal(recordedProcessGone(running, snapshot.get(10)), false);
+  assert.equal(isZombieProcess(zombie), true);
+  assert.equal(recordedProcessGone(zombie, snapshot.get(11)), true);
+  assert.equal(sameRecordedProcess(running, { ...snapshot.get(10), start: "Wed Dec  2 11:33:58 2026" }), false);
+  assert.equal(sameRecordedProcess(running, undefined), false);
 });
 
 test("a crashed harness has its reparented tool child swept without touching unrelated processes", { timeout: 30_000 }, async (t) => {

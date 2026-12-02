@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { dirname, extname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Hub } from "./hub.mjs";
+import { processSnapshotStatus, readProcessSnapshot } from "./acp-client.mjs";
 import { redactError } from "./redact.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -30,8 +31,11 @@ const promptAbsoluteTimeoutMs = milliseconds("prompt-absolute-timeout-ms", 1_800
 const descendantPollMs = milliseconds("descendant-poll-ms", 250, 50);
 const descendantSweepGraceMs = milliseconds("descendant-sweep-grace-ms", 1_500, 100);
 const shutdownGraceMs = milliseconds("shutdown-grace-ms", 5_000, 0);
-const shutdownDeadlineMs = milliseconds("shutdown-deadline-ms", 12_000, 1_000);
-if (shutdownDeadlineMs < shutdownGraceMs + 5_000) throw new Error("--shutdown-deadline-ms must exceed --shutdown-grace-ms by at least 5000 ms.");
+const shutdownDeadlineMs = milliseconds("shutdown-deadline-ms", 20_000, 1_000);
+const shutdownFloor = shutdownGraceMs + 4_000 + 2 * descendantSweepGraceMs + 3_000 + 1_000;
+if (shutdownDeadlineMs < shutdownFloor) {
+  throw new Error(`--shutdown-deadline-ms must be at least ${shutdownFloor} ms (grace ${shutdownGraceMs} + client stop 4000 + descendant sweep ${descendantSweepGraceMs} + snapshot budget 3000 + persistence 1000).`);
+}
 const agents = agentsPath ? JSON.parse(await readFile(resolve(root, agentsPath), "utf8")) : null;
 if (agents !== null && !Array.isArray(agents)) throw new Error("Agent configuration must be a JSON array.");
 const hub = new Hub({
@@ -47,6 +51,7 @@ const hub = new Hub({
   shutdownGraceMs,
 });
 await hub.load();
+await readProcessSnapshot();
 
 const mime = {
   ".html": "text/html; charset=utf-8",
@@ -91,7 +96,7 @@ const server = http.createServer(async (request, response) => {
     }
     if (url.pathname === "/api/state" && request.method === "GET") return json(response, 200, hub.snapshot());
     if (url.pathname === "/api/health" && request.method === "GET") {
-      return json(response, 200, { ok: true, product: "Qenbet", accounts: false, externalAnalytics: false });
+      return json(response, 200, { ok: true, product: "Qenbet", accounts: false, externalAnalytics: false, descendantCleanup: processSnapshotStatus() });
     }
     const roomAttachmentMatch = url.pathname.match(/^\/api\/rooms\/([^/]+)\/attachments$/);
     if (roomAttachmentMatch && request.method === "POST") {

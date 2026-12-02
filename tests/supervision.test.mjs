@@ -27,7 +27,7 @@ async function startApp(directory) {
     "--state", join(directory, "hub-state.json"),
     "--agents", join(directory, "agents.json"),
     "--shutdown-grace-ms", "1000",
-    "--shutdown-deadline-ms", "8000",
+    "--shutdown-deadline-ms", "12000",
   ], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
   let stderr = "";
   let stdout = "";
