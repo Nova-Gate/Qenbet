@@ -69,7 +69,7 @@ Owns:
 - Translation between central ACP requests and the node-local harness.
 - Node-specific workspace and state roots.
 - Durable harness sessions and execution-location evidence.
-- A separate authenticated generated-files control connection. For `remote-acp` the Hub launches the proxy with an extra fd 3 and calls `qenbet/generated/prepare|pull|cleanup`; the proxy opens a second TCP connection (`qenbet.control`) and streams verified chunks into a Hub-provided incoming directory. The control accept branch never starts a harness. An older node without the feature returns `supported:false`, which is a silent no-op. The Hub validates metadata, stores with the declared SHA-256, deletes the incoming directory, then requests two-phase cleanup. Whole-pull failures keep the reply text, warn, and are not retry-safe; cleanup warnings never fail the turn. Local Phase 1 behavior is unchanged.
+- A separate authenticated generated-files control connection. For `remote-acp` the Hub launches the proxy with an extra fd 3 and calls `qenbet/generated/prepare|pull|cleanup`; the proxy opens a second TCP connection (`qenbet.control`) and streams verified chunks into a Hub-provided incoming directory. The control accept branch never starts a harness. An older node without the feature returns `supported:false`, which is a silent no-op. The Hub validates metadata, stores with the declared SHA-256, deletes the incoming directory, then requests two-phase cleanup. Whole-pull failures keep the reply text, warn, and are not retry-safe; cleanup warnings never fail the turn. Only rels actually saved and bound are cleaned up. An idle/stalled or oversized control stream rejects the pull without crashing the proxy, and a mid-file read aborts only that file. Prepare calls `controlRequest`, which starts the ACP client (and normal harness session) before dispatch; the control TCP itself never spawns a harness, and a failed prepare retires the started client. Local Phase 1 behavior is unchanged.
 
 It must not:
 
@@ -171,7 +171,7 @@ Known gaps (open):
 
 - A remote agent's `session/new` and `session/load` receive the Hub-side workspace path as `cwd`; the connector passes it through unchanged, so the first real remote harness would be handed a Mac mini path.
 - Descendant cleanup needs a compatible `ps`; on a stripped host (for example BusyBox) `/api/health` reports `descendantCleanup: unavailable` and reparented children may survive a hard crash.
-- FILE-02 Phase 2A remote pull is implemented; Phase 2B corruption/truncation/frame/disconnect/stop-mid-pull/restart/rejection/retention cases and the Phase 2C acceptance sweep remain.
+- FILE-02 Phase 2A remote pull is implemented and review-hardened; Phase 2B corruption/truncation/frame/disconnect/stop-mid-pull/restart/rejection/retention cases and the Phase 2C acceptance sweep remain. A Phase 1 stop landing inside source cleanup can remove the outbox copies before the final no-publish guard, so the generated copies can be lost; this is documented for Phase 2B.
 
 Not yet implemented:
 
