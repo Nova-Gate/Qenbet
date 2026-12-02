@@ -1,6 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
+import { createReadStream, createWriteStream } from "node:fs";
 import { lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
+import { Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 
 export const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
 export const MAX_ATTACHMENTS_PER_MESSAGE = 4;
@@ -38,7 +41,16 @@ export function attachmentMediaType(name, value) {
   return mediaType;
 }
 
+export function mediaTypeAllows(mediaType, fileName) {
+  return typeof mediaType === "string" && Boolean(EXTENSIONS[mediaType]?.has(extname(fileName).toLowerCase()));
+}
+
+export function isPreviewableMediaType(mediaType) {
+  return ["text/plain", "text/markdown", "text/csv", "application/json"].includes(mediaType);
+}
+
 export function publicAttachment(attachment) {
+  const generated = attachment.origin === "generated";
   return {
     id: attachment.id,
     roomId: attachment.roomId,
@@ -48,6 +60,11 @@ export function publicAttachment(attachment) {
     sha256: attachment.sha256,
     createdAt: attachment.createdAt,
     messageId: attachment.messageId ?? null,
+    origin: generated ? "generated" : "upload",
+    agentId: generated ? (attachment.agentId ?? null) : null,
+    executionId: generated ? (attachment.executionId ?? null) : null,
+    width: attachment.width ?? null,
+    height: attachment.height ?? null,
   };
 }
 
@@ -219,6 +236,46 @@ export class AttachmentStore {
       throw error;
     }
     return { id, name, mediaType, size, sha256: digest(content), createdAt: new Date().toISOString(), path };
+  }
+
+  // Stream a generated file into the UUID store, hashing while copying and
+  // enforcing the per-file byte cap during the copy, then verify the stored
+  // bytes before returning the attachment record.
+  async saveFile({ name, mediaType, sourcePath }) {
+    const id = randomUUID();
+    const path = this.path(id);
+    const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
+    const hash = createHash("sha256");
+    let size = 0;
+    const meter = new Transform({
+      transform(chunk, _encoding, callback) {
+        size += chunk.length;
+        if (size > MAX_ATTACHMENT_BYTES) {
+          callback(problem("Attachment exceeds the 8 MiB limit.", 413));
+          return;
+        }
+        hash.update(chunk);
+        callback(null, chunk);
+      },
+    });
+    try {
+      await pipeline(createReadStream(sourcePath), meter, createWriteStream(temporary, { mode: 0o600, flags: "wx" }));
+      const sha256 = hash.digest("hex");
+      const content = await readFile(temporary);
+      if (content.length !== size) throw problem("Attachment copy size changed during the transfer.", 409);
+      validateContent(mediaType, content);
+      await rename(temporary, path);
+      const stored = await readFile(path);
+      if (stored.length !== size || digest(stored) !== sha256) {
+        await rm(path, { force: true });
+        throw problem("Attachment content failed its size or SHA-256 integrity check.", 409);
+      }
+      return { id, name, mediaType, size, sha256, createdAt: new Date().toISOString(), path };
+    } catch (error) {
+      await rm(temporary, { force: true });
+      await rm(path, { force: true });
+      throw error;
+    }
   }
 
   async read(attachment) {

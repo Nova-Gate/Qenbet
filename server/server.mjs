@@ -119,7 +119,7 @@ const server = http.createServer(async (request, response) => {
     if (attachmentMatch && request.method === "DELETE") {
       return json(response, 200, await hub.removeAttachment(decodeURIComponent(attachmentMatch[1])));
     }
-    const attachmentContentMatch = url.pathname.match(/^\/api\/attachments\/([^/]+)\/content$/);
+    const attachmentContentMatch = url.pathname.match(/^\/api\/attachments\/([^/]+)\/(?:content|download)$/);
     if (attachmentContentMatch && request.method === "GET") {
       const { attachment, content } = await hub.attachmentContent(decodeURIComponent(attachmentContentMatch[1]));
       const encodedName = encodeURIComponent(attachment.name).replace(/['()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
@@ -127,6 +127,18 @@ const server = http.createServer(async (request, response) => {
         "Content-Type": attachment.mediaType,
         "Content-Length": content.length,
         "Content-Disposition": `attachment; filename="download"; filename*=UTF-8''${encodedName}`,
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      });
+      response.end(content);
+      return;
+    }
+    const attachmentPreviewMatch = url.pathname.match(/^\/api\/attachments\/([^/]+)\/preview$/);
+    if (attachmentPreviewMatch && request.method === "GET") {
+      const { content } = await hub.attachmentPreview(decodeURIComponent(attachmentPreviewMatch[1]));
+      response.writeHead(200, {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Content-Length": content.length,
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
       });
@@ -195,7 +207,7 @@ const server = http.createServer(async (request, response) => {
       "Content-Type": mime[extname(path)] ?? "application/octet-stream",
       "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
-      "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'self'",
+      "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data: blob:; font-src 'self'; base-uri 'none'; form-action 'self'",
     });
     response.end(content);
   } catch (error) {

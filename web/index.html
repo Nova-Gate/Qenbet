@@ -144,6 +144,7 @@
         </div>
         <label class="field field-wide" id="remote-agent-fields" hidden><span>Connector config path</span><input id="agent-config" placeholder="config/agent.demo.json"></label>
         <label class="field field-wide"><span id="central-workspace-label">Central workspace</span><input id="agent-central-workspace" placeholder="runtime/hub/central"></label>
+        <div class="field field-wide"><small class="field-hint">Generated files: agents can return files by writing them under <code>outbox/</code> in their workspace; Qenbet attaches them to the reply. No prompt is rewritten automatically.</small></div>
         <label class="field"><span>Identity color</span><select id="agent-color"><option value="yellow">Yellow</option><option value="pink">Pink</option><option value="lavender">Lavender</option></select></label>
         <label class="toggle-field"><input id="agent-enabled" type="checkbox" checked><span>Enabled for execution</span></label>
       </div>

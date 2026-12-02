@@ -317,8 +317,9 @@ function executionEvent(event) {
   card.dataset.kind = event.kind;
   card.dataset.status = event.status;
   const header = element("div", "execution-event-header");
+  const label = event.kind === "plan" ? "Plan" : event.kind === "warning" ? "Notice" : "Tool";
   header.append(
-    element("strong", "", `${event.kind === "plan" ? "Plan" : "Tool"} · ${event.title}`),
+    element("strong", "", `${label} · ${event.title}`),
     element("span", `execution-event-status status-${event.status}`, event.status.toUpperCase()),
   );
   card.append(header, element("span", "execution-meta", `${event.nodeId} · ${time(event.updatedAt)}`));
@@ -331,6 +332,10 @@ function executionEvent(event) {
       entries.append(item);
     }
     card.append(entries);
+  } else if (event.kind === "warning") {
+    const list = element("ul", "execution-warning");
+    for (const entry of event.entries ?? []) list.append(element("li", "", entry));
+    card.append(list);
   } else renderOperation(card, event.operation);
   return card;
 }
@@ -458,10 +463,85 @@ function executionCard(execution) {
   return card;
 }
 
+const generatedObjectUrls = new Set();
+function revokeGeneratedObjectUrls() {
+  for (const url of generatedObjectUrls) URL.revokeObjectURL(url);
+  generatedObjectUrls.clear();
+}
+
+function lazyGeneratedImage(image, attachment) {
+  const load = () => {
+    if (image.dataset.loaded || !image.isConnected) return;
+    image.dataset.loaded = "true";
+    fetch(`/api/attachments/${encodeURIComponent(attachment.id)}/content`)
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Thumbnail unavailable.");
+        const url = URL.createObjectURL(await response.blob());
+        generatedObjectUrls.add(url);
+        image.src = url;
+      })
+      .catch(() => { image.alt = `${attachment.name} (thumbnail unavailable)`; });
+  };
+  if ("IntersectionObserver" in window) {
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        observer.disconnect();
+        load();
+      }
+    });
+    observer.observe(image);
+  } else load();
+}
+
+function generatedAttachmentCard(attachment, message) {
+  const card = element("div", "message-attachment generated-attachment");
+  card.dataset.attachmentId = attachment.id;
+  card.dataset.origin = "generated";
+  const header = element("div", "generated-header");
+  header.append(element("span", "generated-badge", "GENERATED"), element("strong", "generated-name", attachment.name));
+  const meta = element("small", "generated-meta", `${formatBytes(attachment.size)} · ${attachment.mediaType} · SHA-256 ${attachment.sha256.slice(0, 12)}…${message.nodeId ? ` · ${message.nodeId.toUpperCase()}` : ""}`);
+  const link = element("a", "generated-download", "Download");
+  link.href = `/api/attachments/${encodeURIComponent(attachment.id)}/content`;
+  link.download = attachment.name;
+  link.dataset.attachmentId = attachment.id;
+  card.append(header, meta, link);
+  if (["image/png", "image/jpeg"].includes(attachment.mediaType)) {
+    const image = document.createElement("img");
+    image.className = "generated-thumbnail";
+    image.alt = attachment.name;
+    image.loading = "lazy";
+    card.append(image);
+    lazyGeneratedImage(image, attachment);
+  } else if (["text/plain", "text/markdown", "text/csv", "application/json"].includes(attachment.mediaType)) {
+    const details = element("details", "generated-preview");
+    const body = element("pre", "generated-preview-body");
+    details.append(element("summary", "", "Preview"), body);
+    details.addEventListener("toggle", () => {
+      if (!details.open || details.dataset.loaded) return;
+      details.dataset.loaded = "true";
+      fetch(`/api/attachments/${encodeURIComponent(attachment.id)}/preview`)
+        .then(async (response) => {
+          if (!response.ok) {
+            const value = await response.json().catch(() => ({}));
+            throw new Error(value.error ?? "Preview unavailable.");
+          }
+          body.textContent = await response.text();
+        })
+        .catch((error) => { body.textContent = error.message; });
+    });
+    card.append(details);
+  }
+  return card;
+}
+
 function appendMessageAttachments(container, message) {
   if (!message.attachments?.length) return;
   const list = element("div", "message-attachments");
   for (const attachment of message.attachments) {
+    if (attachment.origin === "generated") {
+      list.append(generatedAttachmentCard(attachment, message));
+      continue;
+    }
     const link = element("a", "message-attachment", attachment.name);
     link.href = `/api/attachments/${encodeURIComponent(attachment.id)}/content`;
     link.download = attachment.name;
@@ -474,6 +554,7 @@ function appendMessageAttachments(container, message) {
 
 function renderMessages() {
   const nearBottom = messagesElement.scrollHeight - messagesElement.scrollTop - messagesElement.clientHeight < 160;
+  revokeGeneratedObjectUrls();
   messagesElement.replaceChildren();
   const visible = state.messages.filter((message) => message.roomId === currentRoomId);
   for (const message of visible) {
@@ -506,6 +587,7 @@ function renderMessages() {
     if (message.nodeId) heading.append(element("span", "node-tag", message.nodeId.toUpperCase()));
     heading.append(element("span", "message-meta", time(message.createdAt)));
     content.append(heading, element("div", "message-text", message.text));
+    appendMessageAttachments(content, message);
     row.append(content);
     messagesElement.append(row);
   }

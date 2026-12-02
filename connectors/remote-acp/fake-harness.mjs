@@ -9,6 +9,7 @@ const title = process.env.QENBET_AGENT_TITLE ?? "Fake Agent";
 const workspace = process.env.QENBET_WORKSPACE;
 const stateRoot = process.env.QENBET_STATE_ROOT;
 if (!workspace || !stateRoot) throw new Error("QENBET_WORKSPACE and QENBET_STATE_ROOT are required.");
+const OUTBOX_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAEklEQVR4nGP4z8DwHx9mGBkKAMLXf4EvceABAAAAAElFTkSuQmCC", "base64");
 mkdirSync(workspace, { recursive: true });
 mkdirSync(stateRoot, { recursive: true });
 writeFileSync(join(stateRoot, "agent.pid"), `${process.pid}\n`);
@@ -190,6 +191,16 @@ const handlers = {
       return;
     }
     if (/\bhang\b/.test(text)) return;
+    if (/\bwrite-outbox\b/.test(text)) {
+      const outbox = join(workspace, "outbox");
+      mkdirSync(outbox, { recursive: true });
+      writeFileSync(join(outbox, "report.md"), "# Generated report\n\nHello from the outbox.\n");
+      writeFileSync(join(outbox, "pixel.png"), OUTBOX_PNG);
+      writeFileSync(join(outbox, "manifest.json"), `${JSON.stringify({ files: [
+        { path: "report.md", name: "Generated report.md", mediaType: "text/markdown" },
+        { path: "pixel.png", name: "pixel.png", mediaType: "image/png" },
+      ] }, null, 2)}\n`);
+    }
     session.simulatedFailures ??= [];
     if (text.includes("fail-once") && !session.simulatedFailures.includes(text)) {
       session.simulatedFailures.push(text);

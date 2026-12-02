@@ -1,8 +1,9 @@
-import { copyFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { copyFile, cp, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { AgentRuntime } from "./agent-runtime.mjs";
-import { acpAttachmentBlock, allowedAttachmentTypes, AttachmentStore, attachmentMediaType, attachmentName, deliverAttachmentToWorkspace, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE, needsWorkspaceDelivery, publicAttachment, workspaceDeliveryText } from "./attachments.mjs";
+import { acpAttachmentBlock, allowedAttachmentTypes, AttachmentStore, attachmentMediaType, attachmentName, deliverAttachmentToWorkspace, isPreviewableMediaType, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE, needsWorkspaceDelivery, publicAttachment, workspaceDeliveryText } from "./attachments.mjs";
+import { collectGeneratedFiles } from "./generated-files.mjs";
 import { normalizeForm, protocolValue, validateFormContent } from "./elicitation.mjs";
 import { normalizeExecutionEvent } from "./execution-events.mjs";
 import { looksLikeCredential, redactError } from "./redact.mjs";
@@ -37,6 +38,20 @@ const publicExecution = (execution) => {
   return {
     ...execution,
     attachmentDelivery: execution.attachmentDelivery.map(({ path: _path, ...rest }) => rest),
+  };
+};
+
+// State v8 adds generated-file provenance. Existing attachments (and their
+// public snapshots on old messages) migrate to upload with null fields.
+const normalizeStoredAttachment = (attachment) => {
+  const generated = attachment?.origin === "generated";
+  return {
+    ...attachment,
+    origin: generated ? "generated" : "upload",
+    agentId: generated ? (attachment.agentId ?? null) : null,
+    executionId: generated ? (attachment.executionId ?? null) : null,
+    width: attachment.width ?? null,
+    height: attachment.height ?? null,
   };
 };
 
@@ -200,7 +215,7 @@ export class Hub {
       receipts[`${roomId}:${key}`] = messageId;
     }
     this.state = {
-      version: 7,
+      version: 8,
       rooms,
       agentDefinitions: definitions.map((agent) => ({ ...agent, enabled: agent.enabled !== false })),
       agents: definitions.map((definition) => {
@@ -222,10 +237,14 @@ export class Hub {
         authorType: "system",
         text: "Army room ready. Mention an agent or @everyone. No accounts, external APIs, or paid model calls are used in this demo.",
         createdAt: new Date().toISOString(),
-      }]).map((message) => ({ ...message, roomId: message.roomId ?? "army" })),
+      }]).map((message) => ({
+        ...message,
+        roomId: message.roomId ?? "army",
+        ...(Array.isArray(message.attachments) ? { attachments: message.attachments.map(normalizeStoredAttachment) } : {}),
+      })),
       executions,
       approvals,
-      attachments: saved?.attachments ?? [],
+      attachments: (saved?.attachments ?? []).map(normalizeStoredAttachment),
       attachmentReceipts: saved?.attachmentReceipts ?? {},
       receipts,
     };
@@ -616,6 +635,11 @@ export class Hub {
         sha256: saved.sha256,
         createdAt: saved.createdAt,
         messageId: null,
+        origin: "upload",
+        agentId: null,
+        executionId: null,
+        width: null,
+        height: null,
       };
       this.state.attachments.push(attachment);
       this.state.attachmentReceipts[key] = attachment.id;
@@ -778,7 +802,7 @@ export class Hub {
     }
     this.emit("change");
     for (const execution of executions) void this.execute(execution.id);
-    return { message, recipients, executions, duplicate: false };
+    return { message, recipients, executions: executions.map(publicExecution), duplicate: false };
   }
 
   transitionExecution(execution, status, { error = undefined, resultMessageId = undefined } = {}) {
@@ -997,6 +1021,109 @@ export class Hub {
     return event;
   }
 
+  generatedWorkspace(agent) {
+    if (agent.transport === "local-fake") return resolve(this.root, agent.workspace);
+    return resolve(this.root, agent.centralWorkspace ?? agent.workspace ?? "runtime/hub/central");
+  }
+
+  async prepareGeneratedOutbox(agent, executionId) {
+    if (agent.transport === "remote-acp") return;
+    const outbox = join(this.generatedWorkspace(agent), "outbox");
+    const info = await lstat(outbox).catch((error) => error.code === "ENOENT" ? null : Promise.reject(error));
+    let quarantine = false;
+    if (info) {
+      if (info.isSymbolicLink() || !info.isDirectory()) quarantine = true;
+      else {
+        const entries = await readdir(outbox).catch((error) => error.code === "ENOENT" ? [] : Promise.reject(error));
+        quarantine = entries.length > 0;
+      }
+    }
+    if (quarantine) {
+      const staleRoot = resolve(dirname(this.statePath), "generated-stale");
+      const stale = join(staleRoot, executionId);
+      await mkdir(staleRoot, { recursive: true, mode: 0o700 });
+      await rm(stale, { recursive: true, force: true });
+      try {
+        await rename(outbox, stale);
+      } catch (error) {
+        if (error.code !== "EXDEV") throw error;
+        await cp(outbox, stale, { recursive: true, force: true });
+        await rm(outbox, { recursive: true, force: true });
+      }
+    }
+    await mkdir(outbox, { recursive: true, mode: 0o700 });
+  }
+
+  async collectGeneratedReply(agent, execution, origin) {
+    if (agent.transport === "remote-acp") {
+      return { attachments: [], warnings: [], error: null, delivered: [], manifestPath: null };
+    }
+    const result = await collectGeneratedFiles({ outbox: join(this.generatedWorkspace(agent), "outbox"), store: this.attachmentStore });
+    return {
+      ...result,
+      attachments: result.attachments.map((stored) => ({
+        id: stored.id,
+        roomId: origin.roomId,
+        name: stored.name,
+        mediaType: stored.mediaType,
+        size: stored.size,
+        sha256: stored.sha256,
+        createdAt: stored.createdAt,
+        messageId: null,
+        origin: "generated",
+        agentId: agent.id,
+        executionId: execution.id,
+        width: null,
+        height: null,
+      })),
+    };
+  }
+
+  recordGeneratedWarning(execution, agent, origin, warnings) {
+    const at = new Date().toISOString();
+    const entries = warnings.map((warning) => `${warning.path}: ${warning.reason}`);
+    execution.events ??= [];
+    execution.events.push({
+      id: randomUUID(),
+      kind: "warning",
+      nodeId: agent.nodeId,
+      title: "Generated files not returned",
+      status: "warning",
+      entries,
+      createdAt: at,
+      updatedAt: at,
+    });
+    if (execution.events.length > 100) execution.events.splice(0, execution.events.length - 100);
+    this.state.messages.push({
+      id: randomUUID(),
+      roomId: origin.roomId,
+      authorId: "system",
+      authorType: "system",
+      text: `Generated files not returned: ${warnings.map((warning) => `${warning.path} (${warning.reason})`).join("; ")}.`,
+      createdAt: at,
+    });
+  }
+
+  async removeGeneratedSources({ delivered, manifestPath }, agent, execution, origin) {
+    const warnings = [];
+    for (const path of [...delivered, ...(manifestPath ? [manifestPath] : [])]) {
+      try {
+        await rm(path, { force: true });
+      } catch (error) {
+        warnings.push({ path, reason: `cleanup failed: ${error.message}` });
+      }
+    }
+    if (warnings.length) this.recordGeneratedWarning(execution, agent, origin, warnings);
+  }
+
+  async attachmentPreview(attachmentId) {
+    const attachment = this.state.attachments.find((candidate) => candidate.id === attachmentId);
+    if (!attachment) throw problem("Attachment not found.", 404);
+    if (!isPreviewableMediaType(attachment.mediaType)) throw problem("Preview is only available for text-like attachments.", 415);
+    const content = await this.attachmentStore.read(attachment);
+    return { attachment: publicAttachment(attachment), content: content.subarray(0, 4096) };
+  }
+
   async execute(executionId) {
     const execution = this.state.executions.find((candidate) => candidate.id === executionId);
     if (!execution) throw problem("Execution not found.", 404);
@@ -1019,6 +1146,7 @@ export class Hub {
           this.emit("change");
         },
         prepare: async () => {
+          await this.prepareGeneratedOutbox(agent, executionId);
           const attachments = [];
           const workspaceLines = [];
           const delivery = [];
@@ -1048,8 +1176,20 @@ export class Hub {
         },
       });
       if (this.stopping || result.cancelled || execution.status !== "running") return execution;
+      let generated;
+      try {
+        generated = await this.collectGeneratedReply(agent, execution, origin);
+      } catch (error) {
+        // A catastrophic outbox read must not discard the agent's answer.
+        generated = { attachments: [], warnings: [], error: error.message, delivered: [], manifestPath: null };
+      }
+      const replyId = randomUUID();
+      for (const attachment of generated.attachments) {
+        attachment.messageId = replyId;
+        this.state.attachments.push(attachment);
+      }
       const reply = {
-        id: randomUUID(),
+        id: replyId,
         roomId: origin.roomId,
         authorId: execution.agentId,
         authorType: "agent",
@@ -1058,11 +1198,19 @@ export class Hub {
         originId: origin.id,
         text: result.answer || `Agent completed with stop reason ${result.stopReason}.`,
         createdAt: new Date().toISOString(),
+        ...(generated.attachments.length ? { attachments: generated.attachments.map(publicAttachment) } : {}),
       };
       this.state.messages.push(reply);
-      this.transitionExecution(execution, "completed", { error: null, resultMessageId: reply.id });
+      if (generated.warnings.length) this.recordGeneratedWarning(execution, agent, origin, generated.warnings);
+      if (generated.error) {
+        execution.retrySafe = false;
+        this.transitionExecution(execution, "failed", { error: `Generated-file delivery failed: ${generated.error}`, resultMessageId: reply.id });
+      } else {
+        this.transitionExecution(execution, "completed", { error: null, resultMessageId: reply.id });
+      }
       await this.save();
       this.emit("change");
+      if (!generated.error) await this.removeGeneratedSources(generated, agent, execution, origin);
     } catch (error) {
       if (!["queued", "running", "waiting"].includes(execution.status)) return execution;
       const message = redactError(error.message);
@@ -1147,7 +1295,7 @@ export class Hub {
     await this.save();
     this.emit("change");
     void this.execute(execution.id);
-    return execution;
+    return publicExecution(execution);
   }
 
   definitionPublic(agentId) {
