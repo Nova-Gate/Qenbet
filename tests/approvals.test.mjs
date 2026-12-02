@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -18,6 +18,26 @@ function withTimeout(promise, milliseconds, message) {
     promise,
     new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), milliseconds); }),
   ]).finally(() => clearTimeout(timer));
+}
+
+// Mirrors the lifecycle helper: a reaped-but-unwaited zombie counts as gone so
+// a non-reaping PID 1 (for example a Linux container without --init) cannot
+// make a liveness loop spin until its deadline.
+function processAlive(pid) {
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    if (error.code === "ESRCH") return false;
+    throw error;
+  }
+  try {
+    const stat = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 }).trim();
+    return stat.length > 0 && !stat.startsWith("Z");
+  } catch (error) {
+    const text = `${error.stderr ?? ""} ${error.message ?? ""}`.trim();
+    if (error.status === 1 && (!text || /no such process|process id/i.test(text))) return false;
+    throw error;
+  }
 }
 
 async function stopProcess(child) {
@@ -405,14 +425,11 @@ setInterval(() => {}, 1000);
   const promptError = await prompting;
   assert.match(promptError.message, /stopped|exited/);
   await withTimeout((async () => {
-    for (;;) {
-      try {
-        process.kill(descendantPid, 0);
-      } catch (error) {
-        if (error.code === "ESRCH") return;
-        throw error;
-      }
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline) {
+      if (!processAlive(descendantPid)) return;
       await new Promise((resolveWait) => setTimeout(resolveWait, 25));
     }
+    throw new Error("Descendant survived ACP stop");
   })(), 5_000, "Descendant survived ACP stop");
 });

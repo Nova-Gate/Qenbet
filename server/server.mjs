@@ -34,7 +34,7 @@ const shutdownGraceMs = milliseconds("shutdown-grace-ms", 5_000, 0);
 const shutdownDeadlineMs = milliseconds("shutdown-deadline-ms", 20_000, 1_000);
 const shutdownFloor = shutdownGraceMs + 4_000 + 2 * descendantSweepGraceMs + 3_000 + 1_000;
 if (shutdownDeadlineMs < shutdownFloor) {
-  throw new Error(`--shutdown-deadline-ms must be at least ${shutdownFloor} ms (grace ${shutdownGraceMs} + client stop 4000 + descendant sweep ${descendantSweepGraceMs} + snapshot budget 3000 + persistence 1000).`);
+  throw new Error(`--shutdown-deadline-ms must be at least ${shutdownFloor} ms (grace ${shutdownGraceMs} + client stop 4000 + two descendant sweeps ${2 * descendantSweepGraceMs} + snapshot budget 3000 + persistence 1000).`);
 }
 const agents = agentsPath ? JSON.parse(await readFile(resolve(root, agentsPath), "utf8")) : null;
 if (agents !== null && !Array.isArray(agents)) throw new Error("Agent configuration must be a JSON array.");
