@@ -174,6 +174,7 @@ export class Hub {
     this.pendingApprovals = new Map();
     this.approvalTimers = new Map();
     this.pendingAttachmentUploads = new Map();
+    this.synthesizingTasks = new Set();
     this.attachmentStore = new AttachmentStore(resolve(dirname(statePath), "attachments"));
   }
 
@@ -212,7 +213,22 @@ export class Hub {
         memberIds: Array.isArray(team.memberIds) ? [...new Set(team.memberIds.filter((id) => typeof id === "string"))] : [],
         enabled: team.enabled !== false,
       }));
-    const tasks = Array.isArray(saved?.tasks) ? saved.tasks : [];
+    const tasks = (Array.isArray(saved?.tasks) ? saved.tasks : [])
+      .filter((task) => task && typeof task === "object" && typeof task.id === "string")
+      .map((task) => ({
+        id: task.id,
+        roomId: typeof task.roomId === "string" ? task.roomId : "army",
+        originId: typeof task.originId === "string" ? task.originId : null,
+        teamId: typeof task.teamId === "string" ? task.teamId : null,
+        teamName: typeof task.teamName === "string" ? task.teamName : "",
+        ownerAgentId: typeof task.ownerAgentId === "string" ? task.ownerAgentId : null,
+        status: typeof task.status === "string" ? task.status : "queued",
+        rootExecutionIds: Array.isArray(task.rootExecutionIds) ? task.rootExecutionIds.filter((id) => typeof id === "string") : [],
+        synthesisMessageId: typeof task.synthesisMessageId === "string" ? task.synthesisMessageId : null,
+        createdAt: task.createdAt ?? null,
+        updatedAt: task.updatedAt ?? null,
+        completedAt: task.completedAt ?? null,
+      }));
     const recoveredAt = new Date().toISOString();
     const executions = (saved?.executions ?? []).map((execution) => {
       // State v9 adds optional delegation/team provenance. Older executions
@@ -323,6 +339,7 @@ export class Hub {
     await this.sweepIncomingDirs().catch(() => {});
     await this.collectAbandonedAttachments(Date.now(), { temporaryOlderThanMs: 0, orphanOlderThanMs: 0 });
     await this.save();
+    await this.reconcileTasks();
     if (this.attachmentGcIntervalMs > 0) {
       this.attachmentGcTimer = setInterval(() => {
         this.collectAbandonedAttachments().catch((error) => {
@@ -347,8 +364,8 @@ export class Hub {
       messages: this.state.messages,
       executions: this.state.executions.map(publicExecution),
       approvals: this.state.approvals,
-      teams: this.state.teams,
-      tasks: this.state.tasks,
+      teams: this.state.teams ?? [],
+      tasks: this.state.tasks ?? [],
       attachments: this.state.attachments.map(publicAttachment),
       attachmentTypes: allowedAttachmentTypes(),
       limits: {
@@ -549,10 +566,182 @@ export class Hub {
 
   async removeTeam(teamId) {
     const team = this.team(teamId);
+    if ((this.state.tasks ?? []).some((task) => task.teamId === team.id && this.taskIsActive(task))) {
+      throw problem("Team deletion is blocked while a task from this team is active.", 409);
+    }
     this.state.teams = this.state.teams.filter((candidate) => candidate.id !== team.id);
     await this.save();
     this.emit("change");
     return { removed: team.id };
+  }
+
+  taskRoots(task) {
+    return task.rootExecutionIds.map((id) => this.state.executions.find((execution) => execution.id === id) ?? null);
+  }
+
+  taskIsActive(task) {
+    return this.taskRoots(task).some((execution) => execution && ["queued", "running", "waiting"].includes(execution.status));
+  }
+
+  allTaskRootsTerminal(task) {
+    const roots = this.taskRoots(task);
+    return roots.length > 0 &&
+      roots.length === task.rootExecutionIds.length &&
+      roots.every((execution) => execution && ["completed", "failed", "interrupted", "unknown"].includes(execution.status));
+  }
+
+  deriveTaskStatus(task) {
+    const roots = this.taskRoots(task);
+    if (!roots.length || roots.some((execution) => !execution)) return "unknown";
+    const statuses = roots.map((execution) => execution.status);
+    if (statuses.includes("unknown")) return "unknown";
+    if (statuses.includes("interrupted")) return "interrupted";
+    if (statuses.includes("failed")) return "failed";
+    // Reflect the most blocking active state first.
+    if (statuses.includes("waiting")) return "waiting";
+    if (statuses.includes("running")) return "running";
+    if (statuses.includes("queued")) return "queued";
+    return "completed";
+  }
+
+  taskOwner(task) {
+    return this.state.agentDefinitions.find((agent) => agent.id === task.ownerAgentId) ?? null;
+  }
+
+  taskDetail(value) {
+    const text = redactWorkspaceRoots(String(value ?? ""), [this.root])
+      .replace(/(^|[\s("'])\/(?:[^\s)"']+)/g, "$1<path>");
+    return truncateWarning(text, 240);
+  }
+
+  taskSynthesisText(task, roots) {
+    const owner = this.taskOwner(task);
+    const lines = roots.map((execution, index) => {
+      const agent = this.state.agentDefinitions.find((candidate) => candidate.id === execution.agentId);
+      const name = agent?.name ?? execution.agentId;
+      const detail = execution.resultMessageId
+        ? `reply ${execution.resultMessageId}`
+        : execution.error ? this.taskDetail(execution.error) : "";
+      return `${index + 1}. ${name}: ${execution.status}${detail ? ` — ${detail}` : ""}`;
+    });
+    return truncateWarning([
+      `Task synthesis — team ${task.teamName || task.teamId}`,
+      `Owner: ${owner?.name ?? task.ownerAgentId ?? "unassigned"}`,
+      ...lines,
+    ].join("\n"), 4_000);
+  }
+
+  refreshTask(task, { synthesize = true } = {}) {
+    const at = new Date().toISOString();
+    task.status = this.deriveTaskStatus(task);
+    task.updatedAt = at;
+    if (this.allTaskRootsTerminal(task)) {
+      task.completedAt ??= at;
+      if (synthesize && !task.synthesisMessageId) {
+        void this.synthesizeTask(task).catch((error) => {
+          console.error(`Task synthesis failed: ${redactError(error.message)}`);
+        });
+      }
+    } else {
+      task.completedAt = null;
+    }
+    return task;
+  }
+
+  refreshTasksForExecution(execution) {
+    for (const task of this.state.tasks ?? []) {
+      if (task.rootExecutionIds.includes(execution.id)) this.refreshTask(task);
+    }
+  }
+
+  createTask({ room, message, mentions, recipients, executions }) {
+    const recipientSet = new Set(recipients);
+    let team = null;
+    for (const teamId of mentions.teamIds) {
+      const candidate = (this.state.teams ?? []).find((entry) => entry.id === teamId);
+      if (candidate && candidate.memberIds.some((id) => recipientSet.has(id))) {
+        team = candidate;
+        break;
+      }
+    }
+    if (!team || !recipients.length) return null;
+    const ownerAgentId = (recipientSet.has(team.leadAgentId) ? team.leadAgentId : null)
+      ?? team.memberIds.find((id) => recipientSet.has(id))
+      ?? recipients[0];
+    const at = new Date().toISOString();
+    const task = {
+      id: randomUUID(),
+      roomId: room.id,
+      originId: message.id,
+      teamId: team.id,
+      teamName: team.name,
+      ownerAgentId,
+      status: "queued",
+      rootExecutionIds: executions.map((execution) => execution.id),
+      synthesisMessageId: null,
+      createdAt: at,
+      updatedAt: at,
+      completedAt: null,
+    };
+    this.refreshTask(task, { synthesize: false });
+    return task;
+  }
+
+  async synthesizeTask(task) {
+    if (task.synthesisMessageId) return null;
+    if (this.synthesizingTasks.has(task.id)) return null;
+    if (!this.allTaskRootsTerminal(task)) return null;
+    this.synthesizingTasks.add(task.id);
+    try {
+      const existing = this.state.messages.find((message) => message.taskId === task.id && message.authorType === "system");
+      if (existing) {
+        task.synthesisMessageId = existing.id;
+        task.updatedAt = new Date().toISOString();
+        await this.save();
+        return existing;
+      }
+      const message = {
+        id: randomUUID(),
+        roomId: task.roomId,
+        authorId: "system",
+        authorType: "system",
+        authorName: "Qenbet",
+        originId: task.originId,
+        taskId: task.id,
+        text: this.taskSynthesisText(task, this.taskRoots(task)),
+        createdAt: new Date().toISOString(),
+      };
+      const previous = task.synthesisMessageId;
+      task.synthesisMessageId = message.id;
+      task.updatedAt = message.createdAt;
+      this.state.messages.push(message);
+      try {
+        await this.save();
+      } catch (error) {
+        this.state.messages = this.state.messages.filter((candidate) => candidate.id !== message.id);
+        task.synthesisMessageId = previous ?? null;
+        throw error;
+      }
+      this.emit("change");
+      return message;
+    } finally {
+      this.synthesizingTasks.delete(task.id);
+    }
+  }
+
+  async reconcileTasks() {
+    if (!(this.state.tasks ?? []).length) return;
+    for (const task of this.state.tasks ?? []) this.refreshTask(task, { synthesize: false });
+    await this.save();
+    for (const task of this.state.tasks ?? []) {
+      if (this.allTaskRootsTerminal(task) && !task.synthesisMessageId) {
+        try {
+          await this.synthesizeTask(task);
+        } catch (error) {
+          console.error(`Task synthesis failed: ${redactError(error.message)}`);
+        }
+      }
+    }
   }
 
   async createRoom({ name, purpose, agentIds }) {
@@ -608,12 +797,14 @@ export class Hub {
     const deletedMessages = this.state.messages.filter((message) => message.roomId === room.id);
     const deletedMessageIds = new Set(deletedMessages.map((message) => message.id));
     const deletedExecutions = this.state.executions.filter((execution) => execution.roomId === room.id).length;
+    const deletedTasks = (this.state.tasks ?? []).filter((task) => task.roomId === room.id).length;
     const deletedApprovals = this.state.approvals.filter((approval) => approval.roomId === room.id).length;
     const deletedAttachments = this.state.attachments.filter((attachment) => attachment.roomId === room.id);
     const deletedAttachmentIds = new Set(deletedAttachments.map((attachment) => attachment.id));
     this.state.rooms = this.state.rooms.filter((candidate) => candidate.id !== room.id);
     this.state.messages = this.state.messages.filter((message) => message.roomId !== room.id);
     this.state.executions = this.state.executions.filter((execution) => execution.roomId !== room.id);
+    this.state.tasks = (this.state.tasks ?? []).filter((task) => task.roomId !== room.id);
     this.state.approvals = this.state.approvals.filter((approval) => approval.roomId !== room.id);
     this.state.attachments = this.state.attachments.filter((attachment) => attachment.roomId !== room.id);
     this.state.attachmentReceipts = Object.fromEntries(Object.entries(this.state.attachmentReceipts).filter(([, attachmentId]) => !deletedAttachmentIds.has(attachmentId)));
@@ -621,7 +812,7 @@ export class Hub {
     await this.save();
     await Promise.all(deletedAttachments.map((attachment) => this.attachmentStore.remove(attachment.id)));
     this.emit("change");
-    return { removed: room.id, deletedMessages: deletedMessages.length, deletedExecutions, deletedApprovals, deletedAttachments: deletedAttachments.length };
+    return { removed: room.id, deletedMessages: deletedMessages.length, deletedExecutions, deletedTasks, deletedApprovals, deletedAttachments: deletedAttachments.length };
   }
 
   normalizeAgent(input, existing = null) {
@@ -989,8 +1180,10 @@ export class Hub {
         history: [{ from: null, to: "queued", at }],
       };
     });
+    const task = this.createTask({ room, message, mentions, recipients, executions });
     this.state.messages.push(message);
     this.state.executions.push(...executions);
+    if (task) (this.state.tasks ??= []).push(task);
     this.state.receipts[receiptKey] = message.id;
     try {
       await this.save();
@@ -998,13 +1191,14 @@ export class Hub {
       this.state.messages = this.state.messages.filter((candidate) => candidate.id !== message.id);
       const failedExecutions = new Set(executions.map((execution) => execution.id));
       this.state.executions = this.state.executions.filter((candidate) => !failedExecutions.has(candidate.id));
+      if (task) this.state.tasks = (this.state.tasks ?? []).filter((candidate) => candidate.id !== task.id);
       if (this.state.receipts[receiptKey] === message.id) delete this.state.receipts[receiptKey];
       for (const attachment of attachments) attachment.messageId = null;
       throw error;
     }
     this.emit("change");
     for (const execution of executions) void this.execute(execution.id);
-    return { message, recipients, executions: executions.map(publicExecution), duplicate: false };
+    return { message, recipients, executions: executions.map(publicExecution), duplicate: false, ...(task ? { task } : {}) };
   }
 
   transitionExecution(execution, status, { error = undefined, resultMessageId = undefined } = {}) {
@@ -1027,6 +1221,7 @@ export class Hub {
     if (error !== undefined) execution.error = error;
     if (resultMessageId !== undefined) execution.resultMessageId = resultMessageId;
     execution.history.push({ from: previous, to: status, at, ...(error ? { error } : {}) });
+    this.refreshTasksForExecution(execution);
   }
 
   settleApproval(approval, result = null) {

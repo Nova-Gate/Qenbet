@@ -562,6 +562,57 @@ function appendMessageAttachments(container, message) {
   container.append(list);
 }
 
+function taskExecutionRow(executionId) {
+  const execution = state.executions.find((candidate) => candidate.id === executionId);
+  const agent = state.agents.find((candidate) => candidate.id === execution?.agentId);
+  const status = execution?.status ?? "unknown";
+  const row = element("li", "task-root");
+  row.dataset.executionId = executionId;
+  row.dataset.status = status;
+  row.append(element("span", "task-root-agent", agent?.name ?? execution?.agentId ?? "Unknown agent"));
+  row.append(element("span", `task-root-status status-${status}`, status.toUpperCase()));
+  if (execution?.resultMessageId && state.messages.some((message) => message.id === execution.resultMessageId)) {
+    const link = element("button", "task-reply-link", "Reply");
+    link.type = "button";
+    link.setAttribute("aria-label", `Jump to ${agent?.name ?? "agent"} reply`);
+    link.addEventListener("click", () => {
+      const target = [...messagesElement.querySelectorAll("[data-message-id]")].find((node) => node.dataset.messageId === execution.resultMessageId);
+      target?.scrollIntoView({ block: "center" });
+    });
+    row.append(link);
+  } else if (execution?.error) {
+    row.append(element("span", "task-root-error", execution.error.slice(0, 180)));
+  }
+  return row;
+}
+
+function taskCard(task) {
+  const card = element("section", "task-card");
+  card.dataset.taskId = task.id;
+  card.dataset.status = task.status;
+  card.setAttribute("aria-label", `Task ${task.teamName || "team"} ${task.status}`);
+  const header = element("div", "task-header");
+  header.append(
+    element("span", "task-badge", "TASK"),
+    element("strong", "task-team", task.teamName || "Team"),
+    element("span", `execution-status status-${task.status}`, task.status.toUpperCase()),
+  );
+  card.append(header);
+  const owner = state.agents.find((candidate) => candidate.id === task.ownerAgentId);
+  const count = task.rootExecutionIds.length;
+  card.append(element("div", "task-meta", `OWNER ${owner?.name ?? task.ownerAgentId ?? "UNASSIGNED"} · ${count} EXECUTION${count === 1 ? "" : "S"}`));
+  const roots = element("ul", "task-roots");
+  for (const executionId of task.rootExecutionIds) roots.append(taskExecutionRow(executionId));
+  card.append(roots);
+  const synthesis = state.messages.find((message) => message.id === task.synthesisMessageId);
+  if (synthesis) {
+    const block = element("div", "task-synthesis");
+    block.append(element("div", "task-synthesis-label", "SYNTHESIS"), element("pre", "task-synthesis-text", synthesis.text));
+    card.append(block);
+  }
+  return card;
+}
+
 function renderMessages() {
   const nearBottom = messagesElement.scrollHeight - messagesElement.scrollTop - messagesElement.clientHeight < 160;
   revokeGeneratedObjectUrls();
@@ -569,17 +620,22 @@ function renderMessages() {
   const visible = state.messages.filter((message) => message.roomId === currentRoomId);
   for (const message of visible) {
     if (message.authorType === "system") {
-      messagesElement.append(element("div", "message message-system", message.text));
+      const system = element("div", "message message-system", message.text);
+      system.dataset.messageId = message.id;
+      messagesElement.append(system);
       continue;
     }
     if (message.authorType === "user") {
       const row = element("article", "message message-user");
+      row.dataset.messageId = message.id;
       const bubble = element("div", "message-bubble");
       bubble.append(element("div", "message-text", message.text));
       appendMessageAttachments(bubble, message);
       bubble.append(element("div", "message-meta", `MO · ${time(message.createdAt)}`));
       row.append(bubble);
       messagesElement.append(row);
+      const task = (state.tasks ?? []).find((candidate) => candidate.originId === message.id);
+      if (task) messagesElement.append(taskCard(task));
       const related = state.executions.filter((execution) => execution.originId === message.id);
       if (related.length) {
         const list = element("div", "message execution-list");
@@ -590,6 +646,7 @@ function renderMessages() {
     }
     const agent = state.agents.find((candidate) => candidate.id === message.authorId);
     const row = element("article", `message message-agent${message.authorType === "error" ? " message-error" : ""}`);
+    row.dataset.messageId = message.id;
     row.append(element("div", `agent-avatar ${agent?.color ?? ""}`, initials(message.authorName ?? "Agent")));
     const content = element("div");
     const heading = element("div", "message-heading");

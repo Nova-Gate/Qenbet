@@ -123,6 +123,21 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .agent-edit:hover { background: var(--yellow); }
 .agent-edit svg { width: 14px; height: 14px; }
 .execution-list { display: grid; gap: 8px; margin-top: -12px; margin-bottom: 22px; }
+.task-card { max-width: 820px; margin: 0 auto 18px; border: 1px solid var(--navy); border-left: 5px solid var(--lavender); border-radius: 14px; background: var(--paper); padding: 13px 15px; }
+.task-header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.task-badge { font-family: var(--mono); font-size: 8px; font-weight: 750; letter-spacing: .08em; background: var(--lavender); border: 1px solid var(--navy); padding: 2px 6px; }
+.task-team { font-size: 14px; font-weight: 750; }
+.task-meta { margin-top: 6px; color: var(--muted); font-family: var(--mono); font-size: 9px; line-height: 1.5; overflow-wrap: anywhere; }
+.task-roots { list-style: none; display: grid; gap: 6px; margin: 10px 0 0; padding: 0; }
+.task-root { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; border-top: 1px solid var(--line); padding-top: 7px; min-width: 0; }
+.task-root-agent { font-size: 12px; font-weight: 650; overflow-wrap: anywhere; }
+.task-root-status { display: inline-block; padding: 2px 5px; font-family: var(--mono); font-size: 8px; line-height: 1.5; }
+.task-root-error { color: var(--muted); font-family: var(--mono); font-size: 9px; line-height: 1.5; overflow-wrap: anywhere; }
+.task-reply-link { border: 1px solid var(--navy); border-radius: 30px; background: transparent; padding: 3px 9px; font-family: var(--mono); font-size: 8px; font-weight: 700; }
+.task-reply-link:hover { background: var(--yellow); }
+.task-synthesis { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
+.task-synthesis-label { color: var(--muted); font-family: var(--mono); font-size: 8px; font-weight: 750; letter-spacing: .08em; }
+.task-synthesis-text { margin: 5px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: 10px; line-height: 1.55; }
 .execution-card { display: grid; grid-template-columns: minmax(0,1fr) auto auto; align-items: center; gap: 12px; border: 1px solid var(--line); border-left: 3px solid var(--navy); border-radius: 12px; background: var(--paper); padding: 11px 13px; }
 .execution-identity strong { display: block; font-size: 12px; }
 .execution-meta, .execution-status, .execution-action, .execution-error { font-family: var(--mono); font-size: 9px; line-height: 1.5; }

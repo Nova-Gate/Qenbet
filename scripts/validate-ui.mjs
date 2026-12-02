@@ -515,6 +515,25 @@ try {
   })`);
 
   await cdp.evaluate(`(() => {
+    document.querySelector('#message-input').value = '@Browser Team Pro browser task';
+    document.querySelector('#composer').requestSubmit();
+  })()`);
+  await cdp.wait(`document.querySelector('.task-card[data-status="completed"] .task-synthesis-text')`);
+  const taskUi = await cdp.evaluate(`(() => {
+    const card = document.querySelector('.task-card[data-status="completed"]');
+    return {
+      team: card.textContent.includes('Browser Team Pro'),
+      owner: card.querySelector('.task-meta')?.textContent.includes('OWNER Mini Fake'),
+      roots: card.querySelectorAll('.task-root').length === 1,
+      rootStatus: card.querySelector('.task-root-status')?.textContent === 'COMPLETED',
+      replyLink: Boolean(card.querySelector('.task-reply-link')),
+      synthesis: card.querySelector('.task-synthesis-text')?.textContent.includes('Task synthesis — team Browser Team Pro') && card.querySelector('.task-synthesis-text')?.textContent.includes('Mini Fake: completed'),
+      fitsViewport: card.getBoundingClientRect().right <= innerWidth && card.getBoundingClientRect().left >= 0
+    };
+  })()`);
+  await cdp.screenshot("desktop-task");
+
+  await cdp.evaluate(`(() => {
     document.querySelector('#message-input').value = '@Mini Fake approval mobile decision';
     document.querySelector('#composer').requestSubmit();
   })()`);
@@ -570,6 +589,17 @@ try {
     return cards.length === 2 && cards.every((card) => card.getBoundingClientRect().right <= innerWidth) && document.documentElement.scrollWidth <= innerWidth;
   })()`);
   await cdp.screenshot("mobile-generated");
+  const mobileTask = await cdp.evaluate(`(() => {
+    const card = document.querySelector('.task-card');
+    card.scrollIntoView({ block: 'center' });
+    const bounds = card.getBoundingClientRect();
+    return {
+      fits: bounds.left >= 0 && bounds.right <= innerWidth,
+      synthesis: card.querySelector('.task-synthesis-text')?.textContent.includes('completed'),
+      horizontalOverflow: document.documentElement.scrollWidth > innerWidth
+    };
+  })()`);
+  await cdp.screenshot("mobile-task");
   await cdp.evaluate(`[...document.querySelectorAll('.mention-chip')].find((button) => button.textContent === '@Dell Fake').click()`);
   const mobile = await cdp.evaluate(`({
     width: innerWidth,
@@ -602,7 +632,7 @@ try {
     composer: parseFloat(getComputedStyle(document.querySelector('#message-input')).fontSize),
     field: parseFloat(getComputedStyle(document.querySelector('#agent-name-input')).fontSize)
   })`);
-  const report = { url, desktop, attachmentUi, generated, supervision, registered, disabled, removed, customAgent, roomScoped, roomReply, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTeam, mobileForm, inputFont, runtimeExceptions: failures };
+  const report = { url, desktop, attachmentUi, generated, supervision, registered, disabled, removed, customAgent, roomScoped, roomReply, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, taskUi, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTask, mobileTeam, mobileForm, inputFont, runtimeExceptions: failures };
   await writeFile(join(artifacts, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
   console.log(JSON.stringify(report, null, 2));
   if (desktop.rooms !== 1 || desktop.agents !== 2 || !desktop.railVisible || !desktop.inspectorVisible || desktop.horizontalOverflow || !desktop.replyVisible) throw new Error("Desktop acceptance failed");
@@ -611,9 +641,11 @@ try {
   if (!registered || !disabled || !removed || !customAgent) throw new Error("Agent management acceptance failed");
   if (roomScoped.rooms !== 2 || !roomScoped.mini || !roomScoped.dellExcluded || !roomReply || !Object.values(roomLifecycle).every(Boolean)) throw new Error("Room management acceptance failed");
   if (!Object.values(teamCreated).every(Boolean) || !teamAddressed || !teamRowAddressed || !Object.values(teamEdited).every(Boolean)) throw new Error("Team management acceptance failed");
+  if (!Object.values(taskUi).every(Boolean)) throw new Error("Task card acceptance failed");
   if (!drawer.inspectorOpen || !drawer.backdropVisible || drawer.horizontalOverflow) throw new Error("Mobile drawer acceptance failed");
   if (!mobile.railHidden || !mobile.inspectorClosed || !mobile.armySelected || !mobile.addressed || mobile.horizontalOverflow) throw new Error("Mobile acceptance failed");
   if (!mobileApproval || !mobileQuestion || !mobileProgress || !mobileAttachment || !mobileGenerated) throw new Error("Mobile interaction acceptance failed");
+  if (!mobileTask.fits || !mobileTask.synthesis || mobileTask.horizontalOverflow) throw new Error("Mobile task acceptance failed");
   if (!mobileTeam.fitsViewport || !mobileTeam.optionsFit || !mobileTeam.chip || mobileTeam.horizontalOverflow) throw new Error("Mobile team acceptance failed");
   if (!mobileForm.fitsViewport || !mobileForm.singleColumn || !mobileForm.localFieldsVisible || !mobileForm.customFieldsVisible || !mobileForm.customFits) throw new Error("Mobile form acceptance failed");
   if (inputFont.composer < 16 || inputFont.field < 16) throw new Error("Form controls must use at least 16px text");
