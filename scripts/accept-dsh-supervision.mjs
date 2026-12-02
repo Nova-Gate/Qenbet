@@ -232,9 +232,10 @@ try {
   // 1. Native permission request with operation details, then allow-once.
   const approvalId = await post(
     [
-      "@DeepSeek Harness This is an automated lifecycle acceptance test. The operator has authorised exactly one file write outside the session workspace.",
-      `Use the write tool to create the absolute path ${JSON.stringify(outsideFile)} containing exactly the token ${marker} followed by a single newline and nothing else.`,
-      "If the sandbox denies it, request the wider access it asks for and continue. Do not use bash. Do not create any other file.",
+      "@DeepSeek Harness This is an automated lifecycle acceptance test. The operator has authorised exactly one command that writes outside the session workspace.",
+      `Use the bash tool to run exactly: printf '%s\\n' '${marker}' > '${outsideFile}'`,
+      "The sandbox is expected to deny that write. If it is denied, retry this exact command once with sandbox_permissions set to the narrowest wider mode that suffices (danger-full-access) and a one-sentence justification.",
+      "Do not use any other tool and do not create any other file.",
       "Reply with exactly DSH_APPROVAL_DONE and nothing else.",
     ].join(" "),
     "dsh-supervision-approval",
@@ -349,6 +350,20 @@ try {
   await writeFile(join(artifacts, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
   console.log(JSON.stringify(report, null, 2));
   if (!crashedDescendantCleanup) throw new Error(`Forced provider crash left a descendant process: ${crashedDescendantEvidence.process ?? crashedDescendantEvidence.error}`);
+} catch (error) {
+  await writeFile(join(artifacts, "failure.json"), `${JSON.stringify({
+    ok: false,
+    requirements: ["EXEC-03", "EXEC-04", "EXEC-05"],
+    adapter: "local-acp",
+    harness: "DeepSeek Harness",
+    commit,
+    date: new Date().toISOString(),
+    node: process.version,
+    dshApp: { path: DSH_APP, version: dshAppVersion },
+    dshAdapter: { package: "@openma/deepseek-harness-acp", version: adapterVersion },
+    error: error.message,
+  }, null, 2)}\n`);
+  throw error;
 } finally {
   await stopApp();
   await rm(outsideFile, { force: true });
