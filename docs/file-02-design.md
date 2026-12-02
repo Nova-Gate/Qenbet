@@ -1,10 +1,10 @@
 # FILE-02 design — generated-file return
 
-Status: draft for review. No implementation yet.
+Status: Phase 1 implemented (local outbox return, `feat/m2-file02`); Phase 2 (remote connector pull) pending. Merged design text retained for Phase 2.
 
 ## DSH delivery constraints (2026-12-02)
 
-DeepSeek Harness (`@openma/deepseek-harness-acp` 0.4.40) accepts inline ACP text and image blocks but rejects binary `resource` blocks with `UnsupportedPromptContentError("resource (binary)")`. PDF and other binaries therefore cannot be delivered inline. The attachment path now implements the fallback described here: the exact bytes are copied into the agent's own `received-attachments/<uuid>` workspace path with a symlink/traversal check, and the prompt carries the absolute path, byte size, and SHA-256. The Hub still surfaces a clear actionable failure when a harness cannot use a workspace path. This note does not otherwise change the outbox design for generated-file return, which remains unimplemented.
+DeepSeek Harness (`@openma/deepseek-harness-acp` 0.4.40) accepts inline ACP text and image blocks but rejects binary `resource` blocks with `UnsupportedPromptContentError("resource (binary)")`. PDF and other binaries therefore cannot be delivered inline. The attachment path now implements the fallback described here: the exact bytes are copied into the agent's own `received-attachments/<uuid>` workspace path with a symlink/traversal check, and the prompt carries the absolute path, byte size, and SHA-256. The Hub still surfaces a clear actionable failure when a harness cannot use a workspace path. This note does not otherwise change the outbox design for generated-file return; Phase 1 (local) is now implemented and Phase 2 (remote pull) remains.
 
 ## Goal
 
