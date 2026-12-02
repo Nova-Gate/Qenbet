@@ -359,6 +359,29 @@ export async function collectGeneratedFiles({ outbox, store }) {
 
 const outboxProblem = (message, code) => Object.assign(new Error(message), { status: 409, code });
 
+async function ensureStaleRoot(staleRoot, stateRoot) {
+  const info = await lstat(staleRoot).catch((error) => error.code === "ENOENT" ? null : Promise.reject(error));
+  if (info) {
+    if (info.isSymbolicLink() || !info.isDirectory()) {
+      throw outboxProblem("The generated-stale path is not a real directory inside the Qenbet state root; quarantine is unavailable.", "OUTBOX_STALE_UNSAFE");
+    }
+  } else {
+    await mkdir(staleRoot, { recursive: true, mode: 0o700 });
+  }
+  let realState;
+  let realStale;
+  try {
+    realState = await realpath(stateRoot);
+    realStale = await realpath(staleRoot);
+  } catch {
+    throw outboxProblem("The generated-stale path could not be verified inside the Qenbet state root; quarantine is unavailable.", "OUTBOX_STALE_UNSAFE");
+  }
+  if (realStale !== join(realState, basename(staleRoot))) {
+    throw outboxProblem("The generated-stale path does not stay inside the Qenbet state root; quarantine is unavailable.", "OUTBOX_STALE_UNSAFE");
+  }
+  return realStale;
+}
+
 // Create or adopt a Hub-managed outbox, quarantining marked leftovers first.
 // Shared by the local Hub and the remote node so ownership behavior matches.
 export async function prepareManagedOutbox({ outbox, staleRoot, executionId, stateRoot = null, sweep = true }) {
@@ -388,8 +411,8 @@ export async function prepareManagedOutbox({ outbox, staleRoot, executionId, sta
     return;
   }
   if (unmanagedEntries.length > 0) {
-    const stale = join(staleRoot, executionId);
-    await mkdir(staleRoot, { recursive: true, mode: 0o700 });
+    const realStaleRoot = await ensureStaleRoot(staleRoot, stateRoot ?? join(staleRoot, ".."));
+    const stale = join(realStaleRoot, executionId);
     await rm(stale, { recursive: true, force: true });
     try {
       await rename(outbox, stale);

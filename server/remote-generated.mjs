@@ -31,6 +31,7 @@ export function validateRemotePull({ files, warnings, incomingDir }) {
     addWarning(warning?.rel ?? warning?.path ?? "", warning?.reason ?? "rejected");
   }
   let total = 0;
+  const tempIds = new Set();
   for (const file of files) {
     if (out.length >= MAX_GENERATED_FILES) {
       addWarning(file?.rel, "more than 4 generated files");
@@ -44,6 +45,11 @@ export function validateRemotePull({ files, warnings, incomingDir }) {
       addWarning(file.rel, "invalid temporary identity");
       continue;
     }
+    if (tempIds.has(file.tempId)) {
+      addWarning(file.rel, "duplicate temporary identity");
+      continue;
+    }
+    tempIds.add(file.tempId);
     const rel = cleanRel(file.rel);
     if (!rel) {
       addWarning(file.rel, "invalid outbox path");

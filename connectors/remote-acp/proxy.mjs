@@ -9,6 +9,8 @@ const MAX_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 16 * 1024 * 1024;
 const MAX_FILES = 4;
 const MAX_CHUNK_BYTES = 64 * 1024;
+const PULL_IDLE_MS = Number(process.env.QENBET_PULL_IDLE_MS ?? 15_000);
+const PULL_TOTAL_MS = Number(process.env.QENBET_PULL_TOTAL_MS ?? 120_000);
 const CONTROL_TIMEOUTS = { prepare: 10_000, pull: 150_000, cleanup: 10_000 };
 const MEDIA_TYPES = new Set(["text/plain", "text/markdown", "text/csv", "application/json", "application/pdf", "image/png", "image/jpeg"]);
 
@@ -91,7 +93,12 @@ function controlReply(id, payload) {
 }
 
 function controlFailure(error) {
-  return { error: { code: -32000, message: error?.message ?? "Control request failed." } };
+  return {
+    error: {
+      code: typeof error?.code === "string" ? error.code : "CONTROL_FAILED",
+      message: error?.message ?? "Control request failed.",
+    },
+  };
 }
 
 function closeControl() {
@@ -185,12 +192,20 @@ function handleControlLine(message) {
   if (!entry) return;
   controlPending.delete(message.id);
   clearTimeout(entry.timer);
-  if (message.error) entry.reject(new Error(`${message.error.code ?? "control"}: ${message.error.message ?? "failed"}`));
-  else entry.resolve(message.result ?? {});
+  if (message.error) {
+    const error = new Error(message.error.message ?? "Control request failed.");
+    error.code = typeof message.error.code === "string" ? message.error.code : "CONTROL_FAILED";
+    entry.reject(error);
+  } else entry.resolve(message.result ?? {});
 }
 
 function consumeControl(chunk) {
   controlBuffer += chunk;
+  if (controlBuffer.length > MAX_CONTROL_FRAME && !controlBuffer.includes("\n")) {
+    controlUnsupported = true;
+    closeControl();
+    return;
+  }
   for (let index = controlBuffer.indexOf("\n"); index >= 0; index = controlBuffer.indexOf("\n")) {
     const line = controlBuffer.slice(0, index);
     controlBuffer = controlBuffer.slice(index + 1);
@@ -248,14 +263,14 @@ async function pullFiles(params, executionId) {
   const incomingDir = params?.incomingDir;
   if (typeof incomingDir !== "string" || !resolve(incomingDir)) throw new Error("The pull destination is invalid.");
   await mkdir(incomingDir, { recursive: true, mode: 0o700 });
-  const state = { files: [], warnings: [], current: null, total: 0, fileCount: null, error: null };
+  const state = { files: [], warnings: [], current: null, total: 0, fileCount: null, nextIndex: 0, aborted: 0, error: null };
   let idleTimer = null;
   const resetIdle = () => {
     clearTimeout(idleTimer);
     idleTimer = setTimeout(() => {
+      state.error = state.error ?? new Error("The pull stream went idle.");
       closeControl();
-      throw new Error("The pull stream went idle.");
-    }, 15_000);
+    }, PULL_IDLE_MS);
     idleTimer.unref?.();
   };
   const cleanup = async () => {
@@ -276,7 +291,8 @@ async function pullFiles(params, executionId) {
         }
         case "qenbet.pull.file": {
           if (state.current) throw new Error("A pull file is already open.");
-          if (!Number.isInteger(message.index) || message.index !== state.files.length) throw new Error("The pull file index is invalid.");
+          if (!Number.isInteger(message.index) || message.index !== state.nextIndex) throw new Error("The pull file index is invalid.");
+          if (state.files.length + state.aborted >= MAX_FILES) throw new Error("The pull exceeded 4 files.");
           if (!relParts(message.rel) || typeof message.name !== "string" || typeof message.mediaType !== "string" || !MEDIA_TYPES.has(message.mediaType)) {
             throw new Error("The pull file metadata is invalid.");
           }
@@ -294,6 +310,7 @@ async function pullFiles(params, executionId) {
             bytes: 0,
             hash: createHash("sha256"),
           };
+          state.nextIndex += 1;
           break;
         }
         case "qenbet.pull.chunk": {
@@ -330,12 +347,21 @@ async function pullFiles(params, executionId) {
           state.current = null;
           break;
         }
+        case "qenbet.pull.file.abort": {
+          const current = state.current;
+          if (current && (message.index === undefined || message.index === state.nextIndex - 1)) state.current = null;
+          if (message.rel || message.reason) {
+            state.warnings.push({ rel: typeof message.rel === "string" ? message.rel.slice(0, 120) : "", reason: typeof message.reason === "string" ? message.reason.slice(0, 200) : "read failed" });
+          }
+          state.aborted += 1;
+          break;
+        }
         case "qenbet.pull.warning":
           state.warnings.push({ rel: typeof message.rel === "string" ? message.rel.slice(0, 120) : "", reason: typeof message.reason === "string" ? message.reason.slice(0, 200) : "rejected" });
           break;
         case "qenbet.pull.done":
           if (state.current) throw new Error("The pull finished with an open file.");
-          if (state.fileCount !== null && state.files.length !== state.fileCount) throw new Error("The pull file count did not match.");
+          if (state.fileCount !== null && state.files.length + state.aborted !== state.fileCount) throw new Error("The pull file count did not match.");
           break;
         default:
           throw new Error("The pull stream contained an unknown event.");
@@ -349,9 +375,9 @@ async function pullFiles(params, executionId) {
   try {
     resetIdle();
     totalTimer = setTimeout(() => {
-      state.error = state.error ?? new Error("The pull exceeded 120 seconds.");
+      state.error = state.error ?? new Error("The pull exceeded its total time limit.");
       closeControl();
-    }, 120_000);
+    }, PULL_TOTAL_MS);
     totalTimer.unref?.();
     const result = await controlRequest("qenbet/generated/pull", { executionId }, onEvent);
     clearTimeout(totalTimer);

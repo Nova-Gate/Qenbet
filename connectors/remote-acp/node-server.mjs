@@ -136,6 +136,7 @@ async function serveControl(socket, handshake, rest) {
         let index = 0;
         for (const file of files) {
           let handleSource;
+          let opened = false;
           try {
             handleSource = await openNodeSource(file);
             await writeLine(socket, {
@@ -146,6 +147,7 @@ async function serveControl(socket, handshake, rest) {
               mediaType: file.mediaType,
               size: file.size,
             });
+            opened = true;
             const hash = createHash("sha256");
             let offset = 0;
             let seq = 0;
@@ -162,11 +164,13 @@ async function serveControl(socket, handshake, rest) {
               seq += 1;
             }
             await writeLine(socket, { type: "qenbet.pull.file.end", index, sha256: hash.digest("hex"), size: offset });
-            index += 1;
           } catch (error) {
-            await writeLine(socket, { type: "qenbet.pull.warning", rel: file.rel, reason: `read failed (${error.code ?? "error"})` });
+            const reason = `read failed (${error.code ?? "error"})`;
+            if (opened) await writeLine(socket, { type: "qenbet.pull.file.abort", index, rel: file.rel, reason });
+            else await writeLine(socket, { type: "qenbet.pull.warning", rel: file.rel, reason });
           } finally {
             await handleSource?.close().catch(() => {});
+            index += 1;
           }
         }
         await writeLine(socket, { type: "qenbet.pull.done" });
@@ -209,11 +213,15 @@ async function serveControl(socket, handshake, rest) {
     }
   };
   let processing = Promise.resolve();
+  const schedule = () => {
+    processing = processing.then(consume).catch(() => socket.destroy());
+    return processing;
+  };
   socket.on("data", (chunk) => {
     buffer += chunk;
-    processing = processing.then(consume).catch(() => socket.destroy());
+    schedule();
   });
-  await consume();
+  await schedule();
   socket.on("error", () => {});
 }
 

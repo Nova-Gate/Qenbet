@@ -82,14 +82,16 @@ export async function cleanupNodeOutbox({ workspace, delivered = [], manifest = 
   if (manifest) targets.add("manifest.json");
   for (const rel of targets) {
     const full = join(realOutbox, ...rel.split("/"));
-    const resolved = await realpath(full).catch(() => null);
-    if (!resolved) continue;
-    if (resolved !== realOutbox && !resolved.startsWith(`${realOutbox}${sep}`)) {
-      warnings.push({ rel, reason: "cleanup path escaped the outbox" });
+    const info = await lstat(full).catch(() => null);
+    if (!info) continue;
+    // Never follow a delivered rel that was swapped to a symlink; only remove
+    // the regular copy that was actually inspected and streamed.
+    if (info.isSymbolicLink() || !info.isFile()) {
+      warnings.push({ rel, reason: "cleanup skipped a non-regular file" });
       continue;
     }
     try {
-      await rm(resolved, { force: true });
+      await rm(full, { force: true });
     } catch (error) {
       warnings.push({ rel, reason: `cleanup failed (${error.code ?? "error"})` });
     }
@@ -107,4 +109,3 @@ export function nodeRelWithin(outbox, full) {
   return rel.startsWith("..") ? null : rel;
 }
 
-export { lstat };

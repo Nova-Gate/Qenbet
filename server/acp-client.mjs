@@ -310,6 +310,10 @@ export class AcpClient {
 
   #consumeControl(chunk) {
     this.controlBuffer += chunk.toString("utf8");
+    if (this.controlBuffer.length > 256 * 1024 && !this.controlBuffer.includes("\n")) {
+      this.#rejectControl(failure("The control frame exceeded 256 KiB.", { dispatched: false }));
+      return;
+    }
     for (let index = this.controlBuffer.indexOf("\n"); index >= 0; index = this.controlBuffer.indexOf("\n")) {
       const line = this.controlBuffer.slice(0, index);
       this.controlBuffer = this.controlBuffer.slice(index + 1);
@@ -329,8 +333,11 @@ export class AcpClient {
       if (!pending) continue;
       this.controlPending.delete(message.id);
       clearTimeout(pending.timer);
-      if (message.error) pending.reject(failure(`${message.error.code}: ${message.error.message}`, { dispatched: false }));
-      else pending.resolve(message.result);
+      if (message.error) {
+        const error = failure(message.error.message ?? "Control request failed.", { dispatched: false });
+        error.code = typeof message.error.code === "string" ? message.error.code : "CONTROL_FAILED";
+        pending.reject(error);
+      } else pending.resolve(message.result);
     }
   }
 

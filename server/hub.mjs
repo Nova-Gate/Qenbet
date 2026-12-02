@@ -1092,8 +1092,10 @@ export class Hub {
         if (result?.supported !== false) return;
         return;
       } catch (error) {
-        const code = typeof error.code === "string" && /^[A-Z0-9_]+$/.test(error.code) ? error.code : "control";
-        throw problem(`The remote agent outbox could not be prepared (${code}); check the node.`, 409);
+        const code = typeof error.code === "string" && /^[A-Z0-9_]+$/.test(error.code) ? error.code : "CONTROL_FAILED";
+        await this.runtime.interrupt(agent.id).catch(() => {});
+        const detail = redactWorkspaceRoots(error.message, await this.workspaceRedactionRoots(agent));
+        throw problem(`The remote agent outbox could not be prepared (${code}): ${detail}`, 409);
       }
     }
     const stateRoot = resolve(dirname(this.statePath));
@@ -1164,6 +1166,7 @@ export class Hub {
       }
       const validated = validateRemotePull({ files: pulled.files, warnings: pulled.warnings, incomingDir: incoming });
       const attachments = [];
+      const savedRels = [];
       let error = null;
       for (const file of validated.files) {
         try {
@@ -1193,6 +1196,7 @@ export class Hub {
             width: null,
             height: null,
           });
+          savedRels.push(file.rel);
         } catch (err) {
           if (err.status !== undefined || err.code) {
             validated.warnings.push({ path: file.rel, reason: `read failed (${err.code ?? "error"})` });
@@ -1209,7 +1213,7 @@ export class Hub {
         delivered: [],
         manifestPath: null,
         outbox: null,
-        remote: { delivered: validated.files.map((file) => file.rel), manifest: pulled.manifest === true },
+        remote: { delivered: savedRels, manifest: savedRels.length > 0 && pulled.manifest === true },
       };
     } finally {
       await rm(incoming, { recursive: true, force: true }).catch(() => {});
@@ -1297,7 +1301,8 @@ export class Hub {
       }
     } catch (error) {
       const code = typeof error.code === "string" && /^[A-Z0-9_]+$/.test(error.code) ? error.code : "control";
-      this.recordGeneratedWarning(execution, agent, origin, [{ path: "outbox", reason: `cleanup request failed (${code})` }], {
+      const detail = redactWorkspaceRoots(error.message, await this.workspaceRedactionRoots(agent));
+      this.recordGeneratedWarning(execution, agent, origin, [{ path: "outbox", reason: `cleanup request failed (${code}): ${detail}` }], {
         title: "Generated file cleanup failed",
         summary: "Generated files were returned but the remote cleanup request failed",
       });

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import net from "node:net";
 import { once } from "node:events";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { lstat, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -259,11 +260,13 @@ test("remote node inspection enforces oversize, count, and type limits", { timeo
 test("Hub validation rejects bad remote metadata and keeps temps inside incoming", () => {
   const incoming = join(tmpdir(), `qenbet-remote-validate-${randomUUID()}`);
   const base = { name: "ok.md", mediaType: "text/markdown", sha256: "a".repeat(64), size: 3 };
+  const firstTemp = randomUUID();
   const result = validateRemotePull({
     incomingDir: incoming,
     warnings: [],
     files: [
-      { ...base, tempId: randomUUID(), rel: "ok.md" },
+      { ...base, tempId: firstTemp, rel: "ok.md" },
+      { ...base, tempId: firstTemp, rel: "duplicate.md" },
       { ...base, tempId: randomUUID(), rel: "big.md", size: 8 * 1024 * 1024 + 1 },
       { ...base, tempId: randomUUID(), rel: "blob.bin", mediaType: "application/octet-stream" },
       { ...base, tempId: "../../escape", rel: "escape.md" },
@@ -280,6 +283,7 @@ test("Hub validation rejects bad remote metadata and keeps temps inside incoming
   assert.match(reasons, /unsupported media type/);
   assert.match(reasons, /invalid outbox path/);
   assert.match(reasons, /more than 4 generated files/);
+  assert.match(reasons, /duplicate temporary identity/);
 });
 
 test("a whole-pull transport failure keeps the reply, warns, and is not retry-safe", { timeout: 15_000 }, async (t) => {
@@ -300,4 +304,50 @@ test("a whole-pull transport failure keeps the reply, warns, and is not retry-sa
   const warning = execution.events.find((event) => event.kind === "warning");
   assert.ok(warning);
   assert.match(warning.entries.join("\n"), /pull failed/);
+});
+
+test("a remote unmanaged outbox fails with its actionable code and no path", { timeout: 45_000 }, async (t) => {
+  const { app, workspace } = await setupRemote(t);
+  await import("node:fs/promises").then((fs) => fs.mkdir(join(workspace, "outbox"), { recursive: true }));
+  await import("node:fs/promises").then((fs) => fs.writeFile(join(workspace, "outbox", "operator.md"), "keep\n"));
+  const posted = await post(app, { text: "@Fake Dell prepare", clientMessageId: "remote-unmanaged" });
+  const { execution, state } = await waitForExecution(app, posted.executions[0].id, ["failed", "unknown", "interrupted"]);
+  assert.equal(execution.status, "failed");
+  assert.match(execution.error, /OUTBOX_UNMANAGED/);
+  assert.match(execution.error, /not managed by Qenbet/);
+  assert.equal(execution.error.includes(workspace), false);
+  const reply = replyOf(state, execution);
+  assert.equal(reply.text.includes(workspace), false);
+  assert.equal(await exists(join(workspace, "outbox", "operator.md")), true);
+});
+
+test("a pipelined control handshake remainder is processed", { timeout: 20_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-remote-pipeline-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const node = await startNode(directory);
+  t.after(async () => stopProcess(node.child));
+  const token = (await import("node:fs/promises").then((fs) => fs.readFile(join(directory, "token"), "utf8"))).trim();
+  const result = await withTimeout(new Promise((resolveResult, rejectResult) => {
+    const socket = net.connect(node.port, "127.0.0.1");
+    let buffer = "";
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk) => {
+      buffer += chunk;
+      for (let index = buffer.indexOf("\n"); index >= 0; index = buffer.indexOf("\n")) {
+        const line = buffer.slice(0, index);
+        buffer = buffer.slice(index + 1);
+        if (!line.trim()) continue;
+        const message = JSON.parse(line);
+        if (message.type === "qenbet.control.result") {
+          socket.destroy();
+          resolveResult(message.result);
+        }
+      }
+    });
+    socket.once("error", rejectResult);
+    socket.once("connect", () => {
+      socket.write(`${JSON.stringify({ type: "qenbet.control", version: 1, agentId: "dell-fake", token })}\n${JSON.stringify({ type: "qenbet.control.request", id: 1, method: "qenbet/generated/prepare", params: { executionId: "pipelined" } })}\n`);
+    });
+  }), 5_000, "pipelined control request timed out");
+  assert.equal(result.supported, true);
 });
