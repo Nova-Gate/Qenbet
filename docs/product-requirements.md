@@ -217,7 +217,7 @@ A read-only review on 2026-11-12 found two lifecycle defects that reopened EXEC-
 - EXEC-06: **Done** — durable tool calls, plans, results, failures, and execution-node attribution, including DSH native progress.
 - EXEC-07: **Done** — DSH execution-location and workspace evidence; physical-node evidence remains under M4.
 - FILE-01: **Done** — deliberate attachments pass integrity, retry, room/message binding, local/remote delivery, restart-download, deletion cleanup, text and model-confirmed image delivery, and PDF workspace delivery with exact hash/size, containment, and a hidden-marker read proof on the implementer verification run.
-- FILE-02: local generated-file return (Phase 1) is implemented with integrity, limits, containment, preview, and state v8 provenance, and is proven offline and on the DSH live gate; the remote-connector pull (Phase 2) remains.
+- FILE-02: local generated-file return (Phase 1) is implemented with integrity, limits, containment, preview, state v8 provenance, and review hardening (managed-outbox ownership, path redaction, manifest/total caps, sanitized names, bounded warnings, and `O_NOFOLLOW` reads); it is proven offline and on the DSH live gate. The remote-connector pull (Phase 2) remains.
 - Regression evidence for all previously completed requirements.
 
 M2 does not claim physical phone access, physical Dell/MacBook enrollment, reusable teams, or production readiness.

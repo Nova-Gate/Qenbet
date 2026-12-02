@@ -32,10 +32,12 @@ Product requirement: **FILE-02** — “Return and preview generated files witho
 
 Each agent workspace has a fixed `outbox/` directory.
 
-1. Before a prompt, the Hub ensures `<workspace>/outbox/` exists.
+1. Before a prompt, the Hub ensures `<workspace>/outbox/` exists and writes the marker `.qenbet-outbox` inside it.
 2. The agent writes files there as part of its work. The user (or the agent’s own profile) is responsible for telling it to do so; Qenbet does not rewrite prompts in v1.
 3. On **completed**, the Hub walks the outbox, validates and copies files into the attachment store, binds them to the reply message, then removes the delivered files.
 4. On **failed / interrupted / unknown**, nothing is delivered. The outbox is left for diagnosis and quarantined at the next run.
+
+Ownership rule: only a marked Hub-managed outbox is quarantined, read, or cleaned. If `<workspace>/outbox/` already exists, is non-empty, and lacks the marker (for example an operator's project folder), the turn fails before dispatch with an actionable, path-redacted message and nothing is moved, read, or returned. An unmarked empty directory is adopted by writing the marker. A marker that is a symlink or not a regular file also fails the turn.
 
 Because each agent has a unique workspace and a FIFO queue, one outbox per agent is sufficient; executions do not overlap.
 
@@ -51,16 +53,18 @@ Because each agent has a unique workspace and a FIFO queue, one outbox per agent
 }
 ```
 
-If absent, the Hub infers `name` from the basename and `mediaType` from the extension. A manifest cannot widen limits or point outside the outbox; unknown or escaping entries are rejected.
+If absent, the Hub infers `name` from the basename and `mediaType` from the extension. Inferred names pass the same safety fallback as uploaded names (path separators and control characters become `_`, length capped). A manifest cannot widen limits or point outside the outbox; unknown or escaping entries are rejected. An oversized manifest (over 64 KiB) is rejected before parsing.
 
 ### Limits
 
 - At most **4** generated files per reply.
-- At most **8 MiB** each; **16 MiB** total per reply.
+- At most **8 MiB** each; **16 MiB** total per reply. The total is checked against `lstat` before copying and again against the real stored size after copying; an overflow is removed and warned.
 - Same seven media types as uploads: TXT, MD, CSV, JSON, PDF, PNG, JPEG.
 - Regular files only; hidden files, directories, symlinks, and FIFOs are rejected.
 - Path depth at most 4 below `outbox/`.
 - Duplicate display names are suffixed (`-2`).
+- Warnings are bounded to the first 20 entries plus an omitted count; reasons are truncated.
+- Cleanup failures are labelled separately ("returned but outbox copies could not be removed") with paths relative to the outbox and no raw `rm` message.
 
 Archives, logs, and arbitrary binaries are deliberately out of scope for v1; adding them later means a download-only type and a new limit review.
 
@@ -68,6 +72,7 @@ Archives, logs, and arbitrary binaries are deliberately out of scope for v1; add
 
 - Resolve every candidate with `lstat`; reject symlinks and non-regular files.
 - Resolve the real path and require it to stay under the real outbox path; reject `..`, absolute paths, and NUL bytes.
+- Open sources with `O_NOFOLLOW` and read from the descriptor, verifying `dev`/`ino` against the earlier `lstat` so a final-component symlink swap is not followed. Hardlinks cannot be detected by path checks and remain a known limitation of the local Phase 1 model.
 - Stream each file through SHA-256 while copying into the UUID store; enforce the byte cap during the copy, not after.
 - Re-read the stored file and compare hash and size before publishing the attachment; on mismatch, delete the copy and surface an error.
 - Generated attachments are immutable and download-only. The UI never renders agent-supplied HTML; images render as `<img>` from a blob URL, text previews are plain text.
@@ -95,14 +100,14 @@ The reply is created only after delivery succeeds or partially succeeds; deliver
 ## Flow
 
 1. Execution queued.
-2. At start: quarantine any leftover outbox from a previous failed attempt (`runtime/hub/generated-stale/<executionId>/`), then ensure an empty `outbox/`.
+2. At start: if the marked, Hub-managed outbox has leftovers, quarantine them (`runtime/hub/generated-stale/<executionId>/`) and recreate an empty marked outbox. An unmarked non-empty outbox fails the turn untouched.
 3. Agent runs and writes files.
 4. On completion:
    - Walk and validate the outbox.
    - Copy and hash valid files; create attachment records and bind them to the reply.
    - Create the reply message with `attachments`.
-   - Remove delivered files.
-   - If some entries were rejected, append a visible warning event and a short room message naming them; do not fail the whole execution.
+   - Remove delivered files and the manifest; label cleanup failures separately.
+   - If some entries were rejected, append a bounded warning event and a short room message naming them; do not fail the whole execution.
 5. Emit `change`; the UI renders the card.
 
 If delivery itself fails after the reply is saved (e.g., disk full), mark the execution `failed` with the delivery error and keep the reply text plus any already-bound files.
