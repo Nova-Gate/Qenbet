@@ -10,6 +10,11 @@ import { normalizeExecutionEvent } from "./execution-events.mjs";
 import { looksLikeCredential, redactError } from "./redact.mjs";
 
 const MAX_TURNS_PER_REQUEST = 6;
+const MAX_DELEGATION_DEPTH = 2;
+const MAX_DELEGATION_FANOUT = 3;
+const MAX_TASK_TURNS = 6;
+const TEAM_NAME_LIMIT = 60;
+const TEAM_PURPOSE_LIMIT = 240;
 const COLORS = new Set(["yellow", "pink", "lavender"]);
 const TRANSPORTS = new Set(["local-fake", "local-acp", "remote-acp"]);
 const EXECUTION_FIELDS = ["nodeId", "transport", "command", "args", "env", "workspace", "state", "config", "centralWorkspace"];
@@ -197,9 +202,31 @@ export class Hub {
       agentIds: Array.isArray(room.agentIds) ? room.agentIds : [],
     }));
     if (!rooms.some((room) => room.id === "army")) rooms.unshift(armyRoom());
+    const teams = (Array.isArray(saved?.teams) ? saved.teams : [])
+      .filter((team) => team && typeof team === "object" && typeof team.id === "string" && typeof team.name === "string")
+      .map((team) => ({
+        id: team.id,
+        name: team.name,
+        purpose: typeof team.purpose === "string" ? team.purpose : "",
+        leadAgentId: typeof team.leadAgentId === "string" ? team.leadAgentId : null,
+        memberIds: Array.isArray(team.memberIds) ? [...new Set(team.memberIds.filter((id) => typeof id === "string"))] : [],
+        enabled: team.enabled !== false,
+      }));
+    const tasks = Array.isArray(saved?.tasks) ? saved.tasks : [];
     const recoveredAt = new Date().toISOString();
     const executions = (saved?.executions ?? []).map((execution) => {
-      const withEvents = { ...execution, events: Array.isArray(execution.events) ? execution.events : [] };
+      // State v9 adds optional delegation/team provenance. Older executions
+      // load with null/zero defaults; originId remains the root for top-level work.
+      const withEvents = {
+        ...execution,
+        events: Array.isArray(execution.events) ? execution.events : [],
+        rootOriginId: execution.rootOriginId ?? execution.originId ?? null,
+        parentExecutionId: execution.parentExecutionId ?? null,
+        depth: Number.isInteger(execution.depth) && execution.depth >= 0 ? execution.depth : 0,
+        delegatedBy: execution.delegatedBy ?? null,
+        taskId: execution.taskId ?? null,
+        teamId: execution.teamId ?? null,
+      };
       if (!["queued", "running", "waiting"].includes(execution.status)) return withEvents;
       const error = "The hub restarted before this execution finished; its outcome is unknown and it was not rerun.";
       return {
@@ -233,9 +260,11 @@ export class Hub {
       receipts[`${roomId}:${key}`] = messageId;
     }
     this.state = {
-      version: 8,
+      version: 9,
       rooms,
       agentDefinitions: definitions.map((agent) => ({ ...agent, enabled: agent.enabled !== false })),
+      teams,
+      tasks,
       agents: definitions.map((definition) => {
         const savedAgent = saved?.agents?.find((agent) => agent.id === definition.id);
         const health = savedAgent?.health?.status === "checking" ? null : savedAgent?.health;
@@ -318,10 +347,23 @@ export class Hub {
       messages: this.state.messages,
       executions: this.state.executions.map(publicExecution),
       approvals: this.state.approvals,
+      teams: this.state.teams,
+      tasks: this.state.tasks,
       attachments: this.state.attachments.map(publicAttachment),
       attachmentTypes: allowedAttachmentTypes(),
-      limits: { maxTurnsPerRequest: MAX_TURNS_PER_REQUEST, maxAttachmentBytes: MAX_ATTACHMENT_BYTES, maxAttachmentsPerMessage: MAX_ATTACHMENTS_PER_MESSAGE },
+      limits: {
+        maxTurnsPerRequest: MAX_TURNS_PER_REQUEST,
+        maxAttachmentBytes: MAX_ATTACHMENT_BYTES,
+        maxAttachmentsPerMessage: MAX_ATTACHMENTS_PER_MESSAGE,
+        maxDelegationDepth: MAX_DELEGATION_DEPTH,
+        maxDelegationFanout: MAX_DELEGATION_FANOUT,
+        maxTaskTurns: MAX_TASK_TURNS,
+      },
     };
+  }
+
+  listTeams() {
+    return { teams: this.state.teams };
   }
 
   onEvent(listener) {
@@ -353,24 +395,40 @@ export class Hub {
     return this.state.agentDefinitions.filter((agent) => agent.enabled && (room.global || room.agentIds.includes(agent.id)));
   }
 
-  recipients(text, room) {
+  resolveMentions(text, room) {
     const members = this.members(room);
     let rest = text.trimStart().toLowerCase();
-    if (!rest.startsWith("@")) return [];
-    if (/^@everyone(?![\p{L}\p{N}_@])/u.test(rest)) return members.map((agent) => agent.id);
+    if (!rest.startsWith("@")) return { agentIds: [], teamIds: [] };
+    if (/^@everyone(?![\p{L}\p{N}_@])/u.test(rest)) return { agentIds: members.map((agent) => agent.id), teamIds: [] };
+    const memberIds = new Set(members.map((agent) => agent.id));
+    const targets = [
+      ...this.state.teams
+        .filter((team) => team.enabled)
+        .map((team) => ({ type: "team", id: team.id, name: team.name.toLowerCase(), expansion: team.memberIds.filter((id) => memberIds.has(id)) })),
+      ...members.map((agent) => ({ type: "agent", id: agent.id, name: agent.name.toLowerCase(), expansion: [agent.id] })),
+    ];
     const selected = [];
     while (rest.startsWith("@")) {
-      const match = members
-        .map((agent) => ({ agent, name: agent.name.toLowerCase() }))
+      const match = targets
         .filter(({ name }) => rest.startsWith(`@${name}`))
-        .map(({ agent, name }) => ({ agent, end: 1 + name.length }))
+        .map((target) => ({ target, end: 1 + target.name.length }))
         .filter(({ end }) => !/^[\p{L}\p{N}_@]/u.test(rest.slice(end)))
         .sort((left, right) => right.end - left.end)[0];
       if (!match) break;
-      selected.push(match.agent.id);
+      selected.push(match.target);
       rest = rest.slice(match.end).replace(/^[\s,;:.!?]+/u, "");
     }
-    return [...new Set(selected)];
+    const agentIds = [];
+    const teamIds = [];
+    for (const target of selected) {
+      if (target.type === "team") teamIds.push(target.id);
+      for (const agentId of target.expansion) agentIds.push(agentId);
+    }
+    return { agentIds: [...new Set(agentIds)], teamIds: [...new Set(teamIds)] };
+  }
+
+  recipients(text, room) {
+    return this.resolveMentions(text, room).agentIds;
   }
 
   roomName(value, excludeId = null) {
@@ -395,6 +453,83 @@ export class Hub {
     const members = [...new Set(agentIds)];
     if (members.some((id) => typeof id !== "string" || !known.has(id))) throw problem("Room contains an unknown agent.");
     return members;
+  }
+
+  team(teamId) {
+    const team = this.state.teams.find((candidate) => candidate.id === teamId);
+    if (!team) throw problem("Team not found.", 404);
+    return team;
+  }
+
+  teamName(value, excludeId = null) {
+    const name = clean(value);
+    if (!name) throw problem("Team name is required.");
+    if (name.length > TEAM_NAME_LIMIT) throw problem(`Team name must be at most ${TEAM_NAME_LIMIT} characters.`);
+    if (name.includes("\n")) throw problem("Team name must be a single line.");
+    if (/^everyone$/i.test(name)) throw problem("Team name is reserved.", 409);
+    if (this.state.teams.some((team) => team.id !== excludeId && team.name.toLowerCase() === name.toLowerCase())) {
+      throw problem("A team with that name already exists.", 409);
+    }
+    if (this.state.agentDefinitions.some((agent) => agent.name.toLowerCase() === name.toLowerCase())) {
+      throw problem("A team cannot use an agent's name.", 409);
+    }
+    return name;
+  }
+
+  teamPurpose(value, fallback = "") {
+    const purpose = clean(value, fallback);
+    if (purpose.length > TEAM_PURPOSE_LIMIT) throw problem(`Team purpose must be at most ${TEAM_PURPOSE_LIMIT} characters.`);
+    return purpose;
+  }
+
+  teamMembers(agentIds) {
+    if (!Array.isArray(agentIds)) throw problem("Team members must be an array.");
+    const known = new Set(this.state.agentDefinitions.map((agent) => agent.id));
+    const members = [...new Set(agentIds)];
+    if (members.some((id) => typeof id !== "string" || !known.has(id))) throw problem("Team contains an unknown agent.");
+    if (!members.length) throw problem("A team needs at least one member.");
+    return members;
+  }
+
+  normalizeTeam(input, existing = null) {
+    const memberIds = input.memberIds === undefined ? existing?.memberIds ?? [] : this.teamMembers(input.memberIds);
+    const leadAgentId = clean(input.leadAgentId, existing?.leadAgentId ?? "");
+    if (!leadAgentId) throw problem("A team lead is required.");
+    if (!this.state.agentDefinitions.some((agent) => agent.id === leadAgentId)) throw problem("Team lead is not a known agent.");
+    if (!memberIds.includes(leadAgentId)) throw problem("The team lead must be a member of the team.");
+    return {
+      id: existing?.id ?? randomUUID(),
+      name: input.name === undefined && existing ? existing.name : this.teamName(input.name, existing?.id ?? null),
+      purpose: this.teamPurpose(input.purpose, existing?.purpose ?? ""),
+      leadAgentId,
+      memberIds,
+      enabled: typeof input.enabled === "boolean" ? input.enabled : existing?.enabled ?? true,
+    };
+  }
+
+  async createTeam(input) {
+    const team = this.normalizeTeam(input);
+    this.state.teams.push(team);
+    await this.save();
+    this.emit("change");
+    return team;
+  }
+
+  async updateTeam(teamId, input) {
+    const existing = this.team(teamId);
+    const team = this.normalizeTeam(input, existing);
+    this.state.teams[this.state.teams.indexOf(existing)] = team;
+    await this.save();
+    this.emit("change");
+    return team;
+  }
+
+  async removeTeam(teamId) {
+    const team = this.team(teamId);
+    this.state.teams = this.state.teams.filter((candidate) => candidate.id !== team.id);
+    await this.save();
+    this.emit("change");
+    return { removed: team.id };
   }
 
   async createRoom({ name, purpose, agentIds }) {
@@ -542,6 +677,9 @@ export class Hub {
     if (this.state.agentDefinitions.some((candidate) => candidate.id !== agent.id && candidate.name.toLowerCase() === agent.name.toLowerCase())) {
       throw problem("An agent with that name already exists.", 409);
     }
+    if (this.state.teams.some((team) => team.name.toLowerCase() === agent.name.toLowerCase())) {
+      throw problem("An agent cannot use a team's name.", 409);
+    }
     if (agent.transport === "local-acp") {
       const workspace = resolve(this.root, agent.centralWorkspace);
       const duplicate = this.state.agentDefinitions.some((candidate) => candidate.id !== agent.id && candidate.transport === "local-acp" && resolve(this.root, candidate.centralWorkspace) === workspace);
@@ -597,6 +735,14 @@ export class Hub {
     this.state.agentDefinitions.splice(index, 1);
     this.state.agents = this.state.agents.filter((agent) => agent.id !== agentId);
     for (const room of this.state.rooms) room.agentIds = room.agentIds.filter((id) => id !== agentId);
+    for (const team of this.state.teams) {
+      if (!team.memberIds.includes(agentId) && team.leadAgentId !== agentId) continue;
+      team.memberIds = team.memberIds.filter((id) => id !== agentId);
+      if (team.leadAgentId === agentId) {
+        team.leadAgentId = null;
+        team.enabled = false;
+      }
+    }
     await this.save();
     this.emit("change");
     return { removed: agentId };
@@ -768,9 +914,17 @@ export class Hub {
       if (attachment.messageId) throw problem("An attachment can only be sent once.", 409);
       return attachment;
     });
-    const recipients = this.recipients(messageText, room);
+    const mentions = this.resolveMentions(messageText, room);
+    const recipients = mentions.agentIds;
     if (recipients.length > MAX_TURNS_PER_REQUEST) {
       throw problem(`A request can start at most ${MAX_TURNS_PER_REQUEST} agent turns.`, 409);
+    }
+    const teamForAgent = new Map();
+    for (const teamId of mentions.teamIds) {
+      const team = this.state.teams.find((candidate) => candidate.id === teamId);
+      for (const agentId of team?.memberIds ?? []) {
+        if (!teamForAgent.has(agentId)) teamForAgent.set(agentId, teamId);
+      }
     }
     const message = {
       id: randomUUID(),
@@ -790,6 +944,12 @@ export class Hub {
         id: randomUUID(),
         roomId: room.id,
         originId: message.id,
+        rootOriginId: message.id,
+        parentExecutionId: null,
+        depth: 0,
+        delegatedBy: null,
+        taskId: null,
+        teamId: teamForAgent.get(agentId) ?? null,
         agentId,
         status: "queued",
         createdAt: at,

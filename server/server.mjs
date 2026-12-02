@@ -151,6 +151,19 @@ const server = http.createServer(async (request, response) => {
     if (url.pathname === "/api/rooms" && request.method === "POST") {
       return json(response, 201, await hub.createRoom(await body(request)));
     }
+    if (url.pathname === "/api/teams" && request.method === "GET") {
+      return json(response, 200, hub.listTeams());
+    }
+    if (url.pathname === "/api/teams" && request.method === "POST") {
+      return json(response, 201, await hub.createTeam(await body(request)));
+    }
+    const teamMatch = url.pathname.match(/^\/api\/teams\/([^/]+)$/);
+    if (teamMatch && request.method === "PATCH") {
+      return json(response, 200, await hub.updateTeam(decodeURIComponent(teamMatch[1]), await body(request)));
+    }
+    if (teamMatch && request.method === "DELETE") {
+      return json(response, 200, await hub.removeTeam(decodeURIComponent(teamMatch[1])));
+    }
     const roomMatch = url.pathname.match(/^\/api\/rooms\/([^/]+)$/);
     if (roomMatch && request.method === "PATCH") {
       return json(response, 200, await hub.updateRoom(decodeURIComponent(roomMatch[1]), await body(request)));

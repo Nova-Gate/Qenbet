@@ -472,6 +472,44 @@ try {
   const roomLifecycle = { roomEdited, roomDeleted, armyProtected };
   await cdp.evaluate(`document.querySelector('[data-dialog-close="room-dialog"]').click()`);
 
+  await cdp.evaluate(`document.querySelector('#add-team-button').click()`);
+  await cdp.wait(`document.querySelector('#team-dialog').open`);
+  await cdp.evaluate(`(() => {
+    document.querySelector('#team-name-input').value = 'Browser Team';
+    document.querySelector('#team-purpose-input').value = 'Browser team acceptance';
+    document.querySelector('#team-lead-select').value = 'mini-fake';
+    document.querySelector('#team-lead-select').dispatchEvent(new Event('change'));
+    for (const checkbox of document.querySelectorAll('#team-member-options input')) checkbox.checked = checkbox.value === 'mini-fake' || checkbox.value === 'dell-fake';
+    document.querySelector('#team-form').requestSubmit();
+  })()`);
+  await cdp.wait(`document.querySelectorAll('#team-list .team-row').length === 1 && !document.querySelector('#team-dialog').open`);
+  const teamCreated = await cdp.evaluate(`({
+    count: document.querySelector('#team-count').textContent === '01',
+    row: document.querySelector('#team-list').textContent.includes('Browser Team') && document.querySelector('#team-list').textContent.includes('lead Mini Fake'),
+    chip: [...document.querySelectorAll('#mention-row .team-chip')].some((chip) => chip.textContent === '@Browser Team')
+  })`);
+  await cdp.evaluate(`[...document.querySelectorAll('#mention-row .team-chip')].find((chip) => chip.textContent === '@Browser Team').click()`);
+  await cdp.wait(`document.querySelector('#message-input').value.startsWith('@Browser Team')`);
+  const teamAddressed = await cdp.evaluate(`document.querySelector('#message-input').value.startsWith('@Browser Team')`);
+  await cdp.evaluate(`document.querySelector('#message-input').value = ''`);
+  await cdp.evaluate(`document.querySelector('#team-list .team-edit').click()`);
+  await cdp.wait(`document.querySelector('#team-dialog').open`);
+  await cdp.evaluate(`(() => {
+    document.querySelector('#team-name-input').value = 'Browser Team Pro';
+    document.querySelector('#team-purpose-input').value = 'Edited team acceptance';
+    for (const checkbox of document.querySelectorAll('#team-member-options input')) {
+      if (checkbox.value === 'dell-fake') checkbox.checked = false;
+    }
+    document.querySelector('#team-form').requestSubmit();
+  })()`);
+  await cdp.wait(`document.querySelector('#team-list').textContent.includes('Browser Team Pro') && !document.querySelector('#team-dialog').open`);
+  const teamEdited = await cdp.evaluate(`({
+    renamed: document.querySelector('#team-list').textContent.includes('Browser Team Pro'),
+    lead: document.querySelector('#team-list').textContent.includes('lead Mini Fake'),
+    members: document.querySelector('#team-list').textContent.includes('1 member'),
+    chip: [...document.querySelectorAll('#mention-row .team-chip')].some((chip) => chip.textContent === '@Browser Team Pro')
+  })`);
+
   await cdp.evaluate(`(() => {
     document.querySelector('#message-input').value = '@Mini Fake approval mobile decision';
     document.querySelector('#composer').requestSubmit();
@@ -492,7 +530,16 @@ try {
     horizontalOverflow: document.documentElement.scrollWidth > innerWidth
   })`);
   await cdp.screenshot("mobile-agents");
-  await cdp.evaluate(`document.querySelector('[data-close="inspector"]').click()`);
+  await cdp.evaluate(`document.querySelector('#add-team-button').click()`);
+  await cdp.wait(`document.querySelector('#team-dialog').open`);
+  const mobileTeam = await cdp.evaluate(`({
+    fitsViewport: document.querySelector('#team-dialog').getBoundingClientRect().width <= innerWidth,
+    optionsFit: [...document.querySelectorAll('#team-member-options .member-option')].every((option) => option.getBoundingClientRect().right <= innerWidth),
+    chip: [...document.querySelectorAll('#mention-row .team-chip')].some((chip) => chip.textContent === '@Browser Team Pro'),
+    horizontalOverflow: document.documentElement.scrollWidth > innerWidth
+  })`);
+  await cdp.screenshot("mobile-team-dialog");
+  await cdp.evaluate(`document.querySelector('[data-dialog-close="team-dialog"]').click(); document.querySelector('[data-close="inspector"]').click()`);
   await cdp.screenshot("mobile-approval");
   await cdp.evaluate(`document.querySelector('.execution-card[data-status="waiting"] .approval-option[data-option-id="reject_once"]').click()`);
   await cdp.wait(`document.querySelector('.approval-card[data-status="rejected"]') && document.querySelector('#messages').textContent.includes('The proposed step was rejected')`);
@@ -551,7 +598,7 @@ try {
     composer: parseFloat(getComputedStyle(document.querySelector('#message-input')).fontSize),
     field: parseFloat(getComputedStyle(document.querySelector('#agent-name-input')).fontSize)
   })`);
-  const report = { url, desktop, attachmentUi, generated, supervision, registered, disabled, removed, customAgent, roomScoped, roomReply, roomLifecycle, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileForm, inputFont, runtimeExceptions: failures };
+  const report = { url, desktop, attachmentUi, generated, supervision, registered, disabled, removed, customAgent, roomScoped, roomReply, roomLifecycle, teamCreated, teamAddressed, teamEdited, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTeam, mobileForm, inputFont, runtimeExceptions: failures };
   await writeFile(join(artifacts, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
   console.log(JSON.stringify(report, null, 2));
   if (desktop.rooms !== 1 || desktop.agents !== 2 || !desktop.railVisible || !desktop.inspectorVisible || desktop.horizontalOverflow || !desktop.replyVisible) throw new Error("Desktop acceptance failed");
@@ -559,9 +606,11 @@ try {
   if (!Object.values(supervision).every(Boolean)) throw new Error("Browser supervision acceptance failed");
   if (!registered || !disabled || !removed || !customAgent) throw new Error("Agent management acceptance failed");
   if (roomScoped.rooms !== 2 || !roomScoped.mini || !roomScoped.dellExcluded || !roomReply || !Object.values(roomLifecycle).every(Boolean)) throw new Error("Room management acceptance failed");
+  if (!Object.values(teamCreated).every(Boolean) || !teamAddressed || !Object.values(teamEdited).every(Boolean)) throw new Error("Team management acceptance failed");
   if (!drawer.inspectorOpen || !drawer.backdropVisible || drawer.horizontalOverflow) throw new Error("Mobile drawer acceptance failed");
   if (!mobile.railHidden || !mobile.inspectorClosed || !mobile.armySelected || !mobile.addressed || mobile.horizontalOverflow) throw new Error("Mobile acceptance failed");
   if (!mobileApproval || !mobileQuestion || !mobileProgress || !mobileAttachment || !mobileGenerated) throw new Error("Mobile interaction acceptance failed");
+  if (!mobileTeam.fitsViewport || !mobileTeam.optionsFit || !mobileTeam.chip || mobileTeam.horizontalOverflow) throw new Error("Mobile team acceptance failed");
   if (!mobileForm.fitsViewport || !mobileForm.singleColumn || !mobileForm.localFieldsVisible || !mobileForm.customFieldsVisible || !mobileForm.customFits) throw new Error("Mobile form acceptance failed");
   if (inputFont.composer < 16 || inputFont.field < 16) throw new Error("Form controls must use at least 16px text");
   if (failures.length) throw new Error("Browser runtime exceptions occurred");

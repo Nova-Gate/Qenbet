@@ -362,6 +362,161 @@ test("persistent registry, dynamic rooms, routing, deduplication, and restart re
   assert.equal(afterRemove.messages.some((message) => message.authorId === helper.id), true);
 });
 
+test("team CRUD, validation, mention expansion, limits, and restart persistence", { timeout: 60_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-team-app-"));
+  await writeFile(join(directory, "agents.json"), JSON.stringify([
+    {
+      id: "mini-fake",
+      name: "Mini Fake",
+      nodeId: "mac-mini",
+      transport: "local-fake",
+      workspace: join(directory, "mini-workspace"),
+      state: join(directory, "mini-state"),
+      centralWorkspace: join(directory, "mini-central"),
+      color: "yellow",
+    },
+    {
+      id: "dell-fake",
+      name: "Dell Fake",
+      nodeId: "demo-dell",
+      transport: "local-fake",
+      workspace: join(directory, "dell-workspace"),
+      state: join(directory, "dell-state"),
+      centralWorkspace: join(directory, "dell-central"),
+      color: "pink",
+    },
+  ]));
+  let app;
+  t.after(async () => {
+    await stopProcess(app?.child);
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  app = await startApp(directory);
+  const initial = await request(app, "/api/state");
+  assert.deepEqual(initial.teams, []);
+  assert.deepEqual(initial.tasks, []);
+  assert.equal(initial.limits.maxDelegationDepth, 2);
+  assert.equal(initial.limits.maxDelegationFanout, 3);
+  assert.equal(initial.limits.maxTaskTurns, 6);
+  assert.deepEqual(await request(app, "/api/teams"), { teams: [] });
+
+  const ops = await request(app, "/api/teams", jsonOptions("POST", {
+    name: "Ops",
+    purpose: "Mini and Dell",
+    leadAgentId: "mini-fake",
+    memberIds: ["mini-fake", "dell-fake"],
+    enabled: true,
+  }));
+  assert.ok(ops.id);
+  assert.equal(ops.name, "Ops");
+  assert.deepEqual((await request(app, "/api/teams")).teams.map((team) => team.name), ["Ops"]);
+
+  await requestError(app, "/api/teams", jsonOptions("POST", { name: "ops", leadAgentId: "mini-fake", memberIds: ["mini-fake"] }), 409);
+  await requestError(app, "/api/teams", jsonOptions("POST", { name: "Mini Fake", leadAgentId: "mini-fake", memberIds: ["mini-fake"] }), 409);
+  await requestError(app, "/api/teams", jsonOptions("POST", { name: "everyone", leadAgentId: "mini-fake", memberIds: ["mini-fake"] }), 409);
+  await requestError(app, "/api/teams", jsonOptions("POST", { name: "No lead", memberIds: ["mini-fake"] }), 400);
+  await requestError(app, "/api/teams", jsonOptions("POST", { name: "Bad lead", leadAgentId: "missing", memberIds: ["mini-fake"] }), 400);
+  await requestError(app, "/api/teams", jsonOptions("POST", { name: "Lead outside", leadAgentId: "dell-fake", memberIds: ["mini-fake"] }), 400);
+  await requestError(app, "/api/teams", jsonOptions("POST", { name: "No members", leadAgentId: "mini-fake", memberIds: [] }), 400);
+  await requestError(app, "/api/teams", jsonOptions("POST", { name: "Bad member", leadAgentId: "mini-fake", memberIds: ["missing"] }), 400);
+  await requestError(app, "/api/agents", jsonOptions("POST", {
+    name: "Ops",
+    nodeId: "mac-mini",
+    transport: "local-fake",
+    workspace: join(directory, "blocked-workspace"),
+    state: join(directory, "blocked-state"),
+    centralWorkspace: join(directory, "blocked-central"),
+  }), 409);
+
+  const teamMessage = await post(app, "@Ops team task", "team-request-1");
+  assert.deepEqual(teamMessage.recipients, ["mini-fake", "dell-fake"]);
+  assert.equal(teamMessage.executions.length, 2);
+  for (const execution of teamMessage.executions) {
+    assert.equal(execution.teamId, ops.id);
+    assert.equal(execution.rootOriginId, teamMessage.message.id);
+    assert.equal(execution.depth, 0);
+  }
+  await waitForReply(app, teamMessage.message.id, "mini-fake");
+  await waitForReply(app, teamMessage.message.id, "dell-fake");
+
+  const project = await request(app, "/api/rooms", jsonOptions("POST", {
+    name: "Team project",
+    purpose: "Room-filtered expansion",
+    agentIds: ["mini-fake"],
+  }));
+  const projectMessage = await post(app, "@Ops project task", "team-request-2", project.id);
+  assert.deepEqual(projectMessage.recipients, ["mini-fake"]);
+  assert.equal(projectMessage.executions[0].teamId, ops.id);
+  await waitForReply(app, projectMessage.message.id, "mini-fake");
+
+  const deduped = await post(app, "@Ops @Mini Fake deduped task", "team-request-3");
+  assert.deepEqual(deduped.recipients, ["mini-fake", "dell-fake"]);
+  await waitForReply(app, deduped.message.id, "mini-fake");
+  await waitForReply(app, deduped.message.id, "dell-fake");
+
+  const disabledTeam = await request(app, `/api/teams/${ops.id}`, jsonOptions("PATCH", { enabled: false }));
+  assert.equal(disabledTeam.enabled, false);
+  const disabledTeamMessage = await post(app, "@Ops disabled team", "team-request-4");
+  assert.deepEqual(disabledTeamMessage.recipients, []);
+  await request(app, `/api/teams/${ops.id}`, jsonOptions("PATCH", { enabled: true }));
+
+  const disabledAgent = await request(app, "/api/agents/dell-fake", jsonOptions("PATCH", { enabled: false }));
+  assert.equal(disabledAgent.enabled, false);
+  const filteredMessage = await post(app, "@Ops enabled-only task", "team-request-5");
+  assert.deepEqual(filteredMessage.recipients, ["mini-fake"]);
+  await waitForReply(app, filteredMessage.message.id, "mini-fake");
+  await request(app, "/api/agents/dell-fake", jsonOptions("PATCH", { enabled: true }));
+
+  const extraAgents = ["Echo Fake", "Foxtrot Fake", "Golf Fake", "Hotel Fake", "India Fake"];
+  const extraIds = [];
+  for (const [index, name] of extraAgents.entries()) {
+    const created = await request(app, "/api/agents", jsonOptions("POST", {
+      name,
+      nodeId: "mac-mini",
+      transport: "local-fake",
+      workspace: join(directory, `extra-${index}-workspace`),
+      state: join(directory, `extra-${index}-state`),
+      centralWorkspace: join(directory, `extra-${index}-central`),
+      color: "lavender",
+    }));
+    extraIds.push(created.id);
+  }
+  const seven = await request(app, "/api/teams", jsonOptions("POST", {
+    name: "Seven",
+    leadAgentId: "mini-fake",
+    memberIds: ["mini-fake", "dell-fake", ...extraIds],
+  }));
+  const beforeOverflow = await request(app, "/api/state");
+  await requestError(app, "/api/messages", jsonOptions("POST", {
+    text: "@Seven overflow task",
+    clientMessageId: "team-overflow",
+  }), 409);
+  const afterOverflow = await request(app, "/api/state");
+  assert.equal(afterOverflow.messages.length, beforeOverflow.messages.length);
+  assert.equal(afterOverflow.executions.length, beforeOverflow.executions.length);
+
+  const renamed = await request(app, `/api/teams/${seven.id}`, jsonOptions("PATCH", {
+    name: "Seven Crew",
+    purpose: "Renamed",
+    leadAgentId: "dell-fake",
+    memberIds: ["dell-fake", "mini-fake", ...extraIds],
+  }));
+  assert.equal(renamed.name, "Seven Crew");
+  assert.equal(renamed.leadAgentId, "dell-fake");
+
+  await stopProcess(app.child);
+  app = await startApp(directory);
+  const restored = await request(app, "/api/state");
+  assert.deepEqual(restored.teams.map((team) => team.name).sort(), ["Ops", "Seven Crew"]);
+  assert.equal(restored.teams.find((team) => team.id === seven.id).purpose, "Renamed");
+
+  const removed = await request(app, `/api/teams/${seven.id}`, { method: "DELETE" });
+  assert.equal(removed.removed, seven.id);
+  const afterDelete = await request(app, "/api/teams");
+  assert.deepEqual(afterDelete.teams.map((team) => team.name), ["Ops"]);
+});
+
 test("loopback API rejects foreign origins, hosts, and non-JSON mutations without executing", { timeout: 30_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "qenbet-origin-test-"));
   await writeFile(join(directory, "agents.json"), JSON.stringify([{

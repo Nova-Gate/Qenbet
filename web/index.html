@@ -57,7 +57,7 @@
       <section class="messages" id="messages" aria-label="Room conversation" aria-live="polite"></section>
 
       <footer class="composer-wrap">
-        <div class="mention-row" id="mention-row" aria-label="Address an agent"></div>
+        <div class="mention-row" id="mention-row" aria-label="Address an agent or team"></div>
         <input id="attachment-input" type="file" accept=".txt,.md,.csv,.json,.pdf,.png,.jpg,.jpeg" multiple hidden>
         <div class="attachment-list" id="attachment-list" aria-label="Selected attachments" aria-live="polite" hidden></div>
         <form class="composer" id="composer">
@@ -87,6 +87,14 @@
         <p class="inspector-intro">One identity per agent. Execution stays on its assigned machine.</p>
       </div>
       <div class="agent-list" id="agent-list"></div>
+      <div class="teams-block">
+        <div class="section-heading teams-heading">
+          <span class="rail-section-label">TEAMS / <span id="team-count">00</span></span>
+          <button class="text-button" id="add-team-button" type="button">+ NEW</button>
+        </div>
+        <p class="teams-intro">Reusable groups. Mention a team to address its enabled room members.</p>
+        <div class="team-list" id="team-list"></div>
+      </div>
       <div class="proof-note">
         <div class="eyebrow">EXECUTION PROOF</div>
         <p>Every reply carries its node identity. The demo also writes host and workspace evidence on the execution node.</p>
@@ -149,6 +157,26 @@
         <label class="toggle-field"><input id="agent-enabled" type="checkbox" checked><span>Enabled for execution</span></label>
       </div>
       <footer class="dialog-actions"><button class="button-danger" id="remove-agent-button" type="button" hidden>Remove</button><span class="action-spacer"></span><button class="button-secondary" type="button" data-dialog-close="agent-dialog">Cancel</button><button class="button-primary" id="save-agent-button" type="submit">Save agent</button></footer>
+    </form>
+  </dialog>
+
+  <dialog class="management-dialog team-dialog" id="team-dialog" aria-labelledby="team-dialog-title">
+    <form id="team-form">
+      <input id="team-id" type="hidden">
+      <header class="dialog-header">
+        <div><div class="eyebrow">REUSABLE COORDINATION</div><h2 id="team-dialog-title">Create a team</h2></div>
+        <button class="icon-button" type="button" data-dialog-close="team-dialog" aria-label="Close team dialog">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </header>
+      <div class="dialog-body">
+        <label class="field"><span>Team name</span><input id="team-name-input" maxlength="60" required placeholder="Build crew"></label>
+        <label class="field"><span>Purpose</span><textarea id="team-purpose-input" maxlength="240" rows="2" placeholder="What does this team coordinate?"></textarea></label>
+        <label class="field"><span>Team lead</span><select id="team-lead-select"></select></label>
+        <fieldset class="members-field"><legend>Agent members</legend><div class="member-options" id="team-member-options"></div></fieldset>
+        <label class="toggle-field"><input id="team-enabled" type="checkbox" checked><span>Enabled for team mentions</span></label>
+      </div>
+      <footer class="dialog-actions"><button class="button-danger" id="delete-team-button" type="button" hidden>Delete team</button><span class="action-spacer"></span><button class="button-secondary" type="button" data-dialog-close="team-dialog">Cancel</button><button class="button-primary" id="save-team-button" type="submit">Save team</button></footer>
     </form>
   </dialog>
 

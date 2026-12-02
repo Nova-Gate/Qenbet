@@ -12,7 +12,7 @@ const roomList = document.querySelector("#room-list");
 const mentionRow = document.querySelector("#mention-row");
 const connectionState = document.querySelector("#connection-state");
 const toast = document.querySelector("#toast");
-let state = { rooms: [], agents: [], messages: [], executions: [], approvals: [] };
+let state = { rooms: [], agents: [], teams: [], tasks: [], messages: [], executions: [], approvals: [] };
 let currentRoomId = "army";
 try { currentRoomId = localStorage.getItem("qenbet.room") || "army"; } catch {}
 let toastTimer;
@@ -168,6 +168,16 @@ function currentRoom() {
 function members(room = currentRoom()) {
   if (!room) return [];
   return state.agents.filter((agent) => agent.enabled && (room.global || room.agentIds.includes(agent.id)));
+}
+
+function roomTeams(room = currentRoom()) {
+  if (!room) return [];
+  const enabled = new Set(members(room).map((agent) => agent.id));
+  return (state.teams ?? []).filter((team) => team.enabled && team.memberIds.some((id) => enabled.has(id)));
+}
+
+function teamLeadName(team) {
+  return state.agents.find((agent) => agent.id === team.leadAgentId)?.name ?? "No lead";
 }
 
 function time(value) {
@@ -679,6 +689,46 @@ function openAgentDialog(agent = null) {
   dialog.showModal();
 }
 
+function openTeamDialog(team = null) {
+  closeDrawers();
+  const form = document.querySelector("#team-form");
+  form.reset();
+  document.querySelector("#team-id").value = team?.id ?? "";
+  document.querySelector("#team-dialog-title").textContent = team ? `Edit ${team.name}` : "Create a team";
+  document.querySelector("#save-team-button").textContent = team ? "Save team" : "Create team";
+  document.querySelector("#team-name-input").value = team?.name ?? "";
+  document.querySelector("#team-purpose-input").value = team?.purpose ?? "";
+  document.querySelector("#team-enabled").checked = team?.enabled ?? true;
+  const lead = document.querySelector("#team-lead-select");
+  lead.replaceChildren(...state.agents.map((agent) => {
+    const option = document.createElement("option");
+    option.value = agent.id;
+    option.textContent = `${agent.name}${agent.enabled ? "" : " (disabled)"}`;
+    return option;
+  }));
+  lead.value = team?.leadAgentId ?? state.agents.find((agent) => agent.enabled)?.id ?? state.agents[0]?.id ?? "";
+  const options = document.querySelector("#team-member-options");
+  options.replaceChildren();
+  for (const agent of state.agents) {
+    const label = element("label", "member-option");
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.value = agent.id;
+    checkbox.checked = team ? team.memberIds.includes(agent.id) : agent.enabled;
+    const identity = element("span");
+    identity.append(element("strong", "", agent.name), element("small", "", `${agent.nodeId} · ${agent.enabled ? "enabled" : "disabled"}`));
+    label.append(checkbox, identity);
+    options.append(label);
+  }
+  lead.onchange = () => {
+    for (const input of options.querySelectorAll("input")) {
+      if (input.value === lead.value) input.checked = true;
+    }
+  };
+  document.querySelector("#delete-team-button").hidden = !team;
+  document.querySelector("#team-dialog").showModal();
+}
+
 function renderAgents() {
   document.querySelector("#army-count").textContent = String(state.agents.length).padStart(2, "0");
   agentList.replaceChildren();
@@ -723,8 +773,39 @@ function renderAgents() {
   }
 }
 
+function renderTeams() {
+  document.querySelector("#team-count").textContent = String((state.teams ?? []).length).padStart(2, "0");
+  const list = document.querySelector("#team-list");
+  list.replaceChildren();
+  for (const team of state.teams ?? []) {
+    const row = element("div", "team-row");
+    const address = element("button", "team-address");
+    address.type = "button";
+    address.setAttribute("aria-label", `Mention team ${team.name}`);
+    address.append(
+      element("span", "team-name", team.name),
+      element("span", "team-meta", `${team.memberIds.length} member${team.memberIds.length === 1 ? "" : "s"} · lead ${teamLeadName(team)}${team.enabled ? "" : " · disabled"}`),
+    );
+    address.addEventListener("click", () => address(team.name));
+    const edit = element("button", "team-edit");
+    edit.type = "button";
+    edit.setAttribute("aria-label", `Edit team ${team.name}`);
+    edit.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16-1 5 5-1L19 9l-4-4L4 16ZM13.5 6.5l4 4"/></svg>';
+    edit.addEventListener("click", () => openTeamDialog(team));
+    row.append(address, edit);
+    list.append(row);
+  }
+}
+
 function renderMentions() {
   mentionRow.replaceChildren();
+  for (const team of roomTeams()) {
+    const chip = element("button", "mention-chip team-chip", `@${team.name}`);
+    chip.type = "button";
+    chip.title = `Team · ${team.memberIds.length} member${team.memberIds.length === 1 ? "" : "s"}`;
+    chip.addEventListener("click", () => address(team.name));
+    mentionRow.append(chip);
+  }
   for (const agent of members()) {
     const chip = element("button", "mention-chip", `@${agent.name}`);
     chip.type = "button";
@@ -743,6 +824,7 @@ function renderAll() {
   renderRooms();
   renderHeader();
   renderAgents();
+  renderTeams();
   renderMentions();
   renderMessages();
   renderAttachments();
@@ -920,6 +1002,49 @@ document.querySelector("#delete-room-button").addEventListener("click", async ()
     firstRender = true;
     await refresh();
     showToast("Room and its history deleted.");
+  } catch (error) { showToast(error.message); }
+});
+
+document.querySelector("#add-team-button").addEventListener("click", () => openTeamDialog());
+document.querySelector("#team-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const id = document.querySelector("#team-id").value;
+  const save = document.querySelector("#save-team-button");
+  const leadAgentId = document.querySelector("#team-lead-select").value;
+  const memberIds = [...document.querySelectorAll("#team-member-options input:checked")].map((checkbox) => checkbox.value);
+  if (!memberIds.includes(leadAgentId)) {
+    showToast("The team lead must be a member of the team.");
+    return;
+  }
+  save.disabled = true;
+  try {
+    await api(id ? `/api/teams/${encodeURIComponent(id)}` : "/api/teams", {
+      method: id ? "PATCH" : "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: document.querySelector("#team-name-input").value,
+        purpose: document.querySelector("#team-purpose-input").value,
+        leadAgentId,
+        memberIds,
+        enabled: document.querySelector("#team-enabled").checked,
+      }),
+    });
+    document.querySelector("#team-dialog").close();
+    await refresh();
+    showToast(id ? "Team updated." : "Team created.");
+  } catch (error) { showToast(error.message); }
+  finally { save.disabled = false; }
+});
+
+document.querySelector("#delete-team-button").addEventListener("click", async () => {
+  const id = document.querySelector("#team-id").value;
+  const team = (state.teams ?? []).find((candidate) => candidate.id === id);
+  if (!team || !confirm(`Delete the ${team.name} team? Agents and message history are not removed.`)) return;
+  try {
+    await api(`/api/teams/${encodeURIComponent(id)}`, { method: "DELETE" });
+    document.querySelector("#team-dialog").close();
+    await refresh();
+    showToast("Team deleted.");
   } catch (error) { showToast(error.message); }
 });
 

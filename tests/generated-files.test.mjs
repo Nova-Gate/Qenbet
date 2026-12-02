@@ -224,7 +224,7 @@ test("a local outbox file becomes a hash-verified generated attachment with prev
   const stored = state.attachments.find((candidate) => candidate.id === attachment.id);
   assert.equal(stored.origin, "generated");
   const persisted = JSON.parse(await readFile(join(directory, "hub-state.json"), "utf8"));
-  assert.equal(persisted.version, 8);
+  assert.equal(persisted.version, 9);
   assert.equal(persisted.attachments.find((candidate) => candidate.id === attachment.id).origin, "generated");
   assert.equal(await exists(join(workspace, "outbox", "report.md")), false);
   assert.equal(await exists(join(workspace, "outbox", "manifest.json")), false);
@@ -677,7 +677,7 @@ test("a version 7 state migrates attachments to upload origin", { timeout: 15_00
   const hub = new Hub({ root, statePath, agents: [agent] });
   await hub.load();
   t.after(async () => { await hub.stop(); await rm(directory, { recursive: true, force: true }); });
-  assert.equal(hub.state.version, 8);
+  assert.equal(hub.state.version, 9);
   const attachment = hub.state.attachments.find((candidate) => candidate.id === attachmentId);
   assert.equal(attachment.origin, "upload");
   assert.equal(attachment.agentId, null);

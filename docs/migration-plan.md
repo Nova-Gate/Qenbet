@@ -76,13 +76,13 @@ A real harness completes a disposable task with native tool evidence, answers a 
 
 ## M3 — Teams and controlled coordination
 
-**Status: planned; next milestone (not started).**
+**Status: in progress (Slice 1).** TEAM-01 is implemented on `feat/m3-teams` per `docs/m3-team-design.md`: state v9 adds teams/tasks and execution delegation/team provenance, team CRUD and collision validation, room-filtered/enabled-only/longest-name team mentions with dedupe and the existing six-recipient cap, and team chips plus a management dialog at desktop and 390 px. Offline is 168/168, check 40 files, UI passes, and the Linux `node:22` container passes 3/3. TEAM-02 (delegation), TEAM-03 (tasks/synthesis), and TEAM-04 (budget) remain planned.
 
 Requirements: TEAM-01, TEAM-02, TEAM-03, TEAM-04.
 
 ### Work
 
-- Add reusable team definitions and team mentions.
+- **Done (Slice 1, TEAM-01):** add reusable team definitions with a lead, members, validation, CRUD, persistent state, and longest-name team mentions that expand only to enabled room members.
 - Add controlled agent-to-agent delegation with origin/depth/routing limits.
 - Maintain shared task state and synthesized results in the originating room.
 - Enforce a global execution and anti-loop budget across agents and nodes.

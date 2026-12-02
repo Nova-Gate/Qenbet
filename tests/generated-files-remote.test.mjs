@@ -465,7 +465,7 @@ test("remote generated attachments survive a Hub restart with matching bytes and
     const preview = await fetch(new URL(`/api/attachments/${report.id}/preview`, restarted.base));
     assert.equal(await preview.text(), content);
     const saved = JSON.parse(await readFile(join(directory, "hub-state.json"), "utf8"));
-    assert.equal(saved.version, 8);
+    assert.equal(saved.version, 9);
   } finally {
     await stopProcess(restarted.child);
   }
@@ -496,7 +496,7 @@ test("a restart during a pull leaves only an empty incoming directory and no att
     assert.deepEqual(state.attachments, []);
     assert.deepEqual(await readdir(join(directory, "incoming", execution.id)).catch(() => []), []);
     const saved = JSON.parse(await readFile(join(directory, "hub-state.json"), "utf8"));
-    assert.equal(saved.version, 8);
+    assert.equal(saved.version, 9);
   } finally {
     await stopProcess(restarted.child);
   }
@@ -848,7 +848,7 @@ test("Hub startup sweeps only stale UUID incoming directories and preserves stat
   assert.equal(await exists(join(incomingRoot, operator, "keep.txt")), true, "non-Qenbet entries must be untouched");
   assert.equal(await exists(join(outside, symlinkedId, "keep.txt")), true);
   const saved = JSON.parse(await readFile(join(directory, "hub-state.json"), "utf8"));
-  assert.equal(saved.version, 8);
+  assert.equal(saved.version, 9);
 });
 
 test("a symlinked incoming root is never pruned", async (t) => {
