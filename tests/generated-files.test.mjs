@@ -521,6 +521,87 @@ test("a source swapped to a FIFO is rejected without blocking", { timeout: 10_00
   );
 });
 
+test("collect errors redact the real workspace behind a symlink", { timeout: 15_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-generated-symlink-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const real = join(directory, "real-workspace");
+  const link = join(directory, "link-workspace");
+  await mkdir(real, { recursive: true });
+  await symlink(real, link);
+  const hub = new Hub({ root, statePath: join(directory, "hub-state.json"), agents: [] });
+  const execution = { id: "exec-symlink", status: "running", agentId: "agent-symlink", originId: "origin-symlink", roomId: "army", events: [], history: [], updatedAt: new Date().toISOString() };
+  const origin = { id: "origin-symlink", roomId: "army" };
+  const agent = { id: "agent-symlink", name: "Symlink Agent", nodeId: "mac-mini", transport: "local-acp", centralWorkspace: link };
+  hub.state = { messages: [], attachments: [], executions: [execution] };
+  hub.collectGeneratedReply = async () => {
+    throw Object.assign(new Error(`EACCES: permission denied, readdir '${real}/outbox'`), { code: "EACCES" });
+  };
+  await hub.settleGeneratedReply(execution, origin, agent, { answer: "kept text" });
+  assert.equal(execution.status, "failed");
+  assert.match(execution.error, /Generated-file collection failed \(EACCES\)/);
+  const reply = hub.state.messages.find((message) => message.authorType === "agent");
+  assert.equal(reply.text, "kept text");
+  const surface = JSON.stringify({ error: execution.error, messages: hub.state.messages, events: execution.events });
+  assert.equal(surface.includes(real), false, "the real workspace path must not appear");
+  assert.equal(surface.includes(link), false, "the configured workspace path must not appear");
+});
+
+test("a stop during post-bind cleanup publishes no reply or attachment", { timeout: 15_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-generated-stop-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const storeRoot = join(directory, "attachments");
+  await mkdir(storeRoot, { recursive: true });
+  const attachment = {
+    id: randomUUID(),
+    roomId: "army",
+    name: "late.md",
+    mediaType: "text/markdown",
+    size: 5,
+    sha256: sha256(Buffer.from("late\n")),
+    createdAt: new Date().toISOString(),
+    messageId: null,
+    origin: "generated",
+    agentId: "agent-stop",
+    executionId: "exec-stop",
+    width: null,
+    height: null,
+  };
+  await writeFile(join(storeRoot, attachment.id), "late\n");
+  const hub = new Hub({ root, statePath: join(directory, "hub-state.json"), agents: [] });
+  const execution = { id: "exec-stop", status: "running", agentId: "agent-stop", originId: "origin-stop", roomId: "army", events: [], history: [], updatedAt: new Date().toISOString() };
+  const origin = { id: "origin-stop", roomId: "army" };
+  const agent = { id: "agent-stop", name: "Stop Agent", nodeId: "mac-mini", transport: "local-acp", centralWorkspace: join(directory, "workspace") };
+  hub.state = { messages: [], attachments: [], executions: [execution] };
+  hub.collectGeneratedReply = async () => ({ attachments: [attachment], warnings: [], error: null, delivered: [], manifestPath: null, outbox: null });
+  let releaseCleanup;
+  let markStarted;
+  const started = new Promise((resolveStarted) => { markStarted = resolveStarted; });
+  const gate = new Promise((resolveGate) => { releaseCleanup = resolveGate; });
+  hub.removeGeneratedSources = async () => { markStarted(); await gate; };
+  const settling = hub.settleGeneratedReply(execution, origin, agent, { answer: "late answer" });
+  await started;
+  execution.status = "interrupted";
+  releaseCleanup();
+  await settling;
+  assert.equal(execution.status, "interrupted");
+  assert.equal(hub.state.messages.some((message) => message.authorType === "agent"), false);
+  assert.equal(hub.state.attachments.length, 0);
+  assert.equal(await exists(join(storeRoot, attachment.id)), false, "the copied attachment is removed on stop");
+});
+
+test("a symlinked generated-stale root is never pruned", { timeout: 15_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-generated-stale-link-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const outside = join(directory, "outside");
+  const victim = join(outside, randomUUID());
+  await mkdir(victim, { recursive: true });
+  await writeFile(join(victim, "keep.txt"), "keep\n");
+  await symlink(outside, join(directory, "generated-stale"));
+  const hub = new Hub({ root, statePath: join(directory, "hub-state.json"), agents: [] });
+  await hub.sweepGeneratedStale({ retentionMs: 0, now: Date.now() + 60_000 });
+  assert.equal(await exists(join(victim, "keep.txt")), true, "files outside the state tree must be untouched");
+});
+
 test("a failed execution delivers nothing and the next run quarantines the outbox", { timeout: 30_000 }, async (t) => {
   const { app, directory, workspace, specPath } = await setupGenerated(t, {
     files: [{ path: "stale.md", content: "stale\n" }],

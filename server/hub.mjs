@@ -1045,8 +1045,33 @@ export class Hub {
     return resolve(this.root, agent.centralWorkspace ?? agent.workspace ?? "runtime/hub/central");
   }
 
+  async workspaceRedactionRoots(agent) {
+    if (!agent) return [];
+    const roots = [];
+    try { roots.push(this.generatedWorkspace(agent)); } catch {}
+    try { roots.push(this.runtime.workspace(agent)); } catch {}
+    for (const root of [...roots]) {
+      try { roots.push(await realpath(root)); } catch {}
+    }
+    return roots;
+  }
+
   async sweepGeneratedStale({ now = Date.now(), retentionMs = GENERATED_STALE_RETENTION_MS, maxEntries = GENERATED_STALE_MAX_ENTRIES } = {}) {
-    const staleRoot = resolve(dirname(this.statePath), "generated-stale");
+    const stateRoot = resolve(dirname(this.statePath));
+    const staleRoot = join(stateRoot, "generated-stale");
+    const rootInfo = await lstat(staleRoot).catch((error) => error.code === "ENOENT" ? null : Promise.reject(error));
+    if (!rootInfo || rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) return;
+    let realState;
+    let realStale;
+    try {
+      realState = await realpath(stateRoot);
+      realStale = await realpath(staleRoot);
+    } catch {
+      return;
+    }
+    // A symlinked or redirected stale root must never let pruning leave the
+    // state tree; only the direct generated-stale child is eligible.
+    if (realStale !== join(realState, "generated-stale")) return;
     const entries = await readdir(staleRoot, { withFileTypes: true }).catch((error) => error.code === "ENOENT" ? [] : Promise.reject(error));
     const candidates = [];
     for (const entry of entries) {
@@ -1220,17 +1245,17 @@ export class Hub {
     try {
       generated = await this.collectGeneratedReply(agent, execution, origin);
     } catch (error) {
-      // A catastrophic outbox read must not discard the agent's answer.
-      generated = { attachments: [], warnings: [], error: error.message, delivered: [], manifestPath: null, outbox: null };
+      // A catastrophic read must not discard the agent's answer, and the error
+      // text may contain a realpath. Keep only a code.
+      const code = typeof error.code === "string" && /^[A-Z0-9_]+$/.test(error.code) ? error.code : "error";
+      generated = { attachments: [], warnings: [], error: `Generated-file collection failed (${code}).`, delivered: [], manifestPath: null, outbox: null };
     }
     // A stop or shutdown that lands during collection must not publish a reply
     // or bind attachments after the terminal transition.
     if (this.stopping || execution.status !== "running") return;
     const replyId = randomUUID();
-    for (const attachment of generated.attachments) {
-      attachment.messageId = replyId;
-      this.state.attachments.push(attachment);
-    }
+    const attachments = generated.attachments;
+    for (const attachment of attachments) attachment.messageId = replyId;
     const reply = {
       id: replyId,
       roomId: origin.roomId,
@@ -1241,18 +1266,29 @@ export class Hub {
       originId: origin.id,
       text: result.answer || `Agent completed with stop reason ${result.stopReason}.`,
       createdAt: new Date().toISOString(),
-      ...(generated.attachments.length ? { attachments: generated.attachments.map(publicAttachment) } : {}),
+      ...(attachments.length ? { attachments: attachments.map(publicAttachment) } : {}),
     };
-    this.state.messages.push(reply);
     if (generated.warnings.length) this.recordGeneratedWarning(execution, agent, origin, generated.warnings);
     if (generated.error) {
+      if (this.stopping || execution.status !== "running") {
+        for (const attachment of attachments) await this.attachmentStore.remove(attachment.id).catch(() => {});
+        return;
+      }
+      for (const attachment of attachments) this.state.attachments.push(attachment);
+      this.state.messages.push(reply);
       execution.retrySafe = false;
-      const detail = redactWorkspaceRoots(generated.error, [this.generatedWorkspace(agent)]);
+      const detail = redactWorkspaceRoots(generated.error, await this.workspaceRedactionRoots(agent));
       this.transitionExecution(execution, "failed", { error: `Generated-file delivery failed: ${detail}`, resultMessageId: reply.id });
     } else {
-      // Cleanup runs before the terminal transition so its warnings are part
-      // of the same persisted snapshot the client observes on completion.
+      // Two-phase delivery: attachments are copied and bound to a reply ID, then
+      // cleanup runs, then a final stop guard decides whether to publish.
       await this.removeGeneratedSources(generated, agent, execution, origin);
+      if (this.stopping || execution.status !== "running") {
+        for (const attachment of attachments) await this.attachmentStore.remove(attachment.id).catch(() => {});
+        return;
+      }
+      for (const attachment of attachments) this.state.attachments.push(attachment);
+      this.state.messages.push(reply);
       this.transitionExecution(execution, "completed", { error: null, resultMessageId: reply.id });
     }
     await this.save();
@@ -1318,15 +1354,7 @@ export class Hub {
       return execution;
     } catch (error) {
       if (!["queued", "running", "waiting"].includes(execution.status)) return execution;
-      const roots = [];
-      if (agent) {
-        roots.push(this.generatedWorkspace(agent));
-        try { roots.push(this.runtime.workspace(agent)); } catch {}
-        for (const root of [...roots]) {
-          try { roots.push(await realpath(root)); } catch {}
-        }
-      }
-      const message = redactWorkspaceRoots(redactError(error.message), roots);
+      const message = redactWorkspaceRoots(redactError(error.message), await this.workspaceRedactionRoots(agent));
       const unknown = error.outcomeUnknown === true;
       const binaryRejected = inlineBinary && !unknown && /unsupported prompt content|resource \(binary\)|binary/i.test(message);
       const summary = binaryRejected
