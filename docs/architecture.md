@@ -118,7 +118,7 @@ A repeated client message ID returns the original receipt and starts no new exec
 - Loading a valid existing state creates a `.load-backup` copy before the Hub writes its recovered representation.
 - ACP spawn/stream failures reject pending work and reset startup state rather than terminating the Node process.
 - Manual stops and unexpected provider exits clean up the ACP process tree; subsequent work starts a fresh ACP process without creating a second native session.
-- While a turn is live, the ACP client samples the agent's descendant tree (PID, PPID, PGID, session, and start time). On crash, timeout, stop, or shutdown it sends SIGTERM then SIGKILL to recorded descendants and their own process groups within a bounded grace, re-checking the process start time before every signal so a reused PID is never touched. This reaches reparented DSH tool children that left the agent's process group.
+- While a turn is live, the ACP client samples the agent's descendant tree (PID, PPID, PGID, session, state, and start time). On crash, timeout, stop, or shutdown it sends SIGTERM then SIGKILL to recorded descendants and their own process groups within a bounded grace, re-checking the process start time before every signal so a reused PID is never touched; a zombie state counts as gone. This reaches reparented DSH tool children that left the agent's process group. `/api/health` reports `descendantCleanup: available|unavailable`; on a host without a compatible `ps` no broad kill is attempted.
 - Permission and question decisions are bound to the exact execution and native session. Pending decisions cannot be answered twice, answered with an invalid value, or resumed after stop, expiry, provider failure, or restart. The pending resolver and expiry timer are registered before persistence, so a recorded selection cannot be returned to ACP as a cancellation.
 - Active agents cannot be edited or removed; room deletion is blocked during active work or attachment uploads. Once those settle, deletion removes that room's execution and approval history plus attachment metadata, upload receipts, and stored files. Pending-upload guards release on success and failure.
 - Provider and connector errors are redacted before health records, execution history, room messages, or HTTP responses persist or display them. Progress titles and operation payloads use the same redaction path, retained events are capped, and an event-persistence failure rejects the active prompt rather than reporting false success.
@@ -165,6 +165,7 @@ Implemented and tested:
 Known gaps (open):
 
 - A remote agent's `session/new` and `session/load` receive the Hub-side workspace path as `cwd`; the connector passes it through unchanged, so the first real remote harness would be handed a Mac mini path.
+- Descendant cleanup needs a compatible `ps`; on a stripped host (for example BusyBox) `/api/health` reports `descendantCleanup: unavailable` and reparented children may survive a hard crash.
 - DSH rejects inline binary resources such as PDF; the FILE-02 workspace-delivery fallback is designed but not implemented.
 
 Not yet implemented:

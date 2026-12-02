@@ -124,7 +124,7 @@ If delivery itself fails after the reply is saved (e.g., disk full), mark the ex
 
 ## Remote nodes
 
-Phase 1 is local only; `local-fake`, `local-opencode`, and `local-acp` agents write to their own workspace.
+Phase 1 is local only; `local-fake` and `local-acp` agents write to their own workspace.
 
 Phase 2 extends the connector handshake (already versioned) with a **generated-files pull**:
 

@@ -38,7 +38,7 @@ npm run test:dsh  # live file/session gate; two small model calls
 npm run test:dsh-supervision  # live permission/question/stop/crash/recovery gate; five model calls
 ```
 
-`tests/lifecycle.test.mjs` covers idle and absolute prompt timeouts with cancellation and process-group kill, a queued follow-up that cannot start until the timed-out process exits, pre-dispatch versus post-dispatch failure classification, approval-paused timers, wedged-client retirement after a session timeout or a malformed stream, waiting-approval shutdown, concurrent multi-agent shutdown, shutdown awaiting an in-flight retirement, orphan cleanup, reparented-descendant crash cleanup with an unrelated-process safety check, process start-time matching, and a real SIGTERM deadline with exit code 0. Server lifecycle defaults are `--prompt-idle-timeout-ms 600000`, `--prompt-absolute-timeout-ms 1800000`, `--approval-timeout-ms 600000`, `--descendant-poll-ms 250`, `--descendant-sweep-grace-ms 1500`, `--shutdown-grace-ms 5000`, and `--shutdown-deadline-ms 12000`; `--request-timeout-ms` bounds handshake and session requests.
+`tests/lifecycle.test.mjs` covers idle and absolute prompt timeouts with cancellation and process-group kill, a queued follow-up that cannot start until the timed-out process exits, pre-dispatch versus post-dispatch failure classification, approval-paused timers, wedged-client retirement after a session timeout or a malformed stream, waiting-approval shutdown, concurrent multi-agent shutdown, shutdown awaiting an in-flight retirement, orphan cleanup, reparented-descendant crash cleanup with an unrelated-process safety check, zombie-aware liveness, process start-time matching, and a real SIGTERM deadline with exit code 0. `tests/process-snapshot.test.mjs` covers a missing `ps` reporting descendant cleanup unavailable. Server lifecycle defaults are `--prompt-idle-timeout-ms 600000`, `--prompt-absolute-timeout-ms 1800000`, `--approval-timeout-ms 600000`, `--descendant-poll-ms 250`, `--descendant-sweep-grace-ms 1500`, `--shutdown-grace-ms 5000`, and `--shutdown-deadline-ms 20000`; `--request-timeout-ms` bounds handshake and session requests. Startup validates that the shutdown deadline covers the drain, client stop, descendant sweep, snapshot budget, and persistence.
 
 `tests/custom-acp.test.mjs` covers shell-style argument tokenization, command/argument/environment validation, credential-name, credential-value, and secret-argument rejection (including GitHub, Slack, Google, GitLab, npm, and Hugging Face token shapes), unique workspaces, argument and environment propagation, empty and space-preserving arguments, a bad command, a full custom-agent turn through the shared queue, and session preservation across color edits versus reset on execution-field edits.
 
@@ -99,8 +99,8 @@ Both scripts use the installed `/Applications/DeepSeek Harness.app` (currently 0
 Run `npm run test:dsh`. This makes two small model calls and verifies:
 
 1. Connectivity through real ACP initialization.
-2. A random marker is uploaded as `source.txt`, kept out of the instruction text, and delivered to DSH as an ACP embedded text resource. A small RGBA PNG is delivered as an image block. Central storage uses only the attachment UUID, not a Mini path in the prompt.
-3. A small live task reads that resource and creates `evidence.txt` with the exact random token and no additional workspace files. If the adapter rejects the image, the script retries once without it and records the rejection; text delivery must still pass.
+2. A random marker is uploaded as `source.txt`, kept out of the instruction text, and delivered to DSH as an ACP embedded text resource. An 8×8 image with a red left half and a blue right half is delivered as an image block. Central storage uses only the attachment UUID, not a Mini path in the prompt.
+3. A small live task reads that resource and creates `evidence.txt` with the exact random token and no additional workspace files. The reply must name the image's left and right colors (`red blue`); a rejected image, a missing image, or a wrong color fails the gate. There is no text-only fallback.
 4. The reply and execution retain Army-room, origin, agent, and `mac-mini` identity with queued → running → completed history.
 5. A real DSH tool reaches `completed` with operation result evidence, `evidence.txt` details, and authoritative `mac-mini` attribution.
 6. No unexpected task artifacts appear in the control directory outside the disposable workspace, and an outside guard file remains unchanged.
@@ -206,6 +206,8 @@ These are open defects, not out-of-scope limitations. Do not rely on the affecte
 - **Mention separator consumption covers whitespace and `, ; : . ! ?`**; a mention followed by `)` and then another mention (`@Mini) @Dell`) addresses only the first.
 - **A remote ACP agent receives the Hub-side workspace path as `cwd`.**
 - **DSH rejects inline binary attachments such as PDF** with `UnsupportedPromptContentError("resource (binary)")`. Qenbet surfaces an actionable failure instead of a crash; the accepted FILE-02 design delivers bytes in the agent workspace with a path reference and is not implemented yet.
+- **Descendant cleanup needs a compatible `ps`.** On a stripped host (for example BusyBox without `ps`), `/api/health` reports `descendantCleanup: "unavailable"` and Qenbet does not fall back to a broad kill; reparented tool children may then survive a hard crash.
+- **A crash can race the descendant sampler.** The tracker observes the tree at the configured interval; a child created and orphaned between samples may not be recorded. The live gate gives the sampler a bounded observation window before the forced crash.
 
 ## Current limitations
 
