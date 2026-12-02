@@ -150,15 +150,21 @@ function countExecution(execution) {
 
 async function waitForExecution(executionId, expected, timeout = 300_000) {
   const statuses = Array.isArray(expected) ? expected : [expected];
-  return withTimeout((async () => {
-    for (;;) {
-      const snapshot = await state();
-      const execution = snapshot.executions.find((candidate) => candidate.id === executionId);
-      countExecution(execution);
-      if (statuses.includes(execution.status)) return { execution, snapshot };
-      await new Promise((resolveWait) => setTimeout(resolveWait, 100));
-    }
-  })(), timeout, `Execution ${executionId} did not reach ${statuses.join("/")}`);
+  let last = null;
+  try {
+    return await withTimeout((async () => {
+      for (;;) {
+        const snapshot = await state();
+        const execution = snapshot.executions.find((candidate) => candidate.id === executionId);
+        last = execution;
+        countExecution(execution);
+        if (statuses.includes(execution.status)) return { execution, snapshot };
+        await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+      }
+    })(), timeout, `Execution ${executionId} did not reach ${statuses.join("/")}`);
+  } catch (error) {
+    throw new Error(`${error.message}; last status ${last?.status ?? "missing"}${last?.error ? `: ${last.error}` : ""}`);
+  }
 }
 
 async function post(text, clientMessageId) {
