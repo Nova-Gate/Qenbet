@@ -54,7 +54,7 @@ Owns:
 - Durable, size-bounded tool and plan progress on each execution, with coalesced tool updates, sanitized operation input/output, and authoritative execution-node attribution.
 - Room-bound ACP permission requests and native form questions with explicit pending and terminal decision records; permission operation details are preserved, redacted, and rendered as text.
 - Direct mentions, room-scoped `@everyone`, idempotent user-post receipts, and a six-turn request limit.
-- Deliberate room-bound attachments with owner-only UUID storage, size/type checks, SHA-256 receipts, retry deduplication, verified downloads, and one-message use. Bytes remain outside JSON state and are delivered as ACP content blocks.
+- Deliberate room-bound attachments with owner-only UUID storage, size/type checks, SHA-256 receipts, retry deduplication, verified downloads, and one-message use. Bytes remain outside JSON state; text and images travel as ACP content blocks, while binaries for custom-ACP agents are written into that agent's workspace.
 - Live browser updates over server-sent events.
 - Host-independent agent addressing.
 
@@ -103,7 +103,7 @@ The Army room is global and always addresses every enabled agent. Project rooms 
 3. Hub marks the attachments used, stores their public metadata on the message and its idempotency receipt, then starts execution.
 4. Leading mentions select enabled room members; `@everyone` selects all enabled members in that room.
 5. Each selected agent enters its own serial queue.
-6. Before prompting, the Hub rereads every attachment and verifies size and SHA-256. Text resources and images become ACP content blocks after the text block; central paths are never substituted. Binary resources such as PDF are sent as ACP blob resources, which some harnesses (including DSH) reject; the Hub surfaces a clear actionable failure, and the accepted FILE-02 design will instead deliver those bytes inside the agent workspace with a path reference.
+6. Before prompting, the Hub rereads every attachment and verifies size and SHA-256. Text resources and images become ACP content blocks after the text block; central paths are never substituted. For a custom-ACP (`local-acp`) agent, binary content such as PDF is written into that agent's own `received-attachments/<uuid>` path with a symlink/traversal-checked workspace path, and the prompt carries the absolute path, byte size, and SHA-256. No binary ACP resource is sent. Fake and remote connectors keep the existing inline byte behavior; any harness that still rejects an inline binary gets an actionable failure.
 7. The runtime creates or resumes the agent's durable ACP session.
 8. Local agents execute directly; remote agents pass through the authenticated node connector with the same content blocks and source bytes.
 9. ACP `session/update` notifications are handled sequentially and bound to the active execution/session; session-load replay is drained before activation. Tool calls and plans persist as coalesced, redacted execution events with Hub-assigned node IDs, and `prompt` waits for event persistence before returning. ACP `session/request_permission` requests pause the execution as `waiting` and appear in the originating room with the complete sanitized operation snapshot. When a harness sends only a tool-call ID, the Hub enriches the decision from the recorded tool progress for that call. The browser renders commands, raw input, paths/locations, content, and diffs as text before Mo selects an option. ACP `elicitation/create` form questions use the same room and execution binding; structured answers, decline, and cancel return to the native session. Rejection, expiry, stop, and provider failure produce explicit terminal records.
@@ -132,7 +132,7 @@ A repeated client message ID returns the original receipt and starts no new exec
 
 A central path must never be passed blindly to a remote machine. Each remote agent has an explicit node-local workspace root. Execution-proof files record the node ID, hostname, process, session, and actual workspace. DSH acceptance checks exact native file content and unexpected task artifacts within its isolated acceptance root; this is not an OS-level sandbox.
 
-Attachment transfer is deliberate: the Hub enforces type and size limits, stores bytes by random UUID with owner-only permissions, verifies SHA-256 before execution and download, and sends ACP content blocks rather than central paths. Fake local and remote nodes write exact received bytes under the selected agent workspace's `received-attachments/` directory. Future remote tools require explicit execution-location and authorization tests; central browser or computer-use tools must never be presented as remote-machine tools.
+Attachment transfer is deliberate: the Hub enforces type and size limits, stores bytes by random UUID with owner-only permissions, and verifies SHA-256 before execution and download. Text and images are sent as ACP content blocks rather than central paths. Binary attachments for custom-ACP agents are copied into the agent's own `received-attachments/` directory after checking the real workspace path, rejecting symlinked directories/targets and traversal, and reusing only identical existing bytes; the prompt references that agent-visible path with size and hash. Fake local and remote nodes write exact received bytes under the selected agent workspace's `received-attachments/` directory. Future remote tools require explicit execution-location and authorization tests; central browser or computer-use tools must never be presented as remote-machine tools.
 
 ## Security and deployment
 
@@ -155,7 +155,7 @@ Implemented and tested:
 - Durable coalesced tool/plan progress with operation input/output, failure display, and execution-node labels on desktop and at 390 px.
 - Room-scoped `@everyone`, duplicate-post suppression, supervision, and restart recovery.
 - Deliberate attachment upload, integrity checks, retry-safe receipts, ACP delivery, verified downloads, mobile composition, and room-deletion cleanup.
-- DSH native file, embedded text and image attachment, completed tool-progress, replay-suppression, post-restart session-recall, and clean PDF-rejection acceptance (`npm run test:dsh`).
+- DSH native file, text and model-confirmed image attachment, PDF workspace delivery with exact hash/size, completed tool-progress, replay-suppression, and post-restart session-recall acceptance (`npm run test:dsh`).
 - DSH native permission with enriched operation details, native `ask_user_question` form, active stop, `unknown` provider crash with reparented-descendant cleanup, and post-failure recovery acceptance (`npm run test:dsh-supervision`).
 - Room-bound approval/rejection and native question accept/decline/cancel controls on desktop and at 390 px.
 - Desktop and 390 px mobile chat, drawer, attachment, management-form, and custom-ACP/DSH-preset acceptance.
@@ -166,7 +166,7 @@ Known gaps (open):
 
 - A remote agent's `session/new` and `session/load` receive the Hub-side workspace path as `cwd`; the connector passes it through unchanged, so the first real remote harness would be handed a Mac mini path.
 - Descendant cleanup needs a compatible `ps`; on a stripped host (for example BusyBox) `/api/health` reports `descendantCleanup: unavailable` and reparented children may survive a hard crash.
-- DSH rejects inline binary resources such as PDF; the FILE-02 workspace-delivery fallback is designed but not implemented.
+- Generated-file return (FILE-02) remains unimplemented; binary attachment delivery is implemented through the agent workspace.
 
 Not yet implemented:
 

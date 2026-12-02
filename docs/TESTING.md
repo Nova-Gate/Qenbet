@@ -22,7 +22,7 @@ The repository contains a runnable, account-free application with:
 - Connectivity checks with available, unavailable, misconfigured, disabled, and untested health.
 - Room rename, purpose/membership editing, and confirmed deletion in the UI and API.
 - Deterministic slow, fail-once, rich progress, native question, detailed approval, and wrong-session fake work for supervision acceptance.
-- Deliberate TXT, MD, CSV, JSON, PDF, PNG, and JPEG attachments with four-file/8 MiB limits, room binding, UUID storage, SHA-256 verification, ACP byte delivery, message downloads, and deletion cleanup.
+- Deliberate TXT, MD, CSV, JSON, PDF, PNG, and JPEG attachments with four-file/8 MiB limits, room binding, UUID storage, SHA-256 verification, inline text/image ACP delivery, binary workspace delivery for custom-ACP agents, message downloads, and deletion cleanup.
 - Offline connector/application integration tests and separate live DeepSeek Harness file/session and supervision acceptance scripts.
 
 The offline demo and test suite require no upstream platform installation, email address, vendor account, API key, model provider, or paid API call. The optional real DSH tests use DSH's existing provider authentication and make small model calls; they do not use a vendor account or copy provider credentials into the Hub.
@@ -34,13 +34,15 @@ cd "$(git rev-parse --show-toplevel)"
 npm run check
 npm test
 npm run test:ui  # requires macOS and Google Chrome
-npm run test:dsh  # live file/session gate; two small model calls
+npm run test:dsh  # live file/session gate; three small model calls
 npm run test:dsh-supervision  # live permission/question/stop/crash/recovery gate; five model calls
 ```
 
 `tests/lifecycle.test.mjs` covers idle and absolute prompt timeouts with cancellation and process-group kill, a queued follow-up that cannot start until the timed-out process exits, pre-dispatch versus post-dispatch failure classification, approval-paused timers, wedged-client retirement after a session timeout or a malformed stream, waiting-approval shutdown, concurrent multi-agent shutdown, shutdown awaiting an in-flight retirement, orphan cleanup, reparented-descendant crash cleanup with an unrelated-process safety check, zombie-aware liveness, process start-time matching, and a real SIGTERM deadline with exit code 0. `tests/process-snapshot.test.mjs` covers a missing `ps` reporting descendant cleanup unavailable. Server lifecycle defaults are `--prompt-idle-timeout-ms 600000`, `--prompt-absolute-timeout-ms 1800000`, `--approval-timeout-ms 600000`, `--descendant-poll-ms 250`, `--descendant-sweep-grace-ms 1500`, `--shutdown-grace-ms 5000`, and `--shutdown-deadline-ms 20000`; `--request-timeout-ms` bounds handshake and session requests. Startup validates that the shutdown deadline covers the drain, client stop, descendant sweep, snapshot budget, and persistence.
 
 `tests/custom-acp.test.mjs` covers shell-style argument tokenization, command/argument/environment validation, credential-name, credential-value, and secret-argument rejection (including GitHub, Slack, Google, GitLab, npm, and Hugging Face token shapes), unique workspaces, argument and environment propagation, empty and space-preserving arguments, a bad command, a full custom-agent turn through the shared queue, and session preservation across color edits versus reset on execution-field edits.
+
+The zombie-aware stop poll in `tests/approvals.test.mjs` also passes in a `node:22` Linux container run without `--init`, where a reparented child can persist as a zombie under PID 1.
 
 The browser command starts an isolated temporary server on a random port, uses separate runtime state, exercises the real file input through Chrome, verifies attachment chips, room locking, message metadata, exact downloads, agent-received bytes, and 390 px layout, then covers pending/completed progress, command/output, plans, failures, visible permission details, native question accept/decline flows, and saving, checking, and removing a custom ACP agent. It writes screenshots and a report under `artifacts/ui-validation/` and stops its temporary processes. It does not replace the persistent service or modify its state. GitHub Actions runs `npm run check` and `npm test` for every pull request and push to `main`; browser and live provider tests remain local acceptance gates.
 
@@ -82,6 +84,7 @@ The integration tests verify:
 - No duplicate message or execution when a `clientMessageId` is repeated.
 - Attachment content and SHA-256 verification, identical retry deduplication, conflicting-receipt rejection, type/size/path/content rejection, and aborted-transfer cleanup.
 - Room-bound, single-message attachment use, identical bytes delivered to Mini and remote Dell workspaces, and verified downloads after restart.
+- A `local-acp` PDF is delivered under the agent workspace with exact bytes, a prompt path/size/SHA reference, no inline binary resource, symlink/traversal rejection, and unsent deletion cleanup.
 - Room deletion blocked during a delayed upload, successful deletion after settlement, and aborted transfers releasing the deletion guard without orphaned metadata or bytes.
 - Legacy-state attachment defaults and room deletion removing attachment metadata, receipts, and stored files.
 - Registry, room, conversation, execution, approval, attachment, and session persistence after an application restart.
@@ -96,7 +99,7 @@ Both scripts use the installed `/Applications/DeepSeek Harness.app` (currently 0
 
 ### Files, images, and durable sessions
 
-Run `npm run test:dsh`. This makes two small model calls and verifies:
+Run `npm run test:dsh`. This makes three small model calls and verifies:
 
 1. Connectivity through real ACP initialization.
 2. A random marker is uploaded as `source.txt`, kept out of the instruction text, and delivered to DSH as an ACP embedded text resource. An 8×8 image with a red left half and a blue right half is delivered as an image block. Central storage uses only the attachment UUID, not a Mini path in the prompt.
@@ -106,7 +109,7 @@ Run `npm run test:dsh`. This makes two small model calls and verifies:
 6. No unexpected task artifacts appear in the control directory outside the disposable workspace, and an outside guard file remains unchanged.
 7. The registry definition contains no provider credential fields.
 8. After a full Hub restart, DSH loads the same native session and recalls the token without rereading the file; the no-tool turn contains zero replayed progress events.
-9. A PDF upload fails cleanly with an actionable binary-attachment message, never `unknown` and never a crash, until the FILE-02 workspace-delivery fallback lands.
+9. A PDF uploaded to a `local-acp` agent is delivered into that agent's `received-attachments/<uuid>` path; the prompt carries the absolute path, byte size, and SHA-256, no inline binary ACP resource is sent, and the agent's shell hash/size reply matches the stored bytes. The offline suite also proves exact bytes, symlink/traversal rejection, and unsent deletion cleanup.
 
 The JSON report is written to `artifacts/dsh-acceptance/report.json`.
 
@@ -205,7 +208,7 @@ These are open defects, not out-of-scope limitations. Do not rely on the affecte
 - **Custom ACP credential screening is best-effort.** An innocuous env name (`FOO=my-secret`), a positional argument, or a `--config` file can carry a secret undetected; values are stored plaintext in the registry.
 - **Mention separator consumption covers whitespace and `, ; : . ! ?`**; a mention followed by `)` and then another mention (`@Mini) @Dell`) addresses only the first.
 - **A remote ACP agent receives the Hub-side workspace path as `cwd`.**
-- **DSH rejects inline binary attachments such as PDF** with `UnsupportedPromptContentError("resource (binary)")`. Qenbet surfaces an actionable failure instead of a crash; the accepted FILE-02 design delivers bytes in the agent workspace with a path reference and is not implemented yet.
+- **Binary attachments use workspace delivery for `local-acp`.** The exact bytes are written under the agent's `received-attachments/<uuid>` with a path/size/SHA prompt reference; the file is not sent as an ACP binary resource. If a host cannot use this path (for example an adapter without workspace access), the Hub still surfaces an actionable failure rather than pretending success.
 - **Descendant cleanup needs a compatible `ps`.** On a stripped host (for example BusyBox without `ps`), `/api/health` reports `descendantCleanup: "unavailable"` and Qenbet does not fall back to a broad kill; reparented tool children may then survive a hard crash.
 - **A crash can race the descendant sampler.** The tracker observes the tree at the configured interval; a child created and orphaned between samples may not be recorded. The live gate gives the sampler a bounded observation window before the forced crash.
 
@@ -214,7 +217,7 @@ These are open defects, not out-of-scope limitations. Do not rely on the affecte
 - The node named `demo-dell` runs on the current Mac. It proves transport and execution separation, not execution on the physical Dell.
 - DeepSeek Harness is the reference real adapter through the generic custom-ACP transport; the retired OpenCode transport is no longer offered. Qoder is a future optional adapter via its undocumented `--acp` flag and version-pinned CLI path. Hermes and Grok adapters are not implemented.
 - Reusable teams, agent-to-agent delegation, generated-file return, and remote tool arbitration are not implemented.
-- Safe retry is limited to explicit pre-execution failures; interrupted and unknown outcomes require reconciliation rather than automatic resubmission. The DSH file/session gate passes text and image delivery, native file evidence, session resume, and clean PDF rejection. The supervision gate is fully green: native permission with details, native question, active stop, `unknown` crash classification with reparented-descendant cleanup, and same-session recovery. Broader provider, authentication, and usage-limit failures still require coverage.
+- Safe retry is limited to explicit pre-execution failures; interrupted and unknown outcomes require reconciliation rather than automatic resubmission. The DSH file/session gate passes text delivery, model-confirmed image delivery, native file evidence, session resume, and PDF workspace delivery with exact hash/size. The supervision gate is fully green: native permission with details, native question, active stop, `unknown` crash classification with reparented-descendant cleanup, and same-session recovery. Broader provider, authentication, and usage-limit failures still require coverage.
 - DSH workspace acceptance is not an OS-level sandbox; the adapter's own sandbox and permission presets apply. Broader permission mediation and containment remain security work.
 - The remote-ACP demo uses authenticated raw TCP on loopback. Physical-machine deployment requires protected Tailscale transport or TLS and explicit binding rules in M4.
 - The server is loopback-only by default and has no network user authentication. Tailscale/phone exposure requires an access-control design first.
