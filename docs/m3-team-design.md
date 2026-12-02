@@ -1,6 +1,6 @@
 # M3 design — teams, tasks, delegation, and budget
 
-Status: **Slice 1 implemented on `feat/m3-teams` (TEAM-01).** TEAM-02 (delegation), TEAM-03 (shared tasks and synthesis), and TEAM-04 (global budget) are designed here and remain planned. TEAM-01 moves to Done only when the offline, UI, and Linux evidence recorded in `docs/requirements-matrix.md` passes; Slice 2–4 remain unimplemented.
+Status: **Slice 1 (TEAM-01) and Slice 2 (TEAM-03) implemented on `feat/m3-teams` and `feat/m3-tasks`.** TEAM-02 (delegation) and TEAM-04 (global budget) are designed here and remain planned. Slice 1 and Slice 2 move to Done only when the offline, UI, and Linux evidence recorded in `docs/requirements-matrix.md` passes; Slice 3–4 remain unimplemented.
 
 ## Scope and M3 exit gate
 
@@ -8,7 +8,7 @@ Requirements: TEAM-01, TEAM-02, TEAM-03, TEAM-04, all P1.
 
 The milestone is complete when a two-agent team completes a scripted coordinated task, delegation stays within policy, restart preserves task state, and a forced loop stops at the global budget without an extra model call.
 
-Slice 1 covers only reusable teams and team mentions. It does not create tasks, parse delegation directives, or enforce the task budget.
+Slice 1 covers reusable teams and team mentions. Slice 2 adds persisted task state, one owner, derived status, deterministic synthesis, restart safety, and the task card. Neither slice parses delegation directives or enforces the task budget.
 
 ## State v9
 
@@ -113,6 +113,7 @@ A team mention starts one task. The task is persisted with the originating messa
 ```js
 {
   id, roomId, originId, teamId,
+  teamName,                    // snapshot at task creation
   ownerAgentId,
   status: "queued" | "running" | "waiting" | "completed" | "failed" | "interrupted" | "unknown",
   rootExecutionIds: string[],
@@ -121,12 +122,16 @@ A team mention starts one task. The task is persisted with the originating messa
 }
 ```
 
-- **Owner:** the lead when it is enabled and in the room; otherwise the first expanded room member. Exactly one owner per task.
-- **Status:** derived from child executions. Any unknown/interrupted child makes the task unknown/interrupted; otherwise any failed child makes it failed; otherwise any active child keeps it queued/running/waiting; only all-completed becomes completed.
-- **Synthesis:** when the last child reaches a terminal state, the Hub posts exactly one deterministic synthesis message in the originating room. It lists each execution's agent, status, reply link, and failure text (redacted) and marks the owner. The message carries `taskId` and a stable `originId` equal to the originating message.
-- **Exactly once:** synthesis is guarded by `synthesisMessageId` under the per-room save queue; restart scans tasks with all-terminal children and no synthesis and posts once. A restart during posting is resolved by checking for an existing synthesis message for the task before creating another.
+- **Creation:** exactly one task is created when a request contains a team mention that contributes at least one recipient. Multiple team mentions select the first mentioned team whose expansion contributes a recipient. No task is created when the request has no recipients, when no mentioned team contributes a recipient, or on an idempotent duplicate.
+- **Owner:** the lead when it is enabled and in the room; otherwise the first expanded room member. Exactly one owner per task; the owner is never empty while a task exists.
+- **Status:** derived from root executions in this precedence: any unknown → unknown; else any interrupted → interrupted; else any failed → failed; else waiting → waiting; else running → running; else queued → queued; else completed. A missing root execution derives unknown. `completedAt` is set only when every root is terminal.
+- **Synthesis:** when the last child reaches a terminal state, the Hub posts exactly one deterministic synthesis message in the originating room. It lists each execution's agent, status, and either its reply message ID or a bounded redacted failure text, and names the owner. The message carries `taskId`, `originId` equal to the originating message, `authorType: "system"`, and a bounded body with no workspace paths.
+- **Exactly once:** synthesis is guarded by `synthesisMessageId` and an in-process synthesizing set; the message and task pointer are persisted in one save. Restart scans all-terminal tasks without synthesis and posts once, first adopting any existing `taskId` synthesis message. A failed save rolls back both the message and the pointer.
+- **Team deletion:** blocked with `409` while any root execution of a task for that team is active. Once terminal, the team may be deleted; the task and synthesis remain with the `teamName` snapshot.
 - Deleting a room deletes its tasks and synthesis messages with the rest of the room history.
-- The UI adds a task card in the originating room with owner, derived state, child links, and the synthesis.
+- The UI adds a task card under the originating user message with team/status, owner, one row per root execution with its status and reply jump, and the synthesis text.
+
+Known limitation: a safe retry of a failed root execution creates a new execution outside `rootExecutionIds`; the task and its already-posted synthesis remain historical. Reopening tasks on retry is a later decision.
 
 ## Delegation (TEAM-02, Slice 3)
 
@@ -171,6 +176,8 @@ An agent reply may carry explicit line-start directives:
 | 3 | TEAM-02 | Directive parser/stripping, child executions, policy limits, warnings, parent/child UI | Scripted delegation within policy; over-policy stops before a model call |
 | 4 | TEAM-04 | Persisted per-task budget, charge-before-dispatch, forced-loop stop, existing `@everyone` behavior | Forced chain stops at exactly six turns with one warning |
 
+Slices 1 and 2 are implemented; slices 3 and 4 are planned.
+
 ## Tests
 
 Slice 1 offline:
@@ -195,15 +202,31 @@ Slice 1 UI:
 - Team dialog create/edit/delete, lead/member checkboxes, viewport fit at desktop and 390 px.
 - No browser runtime exceptions or horizontal overflow.
 
-Later slices add scripted task/synthesis, delegation policy, and forced-loop tests described above.
+Slice 2 offline:
+
+- A two-agent team task completes with exactly one deterministic synthesis; every root carries a reply link and the synthesis avoids workspace paths.
+- Owner selection uses the lead when available and falls back to the first expanded room member when the lead is disabled or outside the room.
+- Zero recipients create no task; failed and interrupted roots derive failed/interrupted tasks and synthesize once.
+- Restart mid-task recovers roots as unknown, derives unknown, and synthesizes exactly once across repeated loads.
+- Simultaneous terminal transitions produce one synthesis.
+- Team deletion is blocked while a root is active and keeps the task/teamName snapshot after completion.
+- Room deletion removes its tasks and synthesis messages.
+
+Slice 2 UI:
+
+- Task card under the originating message shows team, derived status, owner, root status/reply link, and synthesis.
+- Desktop and 390 px fit with no overflow or runtime exceptions.
+
+Slices 3–4 add delegation-policy and forced-loop tests described above.
 
 ## Open decisions
 
-1. Should a team mention with zero enabled room members post a warning, or stay silent? Slice 1 posts the message with no execution and no warning, matching an unmatched mention.
-2. Should deleting a team be blocked while a task from that team is active? Slice 1 has no tasks; Slice 2 should decide (current expectation: block or detach).
-3. Should synthesis include raw child reply text in the card, or only a link and a short status? The design assumes links plus redacted status.
+1. ~~Should a team mention with zero enabled room members post a warning, or stay silent?~~ Decided: silent, and no task is created because the team contributes no recipient.
+2. ~~Should deleting a team be blocked while a task from that team is active?~~ Decided: block while any root execution is active; allow after terminal and keep the task/teamName snapshot.
+3. Should synthesis include raw child reply text in the card, or only a link and a short status? Implemented: reply ID in the synthesis plus a reply jump in the card, with redacted failure text when no reply exists.
 4. Should delegation directive names use exact agent names only, or allow team names to delegate to a team? The design assumes agents only; a team target could be a Slice 4 extension.
 5. Should the task budget count user-initiated top-level turns or only delegated turns? The design charges every task turn, including the top-level ones, so the six-turn cap is absolute.
+6. Should a safe retry of a failed root reopen or extend its task? Not implemented; the task and its posted synthesis remain historical.
 
 ## Non-goals
 
