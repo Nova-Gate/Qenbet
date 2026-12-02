@@ -175,6 +175,16 @@ test("shutdown interrupts queued work and marks running work unknown", { timeout
   const second = await hub.post({ text: "@Fake slow:1500", clientMessageId: "shutdown-queued" });
   await waitForStatus(hub, first.executions[0].id, "running");
   const pid = await harnessPid(directory);
+  // Wait until the running turn has actually reached the agent prompt. The
+  // harness pid is written before ensureSession/onDispatch, so stopping on the
+  // pid alone can race the dispatched boundary and mark the turn interrupted.
+  const promptPath = join(directory, "workspace", "last-prompt.txt");
+  const promptDeadline = Date.now() + 5_000;
+  while (!existsSync(promptPath)) {
+    if (Date.now() > promptDeadline) throw new Error("The running turn never reached the agent prompt.");
+    await delay(20);
+  }
+  assert.equal(hub.state.executions.find((candidate) => candidate.id === first.executions[0].id).dispatched, true);
   const messagesBefore = hub.state.messages.length;
   const started = Date.now();
   await hub.stop();
@@ -523,6 +533,121 @@ test("shutdown during preparation is terminal interrupted and never prompts", { 
   assert.equal(execution.retrySafe, false);
   assert.match(execution.error, /before this execution was dispatched/i);
   assert.equal(existsSync(join(directory, "workspace", "last-prompt.txt")), false, "a shutdown during preparation still prompted the agent");
+});
+
+test("shutdown during onDispatch never prompts and keeps the conservative unknown state", { timeout: 20_000 }, async (t) => {
+  const { hub, directory } = await makeHub();
+  t.after(async () => { await hub.stop().catch(() => {}); await rm(directory, { recursive: true, force: true }); });
+  const agent = hub.state.agentDefinitions[0];
+  const at = new Date().toISOString();
+  const executionId = "shutdown-during-dispatch";
+  const execution = {
+    id: executionId,
+    roomId: "army",
+    originId: "origin",
+    agentId: agent.id,
+    status: "running",
+    dispatched: false,
+    createdAt: at,
+    updatedAt: at,
+    startedAt: at,
+    endedAt: null,
+    attempt: 1,
+    retryOf: null,
+    retrySafe: false,
+    error: null,
+    resultMessageId: null,
+    events: [],
+    history: [{ from: "queued", to: "running", at }],
+  };
+  hub.state.executions.push(execution);
+  let release;
+  const gate = new Promise((resolveGate) => { release = resolveGate; });
+  let entered;
+  const dispatching = new Promise((resolveDispatch) => { entered = resolveDispatch; });
+  const run = hub.runtime.run(agent.id, null, "@Fake hello", {
+    executionId,
+    onStart: async () => {},
+    onDispatch: async () => {
+      execution.dispatched = true;
+      entered();
+      await gate;
+    },
+  });
+  await dispatching;
+  const stopping = hub.stop();
+  const deadline = Date.now() + 5_000;
+  while (!hub.runtime.stopping) {
+    if (Date.now() > deadline) throw new Error("Runtime shutdown did not start");
+    await delay(10);
+  }
+  release();
+  assert.deepEqual(await run, { cancelled: true });
+  await stopping;
+  assert.equal(execution.status, "unknown");
+  assert.equal(execution.dispatched, true);
+  assert.equal(existsSync(join(directory, "workspace", "last-prompt.txt")), false, "shutdown during onDispatch still prompted the agent");
+});
+
+test("a legacy running execution without a dispatched flag is unknown on shutdown", { timeout: 20_000 }, async (t) => {
+  const { hub, directory } = await makeHub();
+  t.after(async () => { await rm(directory, { recursive: true, force: true }); });
+  const agent = hub.state.agentDefinitions[0];
+  const at = new Date().toISOString();
+  hub.state.executions.push({
+    id: "legacy-running",
+    roomId: "army",
+    originId: "origin",
+    agentId: agent.id,
+    status: "running",
+    createdAt: at,
+    updatedAt: at,
+    startedAt: at,
+    endedAt: null,
+    attempt: 1,
+    retryOf: null,
+    retrySafe: false,
+    error: null,
+    resultMessageId: null,
+    events: [],
+    history: [{ from: "queued", to: "running", at }],
+  });
+  await hub.stop();
+  const execution = hub.state.executions.find((candidate) => candidate.id === "legacy-running");
+  assert.equal(execution.status, "unknown");
+  assert.equal(execution.dispatched, undefined);
+});
+
+test("the stop endpoint hides the internal workspace path while the state keeps it", { timeout: 10_000 }, async (t) => {
+  const { hub, directory } = await makeHub();
+  t.after(async () => { await hub.stop().catch(() => {}); await rm(directory, { recursive: true, force: true }); });
+  const agent = hub.state.agentDefinitions[0];
+  const at = new Date().toISOString();
+  hub.state.executions.push({
+    id: "stop-path",
+    roomId: "army",
+    originId: "origin",
+    agentId: agent.id,
+    status: "running",
+    dispatched: true,
+    createdAt: at,
+    updatedAt: at,
+    startedAt: at,
+    endedAt: null,
+    attempt: 1,
+    retryOf: null,
+    retrySafe: false,
+    error: null,
+    resultMessageId: null,
+    events: [],
+    attachmentDelivery: [{ id: "att", name: "report.pdf", mediaType: "application/pdf", mode: "workspace", path: "/tmp/agent/received-attachments/att" }],
+    history: [{ from: "queued", to: "running", at }],
+  });
+  const stopped = await hub.stopExecution("stop-path");
+  assert.equal(stopped.status, "interrupted");
+  assert.equal(stopped.attachmentDelivery[0].mode, "workspace");
+  assert.equal("path" in stopped.attachmentDelivery[0], false);
+  assert.equal(hub.state.executions.find((candidate) => candidate.id === "stop-path").attachmentDelivery[0].path, "/tmp/agent/received-attachments/att");
 });
 
 test("a crashed harness has its reparented tool child swept without touching unrelated processes", { timeout: 30_000 }, async (t) => {

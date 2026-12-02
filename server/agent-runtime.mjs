@@ -123,6 +123,10 @@ export class AgentRuntime {
       // send a prompt after cancellation.
       if (this.stopping || this.cancellations.has(executionId)) return { cancelled: true };
       if (onDispatch) await onDispatch();
+      // onDispatch persists the dispatch marker; a stop or shutdown can land
+      // while that save is in flight. Never prompt after cancellation, even if
+      // the conservative unknown classification was already recorded.
+      if (this.stopping || this.cancellations.has(executionId)) return { cancelled: true };
       this.active.set(agentId, { executionId, sessionId: actualSession });
       try {
         return await client.prompt(actualSession, text, promptAttachments);

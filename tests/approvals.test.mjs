@@ -375,6 +375,7 @@ test("a toolCallId-only permission is enriched from recorded tool progress", { t
   assert.deepEqual(approval.operation.locations, [{ path: "/tmp/proof.txt" }]);
   const decided = await hub.respondApproval(approval.id, { optionId: "allow-once" });
   assert.equal(decided.status, "approved");
+  assert.equal("attachmentDelivery" in decided, false, "approval responses must not carry execution delivery records");
   assert.deepEqual(await pending, { outcome: { outcome: "selected", optionId: "allow-once" } });
 });
 

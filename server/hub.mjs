@@ -1111,7 +1111,7 @@ export class Hub {
     if (status === "running" || status === "waiting") await this.runtime.interrupt(execution.agentId);
     await this.save();
     this.emit("change");
-    return execution;
+    return publicExecution(execution);
   }
 
   async retryExecution(executionId) {
