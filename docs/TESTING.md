@@ -197,6 +197,15 @@ The launcher creates demo-only state under `runtime/`, generates a local connect
 5. Restart the Hub and confirm the message metadata and exact download still work. Delete a disposable room containing an attachment and confirm its metadata, receipt, and stored file are removed.
 6. At 390 px, repeat selection, upload, send, and download; confirm chips and links remain usable without horizontal overflow.
 
+### Teams and tasks
+
+1. Create a team with a lead and at least two enabled room members, then send `@TeamName coordinate`. Confirm one task card appears under the user message with the owner, derived status, one row per root execution, and reply links.
+2. Wait for completion and confirm exactly one system synthesis appears in the same room, names the team and owner, and links each reply. Confirm the task card shows the same synthesis and a `COMPLETED` task status.
+3. Start a slow team request, attempt to delete the team, and confirm the API refuses with an actionable message while work is active. Stop the work, confirm the task becomes `INTERRUPTED` and synthesizes, then confirm the team can be deleted and the task card keeps its team-name snapshot.
+4. Restart the Hub after a task has terminal roots and confirm no duplicate synthesis appears. Restart mid-task and confirm unfinished roots recover as `unknown`, the task derives `unknown`, and exactly one synthesis is posted.
+5. Delete a project room containing a completed task and confirm the task and synthesis disappear with the room.
+6. At 390 px, confirm the task card and synthesis fit without horizontal overflow.
+
 ### Rooms and phone
 
 1. Select **+ NEW**, create a room with only one agent member, and confirm it becomes active.

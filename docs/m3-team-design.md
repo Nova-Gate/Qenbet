@@ -27,7 +27,22 @@ State version **9** is additive from v8. Loading a v8 state yields safe defaults
       enabled: boolean
     }
   ],
-  tasks: [],                 // Slice 2 fills this
+  tasks: [                   // Slice 2 task records
+    {
+      id: string,
+      roomId: string,
+      originId: string,
+      teamId: string | null,
+      teamName: string,
+      ownerAgentId: string,
+      status: string,
+      rootExecutionIds: string[],
+      synthesisMessageId: string | null,
+      createdAt: string,
+      updatedAt: string,
+      completedAt: string | null
+    }
+  ],
   executions: [
     {
       // existing fields...
