@@ -93,13 +93,17 @@ export class AgentRuntime {
     await this.onNotification({ agentId, executionId: active.executionId, sessionId: active.sessionId, params });
   }
 
-  run(agentId, sessionId, text, { executionId, attachments = [], onStart = async () => {} } = {}) {
+  run(agentId, sessionId, text, { executionId, attachments = [], prepare = null, onStart = async () => {} } = {}) {
     if (this.stopping) return Promise.resolve({ cancelled: true });
     const previous = this.queues.get(agentId) ?? Promise.resolve();
     const next = previous.catch(() => {}).then(async () => {
       if (this.stopping || this.cancellations.has(executionId)) return { cancelled: true };
       await onStart();
       if (this.stopping || this.cancellations.has(executionId)) return { cancelled: true };
+      // Attachment preparation (including workspace delivery) runs inside the
+      // per-agent queue, so a later queued turn cannot write files while an
+      // earlier turn is still executing.
+      const promptAttachments = prepare ? await prepare() : attachments;
       const agent = this.definition(agentId);
       const centralWorkspace = this.workspace(agent);
       await mkdir(centralWorkspace, { recursive: true });
@@ -116,7 +120,7 @@ export class AgentRuntime {
       if (actualSession !== sessionId) await this.onSession(agentId, actualSession);
       this.active.set(agentId, { executionId, sessionId: actualSession });
       try {
-        return await client.prompt(actualSession, text, attachments);
+        return await client.prompt(actualSession, text, promptAttachments);
       } catch (error) {
         if (error.cleanup) { try { await error.cleanup; } catch {} }
         if (error.fatal) await this.retireClient(agentId);

@@ -4,12 +4,12 @@ import { spawn } from "node:child_process";
 import http from "node:http";
 import { once } from "node:events";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Hub } from "../server/hub.mjs";
-import { MAX_ATTACHMENT_BYTES } from "../server/attachments.mjs";
+import { MAX_ATTACHMENT_BYTES, deliverAttachmentToWorkspace } from "../server/attachments.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const nodeScript = resolve(root, "connectors/remote-acp/node-server.mjs");
@@ -309,6 +309,7 @@ test("local-acp binary attachments are delivered through the agent workspace wit
     "  const message = JSON.parse(line);",
     '  if (message.method === "initialize") write({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });',
     '  else if (message.method === "session/new") write({ id: message.id, result: { sessionId: "workspace-session" } });',
+    '  else if (message.method === "session/load") write({ id: message.id, result: {} });',
     '  else if (message.method === "session/prompt") {',
     "    writeFileSync(promptPath, JSON.stringify(message.params.prompt));",
     '    write({ method: "session/update", params: { sessionId: message.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "workspace delivery proof" } } } });',
@@ -341,10 +342,12 @@ test("local-acp binary attachments are delivered through the agent workspace wit
   assert.equal(blocks.some((block) => block.type === "resource" && typeof block.resource?.blob === "string"), false, "binary content must not be sent as an ACP resource");
   const promptText = blocks.filter((block) => block.type === "text").map((block) => block.text).join("\n");
   assert.match(promptText, new RegExp(`received-attachments/${first.attachment.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  assert.match(promptText, /available in your workspace at \//, "the prompt must carry an absolute agent-visible path");
   assert.match(promptText, new RegExp(`${first.attachment.size} bytes`));
   assert.match(promptText, new RegExp(`SHA-256 ${first.attachment.sha256}`));
   const delivered = join(agentWorkspace, "received-attachments", first.attachment.id);
   assert.deepEqual(await readFile(delivered), pdf);
+  if (process.platform !== "win32") assert.equal((await stat(delivered)).mode & 0o777, 0o600);
   await requestError(app, `/api/attachments/${first.attachment.id}`, { method: "DELETE" }, 409);
 
   const outside = join(directory, "outside");
@@ -378,6 +381,170 @@ test("local-acp binary attachments are delivered through the agent workspace wit
   await request(app, `/api/attachments/${unsent.attachment.id}`, { method: "DELETE" });
   assert.equal(await readFile(join(directory, "attachments", unsent.attachment.id)).catch((error) => error.code), "ENOENT");
   assert.equal(await readFile(join(agentWorkspace, "received-attachments", unsent.attachment.id)).catch((error) => error.code), "ENOENT");
+});
+
+test("workspace delivery rejects invalid identities and different bytes, and reuses identical bytes", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-delivery-helper-"));
+  t.after(async () => { await rm(directory, { recursive: true, force: true }); });
+  const workspace = join(directory, "workspace");
+  const content = Buffer.from("pdf proof\n");
+  const attachment = { id: randomUUID(), name: "proof.pdf", mediaType: "application/pdf", size: content.length, sha256: sha256(content) };
+  await assert.rejects(deliverAttachmentToWorkspace({ workspace, attachment: { ...attachment, id: "../../escape" }, content }), /Invalid attachment identity/);
+  const first = await deliverAttachmentToWorkspace({ workspace, attachment, content });
+  assert.equal(first, await realpath(join(workspace, "received-attachments", attachment.id)));
+  assert.deepEqual(await readFile(first), content);
+  if (process.platform !== "win32") assert.equal((await stat(first)).mode & 0o777, 0o600);
+  const reused = await deliverAttachmentToWorkspace({ workspace, attachment, content });
+  assert.equal(reused, first);
+  assert.deepEqual(await readFile(first), content);
+  await writeFile(first, "different length");
+  await assert.rejects(deliverAttachmentToWorkspace({ workspace, attachment, content }), /different bytes/);
+  assert.equal(await readFile(first, "utf8"), "different length");
+  await writeFile(first, "bad proof\n");
+  await assert.rejects(deliverAttachmentToWorkspace({ workspace, attachment, content }), /different bytes/);
+  assert.equal(await readFile(first, "utf8"), "bad proof\n");
+});
+
+test("a queued local-acp turn does not deliver its workspace attachment before it starts", { timeout: 30_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-delivery-order-"));
+  const startedPath = join(directory, "started.txt");
+  const releasePath = join(directory, "release.txt");
+  const harnessPath = join(directory, "queue-harness.mjs");
+  const agentWorkspace = join(directory, "workspace");
+  await writeFile(harnessPath, [
+    'import { existsSync, writeFileSync } from "node:fs";',
+    'import { createInterface } from "node:readline";',
+    "const startedPath = process.argv[2];",
+    "const releasePath = process.argv[3];",
+    'const write = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\\n`);',
+    "const respond = (message, text) => {",
+    '  write({ method: "session/update", params: { sessionId: message.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });',
+    '  write({ id: message.id, result: { stopReason: "end_turn" } });',
+    "};",
+    'createInterface({ input: process.stdin }).on("line", (line) => {',
+    "  const message = JSON.parse(line);",
+    '  if (message.method === "initialize") write({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });',
+    '  else if (message.method === "session/new") write({ id: message.id, result: { sessionId: "queue-session" } });',
+    '  else if (message.method === "session/load") write({ id: message.id, result: {} });',
+    '  else if (message.method === "session/prompt") {',
+    '    const text = message.params.prompt.filter((block) => block.type === "text").map((block) => block.text).join(" ");',
+    "    writeFileSync(startedPath, text);",
+    '    if (text.includes("slow")) {',
+    "      const timer = setInterval(() => {",
+    "        if (!existsSync(releasePath)) return;",
+    "        clearInterval(timer);",
+    '        respond(message, "released");',
+    "      }, 25);",
+    "    } else {",
+    '      respond(message, "done");',
+    "    }",
+    "  }",
+    "});",
+  ].join("\n") + "\n", { mode: 0o755 });
+  const agents = [{
+    id: "queue-acp",
+    name: "Queue ACP",
+    nodeId: "mac-mini",
+    transport: "local-acp",
+    command: process.execPath,
+    args: [harnessPath, startedPath, releasePath],
+    env: {},
+    centralWorkspace: agentWorkspace,
+    color: "yellow",
+    enabled: true,
+  }];
+  await writeFile(join(directory, "agents.json"), JSON.stringify(agents));
+  const app = await startApp(directory);
+  t.after(async () => { await stopProcess(app.child); await rm(directory, { recursive: true, force: true }); });
+
+  const pdf = Buffer.from("%PDF-1.4\n%queued delivery proof\n%%EOF\n", "utf8");
+  const uploaded = await upload(app, pdf, { name: "queued.pdf", mediaType: "application/pdf" });
+  const first = await post(app, { text: "@Queue ACP slow first", clientMessageId: randomUUID() });
+  await withTimeout((async () => {
+    for (;;) {
+      const started = await readFile(startedPath, "utf8").catch(() => null);
+      if (started?.includes("slow first")) return;
+      await delay(25);
+    }
+  })(), 5_000, "The first turn never started");
+  const second = await post(app, { text: "@Queue ACP second with PDF", clientMessageId: randomUUID(), attachmentIds: [uploaded.attachment.id] });
+  await delay(150);
+  const deliveredPath = join(agentWorkspace, "received-attachments", uploaded.attachment.id);
+  assert.equal(await readFile(deliveredPath).catch((error) => error.code), "ENOENT", "a queued turn delivered its file before starting");
+  const queuedState = await request(app, "/api/state");
+  assert.equal(queuedState.executions.find((execution) => execution.id === second.executions[0].id).status, "queued");
+  await writeFile(releasePath, "go");
+  const firstDone = await waitForExecution(app, first.executions[0].id);
+  const secondDone = await waitForExecution(app, second.executions[0].id);
+  assert.equal(firstDone.execution.status, "completed");
+  assert.equal(secondDone.execution.status, "completed");
+  assert.deepEqual(await readFile(deliveredPath), pdf);
+  assert.equal(secondDone.execution.attachmentDelivery.find((entry) => entry.id === uploaded.attachment.id)?.mode, "workspace");
+});
+
+test("a transport that rejects an inline binary gets an accurate actionable message", { timeout: 30_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-binary-reject-"));
+  const token = randomBytes(32).toString("hex");
+  await writeFile(join(directory, "token"), `${token}\n`, { mode: 0o600 });
+  const harness = join(directory, "reject-harness.mjs");
+  await writeFile(harness, [
+    'import { createInterface } from "node:readline";',
+    'const write = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\\n`);',
+    'createInterface({ input: process.stdin }).on("line", (line) => {',
+    "  const message = JSON.parse(line);",
+    '  if (message.method === "initialize") write({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });',
+    '  else if (message.method === "session/new") write({ id: message.id, result: { sessionId: "reject-session" } });',
+    '  else if (message.method === "session/load") write({ id: message.id, result: {} });',
+    '  else if (message.method === "session/prompt") {',
+    '    const binary = message.params.prompt.some((block) => block.type === "resource" && typeof block.resource?.blob === "string");',
+    '    if (binary) write({ id: message.id, error: { code: -32602, message: "unsupported prompt content type: resource (binary)" } });',
+    "    else {",
+    '      write({ method: "session/update", params: { sessionId: message.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } } } });',
+    '      write({ id: message.id, result: { stopReason: "end_turn" } });',
+    "    }",
+    "  }",
+    "});",
+  ].join("\n") + "\n", { mode: 0o755 });
+  const nodeConfig = join(directory, "node.json");
+  await writeFile(nodeConfig, JSON.stringify({
+    nodeId: "demo-dell",
+    listenHost: "127.0.0.1",
+    listenPort: 0,
+    tokenFile: join(directory, "token"),
+    workspaceRoot: join(directory, "node-workspace"),
+    stateRoot: join(directory, "node-state"),
+    agents: [{ agentId: "reject-agent", title: "Reject Agent", command: harness }],
+  }));
+  const node = spawn(process.execPath, [nodeScript, "--config", nodeConfig], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+  let nodeStderr = "";
+  node.stderr.on("data", (chunk) => { nodeStderr += chunk.toString("utf8"); });
+  const listening = await waitForEvent(node, "qenbet.listening", () => nodeStderr);
+  const agentConfig = join(directory, "agent.json");
+  await writeFile(agentConfig, JSON.stringify({ agentId: "reject-agent", host: "127.0.0.1", port: listening.port, tokenFile: join(directory, "token") }));
+  await writeFile(join(directory, "agents.json"), JSON.stringify([{
+    id: "reject-agent",
+    name: "Reject Agent",
+    nodeId: "demo-dell",
+    transport: "remote-acp",
+    config: agentConfig,
+    centralWorkspace: join(directory, "central"),
+    color: "pink",
+    enabled: true,
+  }]));
+  const app = await startApp(directory);
+  t.after(async () => {
+    await stopProcess(app.child);
+    await stopProcess(node);
+    await rm(directory, { recursive: true, force: true });
+  });
+  const pdf = Buffer.from("%PDF-1.4\n%reject proof\n%%EOF\n", "utf8");
+  const uploaded = await upload(app, pdf, { name: "reject.pdf", mediaType: "application/pdf" });
+  const posted = await post(app, { text: "@Reject Agent inspect", clientMessageId: randomUUID(), attachmentIds: [uploaded.attachment.id] });
+  const execution = await waitForTerminal(app, posted.executions[0].id);
+  assert.equal(execution.status, "failed");
+  assert.match(execution.error, /workspace for custom ACP agents/i);
+  assert.match(execution.error, /does not use that path/i);
+  assert.doesNotMatch(execution.error, /FILE-02/);
 });
 
 test("room deletion waits for delayed uploads and releases guards after aborted transfers", async (t) => {

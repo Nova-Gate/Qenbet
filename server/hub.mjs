@@ -995,32 +995,41 @@ export class Hub {
     // `local-acp` harnesses may reject binary ACP resources. Any non-inline
     // attachment is delivered into that agent's own workspace instead. Fake and
     // remote connectors keep receiving the existing inline content blocks.
-    const inlineBinary = agent?.transport !== "local-acp" && (origin?.attachments ?? []).some((attachment) => needsWorkspaceDelivery(attachment));
+    let inlineBinary = false;
     try {
       if (!origin || !agent) throw problem("Execution origin or agent is missing.", 404);
-      const attachments = [];
-      const workspaceLines = [];
-      for (const metadata of origin.attachments ?? []) {
-        const attachment = this.state.attachments.find((candidate) => candidate.id === metadata.id && candidate.roomId === origin.roomId);
-        if (!attachment) throw problem("Execution attachment metadata is missing.", 409);
-        const content = await this.attachmentStore.read(attachment);
-        if (agent.transport === "local-acp" && needsWorkspaceDelivery(attachment)) {
-          const path = await deliverAttachmentToWorkspace({ workspace: this.runtime.workspace(agent), attachment, content });
-          workspaceLines.push(workspaceDeliveryText(attachment, path));
-        } else {
-          attachments.push(acpAttachmentBlock(attachment, content));
-        }
-      }
-      if (workspaceLines.length) attachments.push({ type: "text", text: `\n${workspaceLines.join("\n")}\n` });
       const sessionId = this.state.agents.find((candidate) => candidate.id === execution.agentId)?.sessionId;
       const result = await this.runtime.run(execution.agentId, sessionId, origin.text, {
         executionId,
-        attachments,
         onStart: async () => {
           if (this.stopping || execution.status !== "queued") return;
           this.transitionExecution(execution, "running");
           await this.save();
           this.emit("change");
+        },
+        prepare: async () => {
+          const attachments = [];
+          const workspaceLines = [];
+          const delivery = [];
+          for (const metadata of origin.attachments ?? []) {
+            const attachment = this.state.attachments.find((candidate) => candidate.id === metadata.id && candidate.roomId === origin.roomId);
+            if (!attachment) throw problem("Execution attachment metadata is missing.", 409);
+            const content = await this.attachmentStore.read(attachment);
+            if (agent.transport === "local-acp" && needsWorkspaceDelivery(attachment)) {
+              const path = await deliverAttachmentToWorkspace({ workspace: this.runtime.workspace(agent), attachment, content });
+              workspaceLines.push(workspaceDeliveryText(attachment, path));
+              delivery.push({ id: attachment.id, name: attachment.name, mediaType: attachment.mediaType, mode: "workspace", path });
+            } else {
+              attachments.push(acpAttachmentBlock(attachment, content));
+              delivery.push({ id: attachment.id, name: attachment.name, mediaType: attachment.mediaType, mode: "inline" });
+              if (agent.transport !== "local-acp" && needsWorkspaceDelivery(attachment)) inlineBinary = true;
+            }
+          }
+          if (workspaceLines.length) attachments.push({ type: "text", text: `\n${workspaceLines.join("\n")}\n` });
+          execution.attachmentDelivery = delivery;
+          await this.save();
+          this.emit("change");
+          return attachments;
         },
       });
       if (this.stopping || result.cancelled || execution.status !== "running") return execution;
@@ -1045,7 +1054,7 @@ export class Hub {
       const unknown = error.outcomeUnknown === true;
       const binaryRejected = inlineBinary && !unknown && /unsupported prompt content|resource \(binary\)|binary/i.test(message);
       const summary = binaryRejected
-        ? `Execution failed: this harness rejected a binary attachment (for example PDF). Send text or image attachments, or wait for the FILE-02 workspace-delivery fallback. ${message}`
+        ? `Execution failed: this transport rejected an inline binary attachment. Binary attachments are delivered into the workspace for custom ACP agents; this transport does not use that path. Use text or image attachments or extend delivery for this transport. ${message}`
         : unknown
           ? `Execution outcome unknown${error.timeout ? " (prompt timed out)" : ""}: ${message}`
           : `Execution failed: ${message}`;

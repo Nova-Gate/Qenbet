@@ -86,6 +86,18 @@ export function workspaceDeliveryText(attachment, path) {
   return `Attachment ${attachment.name} (${attachment.mediaType}, ${attachment.size} bytes, SHA-256 ${attachment.sha256}) is available in your workspace at ${path}.`;
 }
 
+// A hard crash between write and rename can leave a delivery temporary. Only
+// agent delivery directories use this suffix, and only old files are removed.
+async function removeStaleDeliveryTemporaries(directory, olderThanMs = 60 * 60 * 1000) {
+  const cutoff = Date.now() - olderThanMs;
+  const entries = await readdir(directory).catch(() => []);
+  await Promise.all(entries.filter((name) => name.endsWith(".tmp")).map(async (name) => {
+    const path = join(directory, name);
+    const info = await stat(path).catch(() => null);
+    if (info && info.mtimeMs < cutoff) await rm(path, { force: true }).catch(() => {});
+  }));
+}
+
 export async function deliverAttachmentToWorkspace({ workspace, attachment, content }) {
   if (!/^[-a-f0-9]{36}$/.test(attachment.id)) throw problem("Invalid attachment identity.");
   const root = resolve(workspace);
@@ -100,15 +112,15 @@ export async function deliverAttachmentToWorkspace({ workspace, attachment, cont
   if (realDirectory !== realRoot && !realDirectory.startsWith(`${realRoot}${sep}`)) {
     throw problem("Attachment delivery escaped the workspace.", 409);
   }
+  await removeStaleDeliveryTemporaries(realDirectory);
   const target = join(realDirectory, attachment.id);
   const existing = await lstat(target).catch((error) => error.code === "ENOENT" ? null : Promise.reject(error));
   if (existing?.isSymbolicLink()) throw problem("The attachment target is a symlink.", 409);
   if (existing && !existing.isFile()) throw problem("The attachment target is not a regular file.", 409);
   if (existing) {
+    if (existing.size !== content.length) throw problem("The attachment target already holds different bytes.", 409);
     const current = await readFile(target);
-    if (current.length !== content.length || digest(current) !== attachment.sha256) {
-      throw problem("The attachment target already holds different bytes.", 409);
-    }
+    if (digest(current) !== attachment.sha256) throw problem("The attachment target already holds different bytes.", 409);
     return target;
   }
   const temporary = join(realDirectory, `${attachment.id}.${process.pid}.${randomUUID()}.tmp`);
