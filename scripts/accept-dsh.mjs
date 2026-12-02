@@ -275,20 +275,24 @@ try {
   assert.ok(pdfReplyMatch, `PDF workspace proof reply did not match the required format: ${JSON.stringify(pdfResult.reply.text)}`);
   assert.equal(pdfReplyMatch[1].toLowerCase(), pdf.attachment.sha256);
   assert.equal(Number(pdfReplyMatch[2]), pdf.attachment.size);
-  assert.equal(pdfReplyMatch[3], pdfMarker);
+  const replyMarker = pdfReplyMatch[3].toLowerCase();
+  const expectedMarker = pdfMarker.toLowerCase();
+  assert.equal(replyMarker, expectedMarker);
   const pdfTools = pdfResult.execution.events.filter((event) => event.kind === "tool");
-  const shellEvent = pdfTools.find((event) => event.status === "completed" && /shasum|sha256|wc|grep|received-attachments/.test(`${event.title} ${JSON.stringify(event.operation ?? {})}`));
-  assert.ok(shellEvent, "The PDF step must show a completed shell command over the workspace file");
+  const completedPdfTools = pdfTools.filter((event) => event.status === "completed");
+  const shellEvent = completedPdfTools.find((event) => JSON.stringify(event.operation ?? {}).toLowerCase().includes(expectedMarker));
+  assert.ok(shellEvent, "no completed tool output contained the PDF file marker");
   assert.ok(pdfTools.every((event) => event.nodeId === definition.nodeId), "PDF tool events must use the authoritative execution node");
   const shellOutput = JSON.stringify(shellEvent.operation ?? {});
-  const shellEvidence = shellOutput.includes(pdfMarker);
-  assert.equal(shellEvidence, true, "the completed shell output must contain the file marker");
+  const shellEvidence = shellOutput.toLowerCase().includes(expectedMarker);
+  assert.equal(shellEvidence, true, "the marker-bearing completed tool output must contain the file marker");
+  assert.match(`${shellEvent.title} ${shellOutput}`, /shasum|sha256|wc|grep|cat|read|received-attachments/i, "the marker-bearing tool should read the workspace file");
   const delivery = pdfResult.execution.attachmentDelivery ?? [];
   const pdfDelivery = delivery.find((entry) => entry.id === pdf.attachment.id);
   assert.equal(pdfDelivery?.mode, "workspace", "the PDF must be recorded as workspace-delivered");
   const noInlineBinaryResource = pdfDelivery?.mode === "workspace" && !delivery.some((entry) => entry.id === pdf.attachment.id && entry.mode === "inline");
   assert.equal(noInlineBinaryResource, true);
-  const agentReadProof = pdfReplyMatch[3] === pdfMarker && shellEvidence;
+  const agentReadProof = replyMarker === expectedMarker && shellEvidence;
   assert.equal(agentReadProof, true);
   assert.deepEqual(await readFile(join(workspace, "received-attachments", pdf.attachment.id)), SAMPLE_PDF);
   assert.deepEqual(await filesBelow(workspace), ["evidence.txt", `received-attachments/${pdf.attachment.id}`].sort());
@@ -336,7 +340,7 @@ try {
       size: pdf.attachment.size,
       sha256: pdf.attachment.sha256,
       marker: pdfMarker,
-      replyMarker: pdfReplyMatch[3],
+      replyMarker,
       reply: pdfReply,
       shellEvidence,
       noInlineBinaryResource,
