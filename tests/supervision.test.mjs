@@ -192,6 +192,7 @@ test("queue ordering, concurrent deduplication, stop, safe retry, and active-roo
   const retry = await request(app, `/api/executions/${failed.id}/retry`, { method: "POST" });
   assert.equal(retry.attempt, 2);
   assert.equal(retry.retryOf, failed.id);
+  assert.equal("attachmentDelivery" in retry, false, "retry responses must not carry execution delivery records");
   await requestError(app, `/api/executions/${failed.id}/retry`, { method: "POST" }, 409);
   const retried = await waitForExecution(app, retry.id, "completed");
   assert.ok(retried.resultMessageId);

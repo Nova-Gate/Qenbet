@@ -336,6 +336,7 @@ test("local-acp binary attachments are delivered through the agent workspace wit
   const pdf = Buffer.from("%PDF-1.4\n%Qenbet workspace delivery proof\n1 0 obj<</Type/Catalog>>endobj\n%%EOF\n", "utf8");
   const first = await upload(app, pdf, { name: "report.pdf", mediaType: "application/pdf" });
   const firstPost = await post(app, { text: "@Workspace ACP inspect the PDF", clientMessageId: randomUUID(), attachmentIds: [first.attachment.id] });
+  assert.equal("attachmentDelivery" in firstPost.executions[0], false, "post responses must not carry execution delivery records");
   const firstExecution = await waitForTerminal(app, firstPost.executions[0].id);
   assert.equal(firstExecution.status, "completed", firstExecution.error);
   const blocks = JSON.parse(await readFile(promptPath, "utf8"));

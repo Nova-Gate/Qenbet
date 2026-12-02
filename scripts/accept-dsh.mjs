@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -72,6 +72,7 @@ const definition = {
 await writeFile(agentsPath, `${JSON.stringify([definition], null, 2)}\n`);
 await writeFile(guardPath, "No DSH task artifact may replace this file.\n");
 const uploadedIds = [];
+const generatedIds = [];
 let promptAttempts = 0;
 const countedExecutions = new Set();
 let app;
@@ -298,19 +299,57 @@ try {
   assert.deepEqual(await filesBelow(workspace), ["evidence.txt", `received-attachments/${pdf.attachment.id}`].sort());
   assert.equal((await request("/api/health")).descendantCleanup, "available");
 
+  const genMarker = `QENBET_GEN_${randomBytes(6).toString("hex")}`;
+  const genId = await post(
+    `@DeepSeek Harness Create a Markdown file at outbox/report.md in your workspace containing exactly the heading "# Qenbet generated report", an empty line, and the line "Marker: ${genMarker}". Use the write tool. Then use the bash tool once to run \`shasum -a 256 outbox/report.md\` and \`wc -c <outbox/report.md>\` and reply with exactly \`QENBET_DSH_GEN_DONE <sha256> <size>\` using those values. Do not create or modify any other file.`,
+    "dsh-real-generated-task",
+  );
+  const genResult = await waitForExecution(genId, ["completed", "failed", "interrupted", "unknown"]);
+  assert.equal(genResult.execution.status, "completed", genResult.execution.error);
+  const genReply = genResult.reply.text.trim().replace(/^`+|`+$/g, "").trim();
+  const genReplyMatch = genReply.match(/^QENBET_DSH_GEN_DONE\s+([a-f0-9]{64})\s+(\d+)$/i);
+  assert.ok(genReplyMatch, `Generated-file reply did not match the required format: ${JSON.stringify(genResult.reply.text)}`);
+  const generatedAttachments = genResult.reply.attachments ?? [];
+  assert.equal(generatedAttachments.length, 1, "the reply must carry exactly one generated attachment");
+  const generated = generatedAttachments[0];
+  assert.equal(generated.origin, "generated");
+  assert.equal(generated.agentId, definition.id);
+  assert.equal(generated.executionId, genResult.execution.id);
+  assert.equal(generated.messageId, genResult.reply.id);
+  assert.equal(generated.mediaType, "text/markdown");
+  assert.equal(generated.name, "report.md");
+  assert.equal(generated.sha256, genReplyMatch[1].toLowerCase());
+  assert.equal(generated.size, Number(genReplyMatch[2]));
+  const generatedDownload = await fetch(new URL(`/api/attachments/${generated.id}/content`, app.base));
+  assert.equal(generatedDownload.status, 200);
+  const generatedBytes = Buffer.from(await generatedDownload.arrayBuffer());
+  assert.equal(createHash("sha256").update(generatedBytes).digest("hex"), generated.sha256);
+  assert.equal(generatedBytes.length, generated.size);
+  const generatedText = generatedBytes.toString("utf8");
+  assert.match(generatedText, /^# Qenbet generated report/m);
+  assert.ok(generatedText.includes(genMarker), "the generated file must contain the marker");
+  const generatedPreview = await fetch(new URL(`/api/attachments/${generated.id}/preview`, app.base));
+  assert.equal(generatedPreview.status, 200);
+  assert.equal(generatedPreview.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.ok((await generatedPreview.text()).includes(genMarker), "the preview must contain the marker");
+  assert.equal(await existsSync(join(workspace, "outbox", "report.md")), false, "the delivered outbox file must be removed");
+  generatedIds.push(generated.id);
+  assert.deepEqual(await filesBelow(workspace), ["evidence.txt", `received-attachments/${pdf.attachment.id}`].sort());
+
   const expectedControl = [
     "agents.json",
     "hub-state.json",
     "hub-state.json.load-backup",
     "outside-guard.txt",
     ...uploadedIds.map((id) => `attachments/${id}`),
+    ...generatedIds.map((id) => `attachments/${id}`),
   ].sort();
   assert.deepEqual(await filesBelow(control), expectedControl);
   assert.equal(await readFile(guardPath, "utf8"), "No DSH task artifact may replace this file.\n");
 
   const report = {
     ok: true,
-    requirements: ["AGENT-02", "AGENT-03", "AGENT-04", "EXEC-02", "EXEC-06", "EXEC-07", "FILE-01"],
+    requirements: ["AGENT-02", "AGENT-03", "AGENT-04", "EXEC-02", "EXEC-06", "EXEC-07", "FILE-01", "FILE-02"],
     adapter: "local-acp",
     harness: "DeepSeek Harness",
     commit,
@@ -319,7 +358,7 @@ try {
     dshApp: { path: DSH_APP, version: dshAppVersion },
     dshAdapter: { package: "@openma/deepseek-harness-acp", version: adapterVersion },
     permissionMode: "workspace-write (default)",
-    declaredModelCalls: 3,
+    declaredModelCalls: 4,
     promptAttempts,
     connectivity: health.status,
     nativeFileEvidence: true,
@@ -346,6 +385,20 @@ try {
       noInlineBinaryResource,
       agentReadProof,
     },
+    generatedFileReturn: {
+      status: genResult.execution.status,
+      origin: generated.origin,
+      attachmentId: generated.id,
+      name: generated.name,
+      mediaType: generated.mediaType,
+      size: generated.size,
+      sha256: generated.sha256,
+      replySha256: genReplyMatch[1].toLowerCase(),
+      replySize: Number(genReplyMatch[2]),
+      downloadHashMatched: true,
+      previewMatched: true,
+      marker: genMarker,
+    },
   };
   await writeFile(join(artifacts, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
   await rm(join(artifacts, "failure.json"), { force: true });
@@ -354,7 +407,7 @@ try {
   await rm(join(artifacts, "report.json"), { force: true });
   await writeFile(join(artifacts, "failure.json"), `${JSON.stringify({
     ok: false,
-    requirements: ["AGENT-02", "AGENT-03", "AGENT-04", "EXEC-02", "EXEC-06", "EXEC-07", "FILE-01"],
+    requirements: ["AGENT-02", "AGENT-03", "AGENT-04", "EXEC-02", "EXEC-06", "EXEC-07", "FILE-01", "FILE-02"],
     adapter: "local-acp",
     harness: "DeepSeek Harness",
     commit,
@@ -362,7 +415,7 @@ try {
     node: process.version,
     dshApp: { path: DSH_APP, version: dshAppVersion },
     dshAdapter: { package: "@openma/deepseek-harness-acp", version: adapterVersion },
-    declaredModelCalls: 3,
+    declaredModelCalls: 4,
     promptAttempts,
     error: error.message,
   }, null, 2)}\n`);

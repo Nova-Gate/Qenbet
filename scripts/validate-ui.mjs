@@ -199,6 +199,38 @@ try {
   };
   await cdp.screenshot("desktop-attachment");
 
+  await cdp.evaluate(`(() => {
+    document.querySelector('#message-input').value = '@Mini Fake write-outbox';
+    document.querySelector('#composer').requestSubmit();
+  })()`);
+  await cdp.wait(`document.querySelectorAll('.generated-attachment').length === 2`);
+  await cdp.evaluate(`document.querySelector('img.generated-thumbnail')?.scrollIntoView({ block: 'center' })`);
+  await cdp.wait(`[...document.querySelectorAll('img.generated-thumbnail')].some((image) => image.src.startsWith('blob:'))`);
+  await cdp.evaluate(`document.querySelector('.generated-preview summary').click()`);
+  await cdp.wait(`document.querySelector('.generated-preview-body')?.textContent.includes('Generated report')`);
+  const generated = await cdp.evaluate(`(async () => {
+    const cards = [...document.querySelectorAll('.generated-attachment')];
+    const reportCard = cards.find((card) => card.querySelector('.generated-name')?.textContent === 'Generated report.md');
+    const link = reportCard.querySelector('.generated-download');
+    const response = await fetch(link.href);
+    return {
+      count: cards.length,
+      badges: cards.every((card) => card.textContent.includes('GENERATED')),
+      names: cards.map((card) => card.querySelector('.generated-name')?.textContent).sort(),
+      node: cards.every((card) => card.textContent.includes('MAC-MINI')),
+      hash: cards.every((card) => card.textContent.includes('SHA-256')),
+      downloads: cards.every((card) => (card.querySelector('.generated-download')?.getAttribute('href') ?? '').includes('/content')),
+      image: [...document.querySelectorAll('img.generated-thumbnail')].some((image) => image.src.startsWith('blob:')),
+      preview: document.querySelector('.generated-preview-body').textContent,
+      download: { status: response.status, text: await response.text() },
+      fitsViewport: cards.every((card) => card.getBoundingClientRect().right <= innerWidth)
+    };
+  })()`);
+  if (generated.count !== 2 || !generated.badges || generated.names.join(",") !== "Generated report.md,pixel.png" || !generated.node || !generated.hash || !generated.downloads || !generated.image || !generated.preview.includes("Generated report") || generated.download.status !== 200 || !generated.download.text.includes("Hello from the outbox") || !generated.fitsViewport) {
+    throw new Error(`Generated file card acceptance failed: ${JSON.stringify(generated)}`);
+  }
+  await cdp.screenshot("desktop-generated");
+
   const executionVisible = await cdp.evaluate(`[...document.querySelectorAll('.execution-card')].some((card) => card.dataset.status === 'completed')`);
   await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Mini Fake')).querySelector('.agent-test').click()`);
   await cdp.wait(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Mini Fake')).textContent.includes('AVAILABLE')`);
@@ -481,6 +513,12 @@ try {
   await cdp.evaluate(`document.querySelector('.message-attachment').scrollIntoView({ block: 'center' })`);
   const mobileAttachment = await cdp.evaluate(`document.documentElement.scrollWidth <= innerWidth && document.querySelector('.message-attachment').textContent.includes('browser attachment.txt')`);
   await cdp.screenshot("mobile-attachment");
+  await cdp.evaluate(`document.querySelector('.generated-attachment')?.scrollIntoView({ block: 'center' })`);
+  const mobileGenerated = await cdp.evaluate(`(() => {
+    const cards = [...document.querySelectorAll('.generated-attachment')];
+    return cards.length === 2 && cards.every((card) => card.getBoundingClientRect().right <= innerWidth) && document.documentElement.scrollWidth <= innerWidth;
+  })()`);
+  await cdp.screenshot("mobile-generated");
   await cdp.evaluate(`[...document.querySelectorAll('.mention-chip')].find((button) => button.textContent === '@Dell Fake').click()`);
   const mobile = await cdp.evaluate(`({
     width: innerWidth,
@@ -513,7 +551,7 @@ try {
     composer: parseFloat(getComputedStyle(document.querySelector('#message-input')).fontSize),
     field: parseFloat(getComputedStyle(document.querySelector('#agent-name-input')).fontSize)
   })`);
-  const report = { url, desktop, attachmentUi, supervision, registered, disabled, removed, customAgent, roomScoped, roomReply, roomLifecycle, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileForm, inputFont, runtimeExceptions: failures };
+  const report = { url, desktop, attachmentUi, generated, supervision, registered, disabled, removed, customAgent, roomScoped, roomReply, roomLifecycle, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileForm, inputFont, runtimeExceptions: failures };
   await writeFile(join(artifacts, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
   console.log(JSON.stringify(report, null, 2));
   if (desktop.rooms !== 1 || desktop.agents !== 2 || !desktop.railVisible || !desktop.inspectorVisible || desktop.horizontalOverflow || !desktop.replyVisible) throw new Error("Desktop acceptance failed");
@@ -523,7 +561,7 @@ try {
   if (roomScoped.rooms !== 2 || !roomScoped.mini || !roomScoped.dellExcluded || !roomReply || !Object.values(roomLifecycle).every(Boolean)) throw new Error("Room management acceptance failed");
   if (!drawer.inspectorOpen || !drawer.backdropVisible || drawer.horizontalOverflow) throw new Error("Mobile drawer acceptance failed");
   if (!mobile.railHidden || !mobile.inspectorClosed || !mobile.armySelected || !mobile.addressed || mobile.horizontalOverflow) throw new Error("Mobile acceptance failed");
-  if (!mobileApproval || !mobileQuestion || !mobileProgress || !mobileAttachment) throw new Error("Mobile interaction acceptance failed");
+  if (!mobileApproval || !mobileQuestion || !mobileProgress || !mobileAttachment || !mobileGenerated) throw new Error("Mobile interaction acceptance failed");
   if (!mobileForm.fitsViewport || !mobileForm.singleColumn || !mobileForm.localFieldsVisible || !mobileForm.customFieldsVisible || !mobileForm.customFits) throw new Error("Mobile form acceptance failed");
   if (inputFont.composer < 16 || inputFont.field < 16) throw new Error("Form controls must use at least 16px text");
   if (failures.length) throw new Error("Browser runtime exceptions occurred");

@@ -183,7 +183,7 @@ test("native form questions and detailed permissions resume with persisted termi
   const reply = state.messages.find((message) => message.id === completedRejection.resultMessageId);
   assert.match(reply.text, /rejected/);
   const persisted = JSON.parse(await readFile(join(directory, "hub-state.json"), "utf8"));
-  assert.equal(persisted.version, 7);
+  assert.equal(persisted.version, 8);
   assert.deepEqual(persisted.approvals.map((approval) => approval.status), ["answered", "rejected"]);
   assert.equal(persisted.approvals.every((approval) => approval.resolvedAt), true);
   assert.deepEqual(JSON.parse(await readFile(join(directory, "mini-state", "client-capabilities.json"), "utf8")), { elicitation: { form: {} } });
@@ -374,8 +374,9 @@ test("a toolCallId-only permission is enriched from recorded tool progress", { t
   assert.equal(approval.operation.rawInput.file_path, "/tmp/proof.txt");
   assert.deepEqual(approval.operation.locations, [{ path: "/tmp/proof.txt" }]);
   const decided = await hub.respondApproval(approval.id, { optionId: "allow-once" });
+  assert.equal(decided.kind, "permission");
   assert.equal(decided.status, "approved");
-  assert.equal("attachmentDelivery" in decided, false, "approval responses must not carry execution delivery records");
+  assert.equal(JSON.stringify(decided).includes("attachmentDelivery"), false, "approval responses must not carry execution delivery records");
   assert.deepEqual(await pending, { outcome: { outcome: "selected", optionId: "allow-once" } });
 });
 
