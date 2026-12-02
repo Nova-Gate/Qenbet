@@ -22,7 +22,8 @@ const SPLIT_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAFklEQVR4nGP4z8DwHxmjcf9jiAxPBQCDF3+BnkhDygAAAABJRU5ErkJggg==",
   "base64",
 );
-const SAMPLE_PDF = Buffer.from("%PDF-1.4\n%Qenbet acceptance PDF\n1 0 obj<</Type/Catalog>>endobj\n%%EOF\n", "utf8");
+const pdfMarker = `QENBET_PDF_${randomBytes(6).toString("hex")}`;
+const SAMPLE_PDF = Buffer.from(`%PDF-1.4\n% ${pdfMarker}\n%Qenbet acceptance PDF\n1 0 obj<</Type/Catalog>>endobj\n%%EOF\n`, "utf8");
 
 const commit = (() => {
   try { return execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim(); } catch { return null; }
@@ -262,18 +263,33 @@ try {
   assert.equal(await readFile(guardPath, "utf8"), "No DSH task artifact may replace this file.\n");
 
   const pdf = await upload("application/pdf", "report.pdf", SAMPLE_PDF, `dsh-real-pdf-${randomUUID()}`);
-  const pdfId = await post(
-    "@DeepSeek Harness A PDF is attached to this message. The attachment notice in this message contains its absolute workspace path, byte size, and SHA-256. Use the bash tool exactly once to run `shasum -a 256 <path>` and `wc -c <path>` on that path, then reply with exactly `QENBET_DSH_PDF <sha256> <size>` using the values the command returns. Do not create or modify any other file.",
-    "dsh-real-pdf-task",
-    [pdf.attachment.id],
-  );
+  const pdfPrompt = "@DeepSeek Harness A PDF is attached to this message. The attachment notice in this message contains its absolute workspace path, byte size, and SHA-256. The file itself contains a line with a token beginning `QENBET_PDF_`. Use the bash tool exactly once to run `shasum -a 256 <path>`, `wc -c <path>`, and extract that token (for example with `grep -o 'QENBET_PDF_[a-f0-9]*' <path>`) on that path. Reply with exactly `QENBET_DSH_PDF <sha256> <size> <marker>` using the values the commands return. Do not create or modify any other file.";
+  assert.equal(pdfPrompt.includes(pdfMarker), false, "the fixture marker must not be in the prompt");
+  const pdfId = await post(pdfPrompt, "dsh-real-pdf-task", [pdf.attachment.id]);
   const pdfResult = await waitForExecution(pdfId, ["completed", "failed", "interrupted", "unknown"]);
   assert.equal(pdfResult.execution.status, "completed", pdfResult.execution.error);
+  const pdfOrigin = pdfResult.snapshot.messages.find((message) => message.id === pdfResult.execution.originId);
+  assert.equal(pdfOrigin.text.includes(pdfMarker), false, "the fixture marker must not be in the stored message");
   const pdfReply = pdfResult.reply.text.trim().replace(/^`+|`+$/g, "").trim();
-  assert.match(pdfReply, new RegExp(`^QENBET_DSH_PDF\\s+${pdf.attachment.sha256}\\s+${pdf.attachment.size}$`, "i"), `PDF workspace proof reply did not match the stored bytes: ${JSON.stringify(pdfResult.reply.text)}`);
+  const pdfReplyMatch = pdfReply.match(/^QENBET_DSH_PDF\s+([a-f0-9]{64})\s+(\d+)\s+(QENBET_PDF_[a-f0-9]+)$/i);
+  assert.ok(pdfReplyMatch, `PDF workspace proof reply did not match the required format: ${JSON.stringify(pdfResult.reply.text)}`);
+  assert.equal(pdfReplyMatch[1].toLowerCase(), pdf.attachment.sha256);
+  assert.equal(Number(pdfReplyMatch[2]), pdf.attachment.size);
+  assert.equal(pdfReplyMatch[3], pdfMarker);
   const pdfTools = pdfResult.execution.events.filter((event) => event.kind === "tool");
-  assert.ok(pdfTools.some((event) => event.status === "completed" && /shasum|sha256|wc|received-attachments/.test(`${event.title} ${JSON.stringify(event.operation ?? {})}`)), "The PDF step must show a completed shell command over the workspace file");
+  const shellEvent = pdfTools.find((event) => event.status === "completed" && /shasum|sha256|wc|grep|received-attachments/.test(`${event.title} ${JSON.stringify(event.operation ?? {})}`));
+  assert.ok(shellEvent, "The PDF step must show a completed shell command over the workspace file");
   assert.ok(pdfTools.every((event) => event.nodeId === definition.nodeId), "PDF tool events must use the authoritative execution node");
+  const shellOutput = JSON.stringify(shellEvent.operation ?? {});
+  const shellEvidence = shellOutput.includes(pdfMarker);
+  assert.equal(shellEvidence, true, "the completed shell output must contain the file marker");
+  const delivery = pdfResult.execution.attachmentDelivery ?? [];
+  const pdfDelivery = delivery.find((entry) => entry.id === pdf.attachment.id);
+  assert.equal(pdfDelivery?.mode, "workspace", "the PDF must be recorded as workspace-delivered");
+  const noInlineBinaryResource = pdfDelivery?.mode === "workspace" && !delivery.some((entry) => entry.id === pdf.attachment.id && entry.mode === "inline");
+  assert.equal(noInlineBinaryResource, true);
+  const agentReadProof = pdfReplyMatch[3] === pdfMarker && shellEvidence;
+  assert.equal(agentReadProof, true);
   assert.deepEqual(await readFile(join(workspace, "received-attachments", pdf.attachment.id)), SAMPLE_PDF);
   assert.deepEqual(await filesBelow(workspace), ["evidence.txt", `received-attachments/${pdf.attachment.id}`].sort());
   assert.equal((await request("/api/health")).descendantCleanup, "available");
@@ -315,13 +331,16 @@ try {
     providerCredentialFieldsInRegistry: false,
     pdfWorkspaceDelivery: {
       status: pdfResult.execution.status,
-      mode: "workspace",
+      mode: pdfDelivery.mode,
       attachmentId: pdf.attachment.id,
       size: pdf.attachment.size,
       sha256: pdf.attachment.sha256,
+      marker: pdfMarker,
+      replyMarker: pdfReplyMatch[3],
       reply: pdfReply,
-      shellEvidence: true,
-      noInlineBinaryResource: true,
+      shellEvidence,
+      noInlineBinaryResource,
+      agentReadProof,
     },
   };
   await writeFile(join(artifacts, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
