@@ -253,6 +253,12 @@ test("SIGTERM returns within the deadline with terminal states and no orphans", 
     await delay(25);
   }
   const pid = await harnessPid(directory);
+  const promptPath = join(directory, "workspace", "last-prompt.txt");
+  const promptDeadline = Date.now() + 5_000;
+  while (!existsSync(promptPath)) {
+    if (Date.now() > promptDeadline) throw new Error("The running turn never reached the agent prompt.");
+    await delay(20);
+  }
   const exited = once(child, "exit");
   const started = Date.now();
   child.kill("SIGTERM");
@@ -366,6 +372,17 @@ test("shutdown stops several agents concurrently without orphans", { timeout: 30
   const posted = await hub.post({ text: "@everyone slow:5000", clientMessageId: "multi-agent" });
   for (const execution of posted.executions) await waitForStatus(hub, execution.id, "running");
   const pids = [await harnessPid(directory, "state-a"), await harnessPid(directory, "state-b")];
+  const promptDeadline = Date.now() + 5_000;
+  for (const id of ["a", "b"]) {
+    const promptPath = join(directory, `workspace-${id}`, "last-prompt.txt");
+    while (!existsSync(promptPath)) {
+      if (Date.now() > promptDeadline) throw new Error(`Agent ${id} never reached the agent prompt.`);
+      await delay(20);
+    }
+  }
+  for (const execution of posted.executions) {
+    assert.equal(hub.state.executions.find((candidate) => candidate.id === execution.id).dispatched, true);
+  }
   const started = Date.now();
   await hub.stop();
   assert.ok(Date.now() - started < 4_000, "shutdown was not concurrent");
