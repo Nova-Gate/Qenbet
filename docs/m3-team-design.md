@@ -67,10 +67,11 @@ A team is a reusable named group with one lead and explicit members.
 
 ### Mention resolution
 
-Team mentions use the same start-of-message grammar as agent mentions. The resolver builds one candidate list from enabled teams and enabled room members, then repeatedly takes the longest matching name that ends at a word boundary, consumes it, and skips punctuation/whitespace before the next `@`.
+Team mentions use the same start-of-message grammar as agent mentions. The resolver builds one consumption candidate list from all known team names (enabled and disabled) and all known agent names, but expands only enabled members of the current room. It repeatedly takes the longest matching name that ends at a word boundary, consumes it, and skips punctuation/whitespace before the next `@`.
 
 - The longest team/agent candidate is evaluated before the `@everyone` keyword; only a standalone word-boundary `@everyone` whose length is not extended by a team/agent name selects the whole room. `@Everyone Crew` therefore addresses the team, while `@everyone` and `@everyone status` remain the keyword.
-- A team expands to the intersection of its members, enabled agents, and the current room's members. Disabled teams are not mentionable.
+- A matched target that is disabled or outside the room consumes the token, contributes zero recipients, and never falls through to the keyword or a shorter name. This includes a disabled team named `Everyone Crew` and a disabled agent named `Everyone Bot`.
+- An enabled team expands to the intersection of its members, enabled agents, and the current room's members.
 - Explicit agent mentions and team expansions are deduplicated while preserving first-selected order.
 - A team with zero enabled room members is still consumed but contributes no recipients; the message posts without execution.
 - `@everyone` keeps its existing room-member meaning and consumes no team. A bare keyword still wins over an exact same-length candidate such as an agent named `Everyone`.
@@ -180,6 +181,7 @@ Slice 1 offline:
 - Longest-name mention wins between overlapping team and agent names; team expansion is room-filtered, enabled-only, deduplicated with explicit mentions, and consumes punctuation correctly.
 - A team with zero enabled room members yields no recipients; a disabled team is not mentionable.
 - An `@everyone`-prefixed team name (`Everyone Crew`) addresses only its enabled room members; bare word-boundary `@everyone` still addresses the room.
+- A disabled `Everyone Crew` team, a disabled `Everyone Bot` agent, and a normal disabled team name are consumed with zero recipients, create no executions, and do not broadcast; bare `@everyone` and ordinary names are unaffected.
 - Interior CR/control characters are rejected in team names and agent name/node identity.
 - A retried execution preserves `rootOriginId`, parent/depth/delegator, taskId, teamId, and promptText.
 - Executions started by a team mention carry `teamId`, `rootOriginId`, and `depth: 0`.

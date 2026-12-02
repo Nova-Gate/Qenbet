@@ -220,6 +220,46 @@ test("@everyone-prefixed team names resolve as teams instead of the keyword", as
   assert.deepEqual(posted.executions.map((execution) => execution.agentId), ["mini"]);
 });
 
+test("disabled everyone-prefixed names consume without broadcasting", async (t) => {
+  const { hub, directory } = await makeHub(t, 3);
+  const team = await hub.createTeam({ name: "Everyone Crew", leadAgentId: "mini", memberIds: ["mini"], enabled: false });
+  const bot = await hub.createAgent({
+    name: "Everyone Bot",
+    nodeId: "mac-mini",
+    transport: "local-fake",
+    workspace: join(directory, "everyone-bot-workspace"),
+    state: join(directory, "everyone-bot-state"),
+    centralWorkspace: join(directory, "everyone-bot-central"),
+    enabled: false,
+  });
+  const dormant = await hub.createTeam({ name: "Dormant", leadAgentId: "dell", memberIds: ["dell"], enabled: false });
+  const army = hub.state.rooms.find((room) => room.id === "army");
+
+  assert.deepEqual(hub.resolveMentions("@Everyone Crew hello", army), { agentIds: [], teamIds: [] });
+  assert.deepEqual(hub.resolveMentions("@Everyone Bot hello", army), { agentIds: [], teamIds: [] });
+  assert.deepEqual(hub.resolveMentions("@Dormant hello", army), { agentIds: [], teamIds: [] });
+  assert.deepEqual(hub.resolveMentions("@Mini hello", army), { agentIds: ["mini"], teamIds: [] });
+  assert.deepEqual(hub.resolveMentions("@everyone hello", army), { agentIds: ["mini", "mini-fake", "dell"], teamIds: [] });
+
+  const before = hub.state.messages.length;
+  const crew = await hub.post({ text: "@Everyone Crew hello", clientMessageId: "disabled-everyone-crew" });
+  assert.deepEqual(crew.recipients, []);
+  assert.deepEqual(crew.executions, []);
+  const botPost = await hub.post({ text: "@Everyone Bot hello", clientMessageId: "disabled-everyone-bot" });
+  assert.deepEqual(botPost.recipients, []);
+  assert.deepEqual(botPost.executions, []);
+  const dormantPost = await hub.post({ text: "@Dormant hello", clientMessageId: "disabled-dormant" });
+  assert.deepEqual(dormantPost.recipients, []);
+  assert.equal(hub.state.executions.length, 0);
+  assert.equal(hub.state.messages.length, before + 3);
+  assert.equal(hub.state.messages.some((message) => message.authorType === "agent"), false);
+
+  await hub.updateTeam(team.id, { enabled: true });
+  assert.deepEqual(hub.resolveMentions("@Everyone Crew hello", army), { agentIds: ["mini"], teamIds: [team.id] });
+  assert.equal(bot.enabled, false);
+  assert.equal(dormant.enabled, false);
+});
+
 test("retry preserves team and delegation provenance", async (t) => {
   const { hub } = await makeHub(t, 3);
   const at = new Date().toISOString();

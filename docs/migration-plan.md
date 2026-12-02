@@ -76,7 +76,7 @@ A real harness completes a disposable task with native tool evidence, answers a 
 
 ## M3 — Teams and controlled coordination
 
-**Status: in progress (Slice 1).** TEAM-01 is implemented on `feat/m3-teams` per `docs/m3-team-design.md`: state v9 adds teams/tasks and execution delegation/team provenance, team CRUD and collision validation, room-filtered/enabled-only/longest-name team mentions with dedupe and the existing six-recipient cap, and team chips plus a management dialog at desktop and 390 px. Offline is 170/170, check 40 files, UI passes (including the team-row address click), and the Linux `node:22` container passes 3/3. TEAM-02 (delegation), TEAM-03 (tasks/synthesis), and TEAM-04 (budget) remain planned.
+**Status: in progress (Slice 1).** TEAM-01 is implemented on `feat/m3-teams` per `docs/m3-team-design.md`: state v9 adds teams/tasks and execution delegation/team provenance, team CRUD and collision validation, room-filtered/enabled-only/longest-name team mentions with dedupe and the existing six-recipient cap, and team chips plus a management dialog at desktop and 390 px. Offline is 171/171, check 40 files, UI passes (including the team-row address click), and the Linux `node:22` container passes 3/3. TEAM-02 (delegation), TEAM-03 (tasks/synthesis), and TEAM-04 (budget) remain planned.
 
 Requirements: TEAM-01, TEAM-02, TEAM-03, TEAM-04.
 

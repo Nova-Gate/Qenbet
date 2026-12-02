@@ -400,11 +400,27 @@ export class Hub {
     let rest = text.trimStart().toLowerCase();
     if (!rest.startsWith("@")) return { agentIds: [], teamIds: [] };
     const memberIds = new Set(members.map((agent) => agent.id));
+    // Consume every known name, including disabled or out-of-room targets. A
+    // matched target that is not an enabled room member yields no recipients
+    // and must not fall through to the bare @everyone keyword.
     const targets = [
-      ...this.state.teams
-        .filter((team) => team.enabled)
-        .map((team) => ({ type: "team", id: team.id, name: team.name.toLowerCase(), expansion: team.memberIds.filter((id) => memberIds.has(id)) })),
-      ...members.map((agent) => ({ type: "agent", id: agent.id, name: agent.name.toLowerCase(), expansion: [agent.id] })),
+      ...this.state.teams.map((team) => ({
+        type: "team",
+        id: team.id,
+        name: team.name.toLowerCase(),
+        enabled: team.enabled,
+        expansion: team.enabled ? team.memberIds.filter((id) => memberIds.has(id)) : [],
+      })),
+      ...this.state.agentDefinitions.map((agent) => {
+        const active = agent.enabled && memberIds.has(agent.id);
+        return {
+          type: "agent",
+          id: agent.id,
+          name: agent.name.toLowerCase(),
+          enabled: active,
+          expansion: active ? [agent.id] : [],
+        };
+      }),
     ];
     const selected = [];
     const everyoneEnd = 9;
@@ -428,7 +444,7 @@ export class Hub {
     const agentIds = [];
     const teamIds = [];
     for (const target of selected) {
-      if (target.type === "team") teamIds.push(target.id);
+      if (target.type === "team" && target.enabled) teamIds.push(target.id);
       for (const agentId of target.expansion) agentIds.push(agentId);
     }
     return { agentIds: [...new Set(agentIds)], teamIds: [...new Set(teamIds)] };
