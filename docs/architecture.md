@@ -54,7 +54,7 @@ Owns:
 - Durable, size-bounded tool and plan progress on each execution, with coalesced tool updates, sanitized operation input/output, and authoritative execution-node attribution.
 - Room-bound ACP permission requests and native form questions with explicit pending and terminal decision records; permission operation details are preserved, redacted, and rendered as text.
 - Direct mentions, room-scoped `@everyone`, idempotent user-post receipts, and a six-turn request limit.
-- Deliberate room-bound attachments with owner-only UUID storage, size/type checks, SHA-256 receipts, retry deduplication, verified downloads, and one-message use. Bytes remain outside JSON state; text and images travel as ACP content blocks, while binaries for custom-ACP agents are written into that agent's workspace.
+- Deliberate room-bound attachments with owner-only UUID storage, size/type checks, SHA-256 receipts, retry deduplication, verified downloads, and one-message use. Bytes remain outside JSON state; text and images travel as ACP content blocks, while binaries for custom-ACP agents are written into that agent's workspace. Each execution records the prepared delivery mode (workspace or inline) in its state for acceptance and status inspection.
 - Live browser updates over server-sent events.
 - Host-independent agent addressing.
 
@@ -132,7 +132,7 @@ A repeated client message ID returns the original receipt and starts no new exec
 
 A central path must never be passed blindly to a remote machine. Each remote agent has an explicit node-local workspace root. Execution-proof files record the node ID, hostname, process, session, and actual workspace. DSH acceptance checks exact native file content and unexpected task artifacts within its isolated acceptance root; this is not an OS-level sandbox.
 
-Attachment transfer is deliberate: the Hub enforces type and size limits, stores bytes by random UUID with owner-only permissions, and verifies SHA-256 before execution and download. Text and images are sent as ACP content blocks rather than central paths. Binary attachments for custom-ACP agents are copied into the agent's own `received-attachments/` directory after checking the real workspace path, rejecting symlinked directories/targets and traversal, and reusing only identical existing bytes; the prompt references that agent-visible path with size and hash. Fake local and remote nodes write exact received bytes under the selected agent workspace's `received-attachments/` directory. Future remote tools require explicit execution-location and authorization tests; central browser or computer-use tools must never be presented as remote-machine tools.
+Attachment transfer is deliberate: the Hub enforces type and size limits, stores bytes by random UUID with owner-only permissions, and verifies SHA-256 before execution and download. Text and images are sent as ACP content blocks rather than central paths. Binary attachments for custom-ACP agents are copied into the agent's own `received-attachments/` directory at turn start (inside the per-agent queue) after checking the real workspace path, rejecting symlinked directories/targets and traversal, and reusing only identical existing bytes; the prompt references that agent-visible path with size and hash. Fake local and remote nodes write exact received bytes under the selected agent workspace's `received-attachments/` directory. The agent-side copy outlives Hub/room deletion, consistent with fake/remote behavior; stale delivery temporaries older than one hour are removed on the next delivery and there is no separate workspace-copy GC. Future remote tools require explicit execution-location and authorization tests; central browser or computer-use tools must never be presented as remote-machine tools.
 
 ## Security and deployment
 
@@ -155,7 +155,7 @@ Implemented and tested:
 - Durable coalesced tool/plan progress with operation input/output, failure display, and execution-node labels on desktop and at 390 px.
 - Room-scoped `@everyone`, duplicate-post suppression, supervision, and restart recovery.
 - Deliberate attachment upload, integrity checks, retry-safe receipts, ACP delivery, verified downloads, mobile composition, and room-deletion cleanup.
-- DSH native file, text and model-confirmed image attachment, PDF workspace delivery with exact hash/size, completed tool-progress, replay-suppression, and post-restart session-recall acceptance (`npm run test:dsh`).
+- DSH native file, text and model-confirmed image attachment, PDF workspace delivery with a hidden-marker read proof, completed tool-progress, replay-suppression, and post-restart session-recall acceptance (`npm run test:dsh`).
 - DSH native permission with enriched operation details, native `ask_user_question` form, active stop, `unknown` provider crash with reparented-descendant cleanup, and post-failure recovery acceptance (`npm run test:dsh-supervision`).
 - Room-bound approval/rejection and native question accept/decline/cancel controls on desktop and at 390 px.
 - Desktop and 390 px mobile chat, drawer, attachment, management-form, and custom-ACP/DSH-preset acceptance.
