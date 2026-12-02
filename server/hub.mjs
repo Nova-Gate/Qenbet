@@ -3,7 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { AgentRuntime } from "./agent-runtime.mjs";
 import { acpAttachmentBlock, allowedAttachmentTypes, AttachmentStore, attachmentMediaType, attachmentName, deliverAttachmentToWorkspace, isPreviewableMediaType, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE, needsWorkspaceDelivery, publicAttachment, workspaceDeliveryText } from "./attachments.mjs";
-import { collectGeneratedFiles } from "./generated-files.mjs";
+import { collectGeneratedFiles, OUTBOX_MARKER } from "./generated-files.mjs";
 import { normalizeForm, protocolValue, validateFormContent } from "./elicitation.mjs";
 import { normalizeExecutionEvent } from "./execution-events.mjs";
 import { looksLikeCredential, redactError } from "./redact.mjs";
@@ -30,6 +30,23 @@ function looksLikeCredentialFlag(argument) {
 }
 const problem = (message, status = 400) => Object.assign(new Error(message), { status });
 const clean = (value, fallback = "") => typeof value === "string" ? value.trim() : fallback;
+const MAX_WARNING_ENTRIES = 20;
+const MAX_WARNING_PATH = 120;
+const MAX_WARNING_REASON = 200;
+const truncateWarning = (value, limit) => {
+  const text = String(value ?? "");
+  return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+};
+const redactWorkspaceRoots = (value, roots) => {
+  let text = String(value ?? "");
+  for (const root of roots) {
+    if (!root) continue;
+    for (const variant of new Set([root, root.replaceAll("\\", "/")])) {
+      if (variant) text = text.split(variant).join("<workspace>");
+    }
+  }
+  return text;
+};
 
 // The internal delivery record keeps the absolute agent-workspace path for
 // diagnostics, but the state API exposes only the mode and attachment identity.
@@ -1030,15 +1047,31 @@ export class Hub {
     if (agent.transport === "remote-acp") return;
     const outbox = join(this.generatedWorkspace(agent), "outbox");
     const info = await lstat(outbox).catch((error) => error.code === "ENOENT" ? null : Promise.reject(error));
-    let quarantine = false;
-    if (info) {
-      if (info.isSymbolicLink() || !info.isDirectory()) quarantine = true;
-      else {
-        const entries = await readdir(outbox).catch((error) => error.code === "ENOENT" ? [] : Promise.reject(error));
-        quarantine = entries.length > 0;
-      }
+    const markManaged = () => writeFile(join(outbox, OUTBOX_MARKER), "managed by Qenbet\n", { mode: 0o600 });
+    if (!info) {
+      await mkdir(outbox, { recursive: true, mode: 0o700 });
+      await markManaged();
+      return;
     }
-    if (quarantine) {
+    if (info.isSymbolicLink() || !info.isDirectory()) {
+      throw problem("The agent outbox path exists but is not a directory managed by Qenbet. Move or remove it, then retry.", 409);
+    }
+    const marker = await lstat(join(outbox, OUTBOX_MARKER)).catch((error) => error.code === "ENOENT" ? null : Promise.reject(error));
+    if (marker && (marker.isSymbolicLink() || !marker.isFile())) {
+      throw problem("The agent outbox marker is not a regular file managed by Qenbet. Remove it, then retry.", 409);
+    }
+    const managed = Boolean(marker);
+    const entries = await readdir(outbox).catch((error) => error.code === "ENOENT" ? [] : Promise.reject(error));
+    const unmanagedEntries = entries.filter((name) => name !== OUTBOX_MARKER);
+    if (!managed) {
+      if (unmanagedEntries.length > 0) {
+        // Never move, read, or return operator files we did not create.
+        throw problem("The agent outbox directory is not empty and is not managed by Qenbet. Move or remove its contents, then retry; Qenbet will not read or move unmanaged files.", 409);
+      }
+      await markManaged();
+      return;
+    }
+    if (unmanagedEntries.length > 0) {
       const staleRoot = resolve(dirname(this.statePath), "generated-stale");
       const stale = join(staleRoot, executionId);
       await mkdir(staleRoot, { recursive: true, mode: 0o700 });
@@ -1052,6 +1085,7 @@ export class Hub {
       }
     }
     await mkdir(outbox, { recursive: true, mode: 0o700 });
+    await markManaged();
   }
 
   async collectGeneratedReply(agent, execution, origin) {
@@ -1079,41 +1113,62 @@ export class Hub {
     };
   }
 
-  recordGeneratedWarning(execution, agent, origin, warnings) {
+  recordGeneratedWarning(execution, agent, origin, warnings, { title = "Generated files not returned", summary = "Generated files not returned", workspace = null } = {}) {
     const at = new Date().toISOString();
-    const entries = warnings.map((warning) => `${warning.path}: ${warning.reason}`);
+    const roots = [workspace, this.generatedWorkspace(agent)];
+    const prepared = warnings.map((warning) => ({
+      path: truncateWarning(redactWorkspaceRoots(warning.path ?? "", roots), MAX_WARNING_PATH),
+      reason: truncateWarning(redactWorkspaceRoots(warning.reason ?? "", roots), MAX_WARNING_REASON),
+    }));
+    const shown = prepared.slice(0, MAX_WARNING_ENTRIES);
+    const omitted = prepared.length - shown.length;
+    const entries = shown.map((warning) => warning.path ? `${warning.path}: ${warning.reason}` : warning.reason);
+    if (omitted > 0) entries.push(`${omitted} more warnings omitted`);
     execution.events ??= [];
     execution.events.push({
       id: randomUUID(),
       kind: "warning",
       nodeId: agent.nodeId,
-      title: "Generated files not returned",
+      title,
       status: "warning",
       entries,
       createdAt: at,
       updatedAt: at,
     });
     if (execution.events.length > 100) execution.events.splice(0, execution.events.length - 100);
+    const details = shown.map((warning) => warning.path ? `${warning.path} (${warning.reason})` : warning.reason).join("; ");
     this.state.messages.push({
       id: randomUUID(),
       roomId: origin.roomId,
       authorId: "system",
       authorType: "system",
-      text: `Generated files not returned: ${warnings.map((warning) => `${warning.path} (${warning.reason})`).join("; ")}.`,
+      text: `${summary}: ${details}${omitted > 0 ? `; ${omitted} more warnings omitted` : ""}.`,
       createdAt: at,
     });
   }
 
-  async removeGeneratedSources({ delivered, manifestPath }, agent, execution, origin) {
+  async removeGeneratedSources({ delivered, manifestPath, outbox }, agent, execution, origin) {
     const warnings = [];
-    for (const path of [...delivered, ...(manifestPath ? [manifestPath] : [])]) {
+    const targets = [
+      ...delivered.map((entry) => ({ path: entry.path, rel: entry.rel })),
+      ...(manifestPath ? [{ path: manifestPath, rel: "manifest.json" }] : []),
+    ];
+    for (const target of targets) {
       try {
-        await rm(path, { force: true });
+        await rm(target.path, { force: true });
       } catch (error) {
-        warnings.push({ path, reason: `cleanup failed: ${error.message}` });
+        // The file was returned successfully; only its outbox copy survived.
+        // Keep the reason short and path-free.
+        warnings.push({ path: target.rel, reason: `cleanup failed${error.code ? ` (${error.code})` : ""}` });
       }
     }
-    if (warnings.length) this.recordGeneratedWarning(execution, agent, origin, warnings);
+    if (warnings.length) {
+      this.recordGeneratedWarning(execution, agent, origin, warnings, {
+        title: "Generated file cleanup failed",
+        summary: "Generated files were returned but their outbox copies could not be removed",
+        workspace: outbox,
+      });
+    }
   }
 
   async attachmentPreview(attachmentId) {
@@ -1181,7 +1236,7 @@ export class Hub {
         generated = await this.collectGeneratedReply(agent, execution, origin);
       } catch (error) {
         // A catastrophic outbox read must not discard the agent's answer.
-        generated = { attachments: [], warnings: [], error: error.message, delivered: [], manifestPath: null };
+        generated = { attachments: [], warnings: [], error: error.message, delivered: [], manifestPath: null, outbox: null };
       }
       const replyId = randomUUID();
       for (const attachment of generated.attachments) {
@@ -1204,13 +1259,16 @@ export class Hub {
       if (generated.warnings.length) this.recordGeneratedWarning(execution, agent, origin, generated.warnings);
       if (generated.error) {
         execution.retrySafe = false;
-        this.transitionExecution(execution, "failed", { error: `Generated-file delivery failed: ${generated.error}`, resultMessageId: reply.id });
+        const detail = redactWorkspaceRoots(generated.error, [this.generatedWorkspace(agent)]);
+        this.transitionExecution(execution, "failed", { error: `Generated-file delivery failed: ${detail}`, resultMessageId: reply.id });
       } else {
+        // Cleanup runs before the terminal transition so its warnings are part
+        // of the same persisted snapshot the client observes on completion.
+        await this.removeGeneratedSources(generated, agent, execution, origin);
         this.transitionExecution(execution, "completed", { error: null, resultMessageId: reply.id });
       }
       await this.save();
       this.emit("change");
-      if (!generated.error) await this.removeGeneratedSources(generated, agent, execution, origin);
     } catch (error) {
       if (!["queued", "running", "waiting"].includes(execution.status)) return execution;
       const message = redactError(error.message);

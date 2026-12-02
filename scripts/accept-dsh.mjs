@@ -236,7 +236,7 @@ try {
   assert.ok(completedTool, "The real DSH evidence-file tool must complete with result evidence");
   assert.ok(realTools.every((event) => event.nodeId === definition.nodeId), "Real tool events must use the authoritative execution node");
   assert.equal(await readFile(join(workspace, "evidence.txt"), "utf8"), `${marker}\n`);
-  assert.deepEqual(await filesBelow(workspace), ["evidence.txt"]);
+  assert.deepEqual(await filesBelow(workspace), ["evidence.txt", "outbox/.qenbet-outbox"].sort());
   assert.equal(await readFile(guardPath, "utf8"), "No DSH task artifact may replace this file.\n");
   const persistedBefore = JSON.parse(await readFile(statePath, "utf8"));
   const persistedDefinition = persistedBefore.agentDefinitions.find((agent) => agent.id === definition.id);
@@ -260,7 +260,7 @@ try {
   assert.deepEqual(second.execution.events, [], "Session replay and a no-tool turn must not create duplicate progress");
   const persistedAfter = JSON.parse(await readFile(statePath, "utf8"));
   assert.equal(persistedAfter.agents.find((agent) => agent.id === definition.id)?.sessionId, sessionBefore);
-  assert.deepEqual(await filesBelow(workspace), ["evidence.txt"]);
+  assert.deepEqual(await filesBelow(workspace), ["evidence.txt", "outbox/.qenbet-outbox"].sort());
   assert.equal(await readFile(guardPath, "utf8"), "No DSH task artifact may replace this file.\n");
 
   const pdf = await upload("application/pdf", "report.pdf", SAMPLE_PDF, `dsh-real-pdf-${randomUUID()}`);
@@ -296,7 +296,7 @@ try {
   const agentReadProof = replyMarker === expectedMarker && shellEvidence;
   assert.equal(agentReadProof, true);
   assert.deepEqual(await readFile(join(workspace, "received-attachments", pdf.attachment.id)), SAMPLE_PDF);
-  assert.deepEqual(await filesBelow(workspace), ["evidence.txt", `received-attachments/${pdf.attachment.id}`].sort());
+  assert.deepEqual(await filesBelow(workspace), ["evidence.txt", `received-attachments/${pdf.attachment.id}`, "outbox/.qenbet-outbox"].sort());
   assert.equal((await request("/api/health")).descendantCleanup, "available");
 
   const genMarker = `QENBET_GEN_${randomBytes(6).toString("hex")}`;
@@ -334,7 +334,7 @@ try {
   assert.ok((await generatedPreview.text()).includes(genMarker), "the preview must contain the marker");
   assert.equal(await existsSync(join(workspace, "outbox", "report.md")), false, "the delivered outbox file must be removed");
   generatedIds.push(generated.id);
-  assert.deepEqual(await filesBelow(workspace), ["evidence.txt", `received-attachments/${pdf.attachment.id}`].sort());
+  assert.deepEqual(await filesBelow(workspace), ["evidence.txt", `received-attachments/${pdf.attachment.id}`, "outbox/.qenbet-outbox"].sort());
 
   const expectedControl = [
     "agents.json",

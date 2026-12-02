@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
-import { lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { constants, createReadStream, createWriteStream } from "node:fs";
+import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -240,8 +240,11 @@ export class AttachmentStore {
 
   // Stream a generated file into the UUID store, hashing while copying and
   // enforcing the per-file byte cap during the copy, then verify the stored
-  // bytes before returning the attachment record.
-  async saveFile({ name, mediaType, sourcePath }) {
+  // bytes before returning the attachment record. The source is opened with
+  // O_NOFOLLOW and read from the descriptor so a symlink swap after the
+  // collector's realpath check cannot redirect the read. Hardlinks cannot be
+  // detected by path checks and are a documented residual limitation.
+  async saveFile({ name, mediaType, sourcePath, expected = null }) {
     const id = randomUUID();
     const path = this.path(id);
     const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
@@ -258,8 +261,15 @@ export class AttachmentStore {
         callback(null, chunk);
       },
     });
+    let handle = null;
     try {
-      await pipeline(createReadStream(sourcePath), meter, createWriteStream(temporary, { mode: 0o600, flags: "wx" }));
+      handle = await open(sourcePath, constants.O_RDONLY | constants.O_NOFOLLOW);
+      const info = await handle.stat();
+      if (!info.isFile()) throw problem("Generated source is not a regular file.", 409);
+      if (expected && (info.dev !== expected.dev || info.ino !== expected.ino)) {
+        throw problem("Generated source changed before it could be read.", 409);
+      }
+      await pipeline(handle.createReadStream({ autoClose: false }), meter, createWriteStream(temporary, { mode: 0o600, flags: "wx" }));
       const sha256 = hash.digest("hex");
       const content = await readFile(temporary);
       if (content.length !== size) throw problem("Attachment copy size changed during the transfer.", 409);
@@ -275,6 +285,8 @@ export class AttachmentStore {
       await rm(temporary, { force: true });
       await rm(path, { force: true });
       throw error;
+    } finally {
+      await handle?.close().catch(() => {});
     }
   }
 

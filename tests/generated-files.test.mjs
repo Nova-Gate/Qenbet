@@ -3,10 +3,12 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { AttachmentStore } from "../server/attachments.mjs";
+import { collectGeneratedFiles } from "../server/generated-files.mjs";
 import { Hub } from "../server/hub.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -101,8 +103,7 @@ const warningMessage = (state) => state.messages.find((message) => message.autho
 
 const HARNESS = [
   'import { execFileSync } from "node:child_process";',
-  'import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";',
-  'import { dirname, join } from "node:path";',
+  'import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";',  'import { dirname, join } from "node:path";',
   'import { createInterface } from "node:readline";',
   "const specPath = process.argv[2];",
   'const outbox = join(process.cwd(), "outbox");',
@@ -302,6 +303,99 @@ test("duplicate generated display names are suffixed", { timeout: 20_000 }, asyn
   assert.deepEqual(message.attachments.map((attachment) => attachment.name).sort(), ["report-2.md", "report.md"]);
 });
 
+test("a cleanup failure is labeled separately and never exposes the workspace path", { timeout: 15_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-generated-cleanup-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const workspace = join(directory, "workspace");
+  const outbox = join(workspace, "outbox");
+  await mkdir(outbox, { recursive: true });
+  // rm without recursive fails on a directory even as root, forcing the
+  // cleanup branch deterministically on macOS and in the Linux container.
+  const blocked = join(outbox, "blocked.md");
+  await mkdir(blocked);
+  const hub = new Hub({ root, statePath: join(directory, "hub-state.json"), agents: [] });
+  hub.state = { messages: [] };
+  const execution = { events: [] };
+  const agent = { id: "gen-acp", nodeId: "mac-mini", transport: "local-acp", centralWorkspace: workspace };
+  await hub.removeGeneratedSources({ delivered: [{ path: blocked, rel: "blocked.md" }], manifestPath: null, outbox }, agent, execution, { roomId: "army" });
+  const warning = execution.events.find((event) => event.kind === "warning");
+  assert.ok(warning, "a cleanup warning event must be recorded");
+  assert.equal(warning.title, "Generated file cleanup failed");
+  const warningText = warning.entries.join("\n");
+  assert.match(warningText, /blocked\.md/);
+  assert.match(warningText, /cleanup failed/);
+  assert.doesNotMatch(warningText, /not returned/i);
+  const system = hub.state.messages.find((message) => message.authorType === "system" && /cleanup failed/.test(message.text));
+  assert.ok(system, "a room cleanup message must be recorded");
+  assert.match(system.text, /returned but their outbox copies could not be removed/);
+  const surface = JSON.stringify({ events: execution.events, messages: hub.state.messages });
+  assert.equal(surface.includes(workspace), false, "the workspace path must not appear in events or messages");
+});
+
+test("an unmanaged non-empty outbox fails without moving or returning operator files", { timeout: 30_000 }, async (t) => {
+  const { app, directory, workspace } = await setupGenerated(t, { files: [], reply: "unused" });
+  await mkdir(join(workspace, "outbox"), { recursive: true });
+  await writeFile(join(workspace, "outbox", "operator-notes.md"), "keep me\n");
+  const posted = await post(app, { text: "@Generated ACP unmanaged", clientMessageId: "generated-unmanaged" });
+  const { execution, state } = await waitForExecution(app, posted.executions[0].id, ["failed", "unknown", "interrupted"]);
+  assert.equal(execution.status, "failed");
+  const reply = replyOf(state, execution);
+  assert.equal(reply.attachments, undefined);
+  assert.match(reply.text, /not managed by Qenbet/);
+  assert.equal(await exists(join(workspace, "outbox", "operator-notes.md")), true);
+  assert.equal(await exists(join(workspace, "outbox", ".qenbet-outbox")), false);
+  assert.equal(await exists(join(directory, "generated-stale", posted.executions[0].id)), false);
+  const surface = JSON.stringify({ messages: state.messages, executions: state.executions });
+  assert.equal(surface.includes(workspace), false, "the workspace path must not appear in messages or executions");
+});
+
+test("an oversized manifest is rejected before parsing and valid files still deliver", { timeout: 30_000 }, async (t) => {
+  const { app } = await setupGenerated(t, {
+    files: [{ path: "good.md", content: "# Good\n" }],
+    manifest: { files: [{ path: "good.md", name: "Manifest name.md" }], padding: "x".repeat(70 * 1024) },
+    reply: "manifest cap",
+  });
+  const posted = await post(app, { text: "@Generated ACP manifest cap", clientMessageId: "generated-manifest-cap" });
+  const { execution, state } = await waitForExecution(app, posted.executions[0].id, "completed");
+  const message = replyOf(state, execution);
+  assert.deepEqual(message.attachments.map((attachment) => attachment.name), ["good.md"]);
+  const warning = state.messages.find((candidate) => candidate.authorType === "system" && /Generated files not returned/.test(candidate.text));
+  assert.ok(warning);
+  assert.match(warning.text, /manifest exceeds 64 KiB/);
+});
+
+test("inferred display names are sanitized while duplicate suffixing still applies", { timeout: 30_000 }, async (t) => {
+  const { app } = await setupGenerated(t, {
+    files: [
+      { path: "a\\b.txt", content: "backslash\n" },
+      { path: "a\u0001b.txt", content: "control\n" },
+    ],
+    reply: "names",
+  });
+  const posted = await post(app, { text: "@Generated ACP names", clientMessageId: "generated-names" });
+  const { execution, state } = await waitForExecution(app, posted.executions[0].id, "completed");
+  const message = replyOf(state, execution);
+  assert.equal(message.attachments.length, 2);
+  assert.deepEqual(message.attachments.map((attachment) => attachment.name).sort(), ["a_b-2.txt", "a_b.txt"]);
+});
+
+test("many rejected entries produce bounded warnings and a bounded room message", { timeout: 30_000 }, async (t) => {
+  const files = [];
+  for (let index = 0; index < 80; index += 1) files.push({ path: `.hidden-${String(index).padStart(2, "0")}.md`, content: "x\n" });
+  const { app } = await setupGenerated(t, { files, reply: "bounded" });
+  const posted = await post(app, { text: "@Generated ACP bounded", clientMessageId: "generated-bounded" });
+  const { execution, state } = await waitForExecution(app, posted.executions[0].id, "completed");
+  const warning = execution.events.find((event) => event.kind === "warning");
+  assert.ok(warning);
+  assert.ok(warning.entries.length <= 21, `warning entries must be bounded: ${warning.entries.length}`);
+  assert.match(warning.entries.at(-1), /more warnings omitted/);
+  const system = state.messages.find((candidate) => candidate.authorType === "system" && /Generated files not returned/.test(candidate.text));
+  assert.ok(system);
+  assert.ok(system.text.length < 2_000, `room message must be bounded: ${system.text.length}`);
+  assert.ok(system.text.includes("more warnings omitted"));
+  assert.equal(system.text.includes(".hidden-79.md"), false);
+});
+
 test("a failed execution delivers nothing and the next run quarantines the outbox", { timeout: 30_000 }, async (t) => {
   const { app, directory, workspace, specPath } = await setupGenerated(t, {
     files: [{ path: "stale.md", content: "stale\n" }],
@@ -311,6 +405,7 @@ test("a failed execution delivers nothing and the next run quarantines the outbo
   const firstExecution = await waitForExecution(app, first.executions[0].id, ["unknown", "failed", "interrupted"]);
   assert.notEqual(firstExecution.execution.status, "completed");
   assert.equal(await exists(join(workspace, "outbox", "stale.md")), true);
+  assert.equal(await exists(join(workspace, "outbox", ".qenbet-outbox")), true, "the outbox is marked as Hub-managed");
   await writeFile(specPath, JSON.stringify({ files: [], reply: "clean" }));
   const second = await post(app, { text: "@Generated ACP clean", clientMessageId: "generated-clean" });
   const secondExecution = await waitForExecution(app, second.executions[0].id, "completed");
@@ -318,6 +413,7 @@ test("a failed execution delivers nothing and the next run quarantines the outbo
   assert.equal(message.text, "clean");
   assert.equal(message.attachments, undefined);
   assert.equal(await exists(join(workspace, "outbox", "stale.md")), false);
+  assert.equal(await exists(join(workspace, "outbox", ".qenbet-outbox")), true, "the recreated outbox stays Hub-managed");
   assert.equal(await exists(join(directory, "generated-stale", second.executions[0].id, "stale.md")), true);
 });
 
@@ -385,6 +481,57 @@ test("a version 7 state migrates attachments to upload origin", { timeout: 15_00
   const messageAttachment = hub.state.messages.find((candidate) => candidate.id === messageId).attachments[0];
   assert.equal(messageAttachment.origin, "upload");
   assert.equal(messageAttachment.agentId, null);
+});
+
+test("the collector re-checks the total after copy and removes the overflow", { timeout: 15_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-generated-total-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const outbox = join(directory, "outbox");
+  await mkdir(outbox, { recursive: true });
+  for (const name of ["a.txt", "b.txt", "c.txt"]) await writeFile(join(outbox, name), "x\n");
+  const reportedSizes = { "a.txt": 6 * 1024 * 1024, "b.txt": 3 * 1024 * 1024, "c.txt": 8 * 1024 * 1024 };
+  const removed = [];
+  const saved = [];
+  const store = {
+    async saveFile({ name }) {
+      const id = randomUUID();
+      const size = reportedSizes[name];
+      saved.push({ id, name, size });
+      return { id, name, mediaType: "text/plain", size, sha256: "0".repeat(64), createdAt: new Date().toISOString(), path: join(directory, "store", id) };
+    },
+    async remove(id) { removed.push(id); },
+  };
+  const result = await collectGeneratedFiles({ outbox, store });
+  assert.equal(saved.length, 3);
+  assert.equal(result.attachments.length, 2);
+  assert.deepEqual(removed, [saved[2].id]);
+  assert.equal(result.delivered.length, 2);
+  assert.ok(result.warnings.some((warning) => /total exceeds 16 MiB after copy/.test(warning.reason)));
+});
+
+test("the attachment store refuses symlinked and swapped generated sources", { timeout: 15_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-generated-open-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const store = new AttachmentStore(join(directory, "store"));
+  await store.init();
+  const real = join(directory, "real.txt");
+  await writeFile(real, "real\n");
+  const link = join(directory, "link.txt");
+  await symlink(real, link);
+  await assert.rejects(
+    store.saveFile({ name: "link.txt", mediaType: "text/plain", sourcePath: link }),
+    (error) => error.code === "ELOOP" || error.status === 409,
+  );
+  const source = join(directory, "source.txt");
+  await writeFile(source, "hello\n");
+  const info = await lstat(source);
+  await assert.rejects(
+    store.saveFile({ name: "source.txt", mediaType: "text/plain", sourcePath: source, expected: { dev: info.dev, ino: info.ino + 1 } }),
+    (error) => error.status === 409 && /changed before/.test(error.message),
+  );
+  const stored = await store.saveFile({ name: "source.txt", mediaType: "text/plain", sourcePath: source, expected: { dev: info.dev, ino: info.ino } });
+  assert.equal(stored.size, 6);
+  assert.equal(await readFile(stored.path, "utf8"), "hello\n");
 });
 
 test("a local-fake agent writes its outbox and the generated file returns", { timeout: 30_000 }, async (t) => {

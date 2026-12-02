@@ -5,6 +5,9 @@ import { attachmentName, MAX_ATTACHMENT_BYTES, mediaTypeAllows } from "./attachm
 export const MAX_GENERATED_FILES = 4;
 export const MAX_GENERATED_TOTAL_BYTES = 16 * 1024 * 1024;
 export const MAX_GENERATED_DEPTH = 4;
+export const MAX_MANIFEST_BYTES = 64 * 1024;
+export const OUTBOX_MARKER = ".qenbet-outbox";
+const MAX_COLLECTED_WARNINGS = 50;
 const EXTENSION_TYPES = {
   ".txt": "text/plain",
   ".md": "text/markdown",
@@ -18,6 +21,14 @@ const EXTENSION_TYPES = {
 
 export function inferredGeneratedMediaType(fileName) {
   return EXTENSION_TYPES[extname(fileName).toLowerCase()] ?? null;
+}
+
+// Filesystem basenames are not trusted display names: they may contain
+// backslashes, control characters, or be longer than the attachment limit.
+export function sanitizeInferredName(fileName) {
+  const cleaned = String(fileName).replace(/[\/\\\u0000-\u001f\u007f]/g, "_");
+  if (!cleaned || cleaned === "." || cleaned === "..") return "generated-file";
+  return cleaned.length > 120 ? cleaned.slice(0, 120) : cleaned;
 }
 
 function displayName(name, used) {
@@ -36,7 +47,7 @@ function displayName(name, used) {
   return candidate;
 }
 
-async function readManifest(outbox, warnings) {
+async function readManifest(outbox, warn) {
   const manifestPath = join(outbox, "manifest.json");
   let info;
   try {
@@ -46,40 +57,44 @@ async function readManifest(outbox, warnings) {
     throw error;
   }
   if (info.isSymbolicLink() || !info.isFile()) {
-    warnings.push({ path: "manifest.json", reason: "manifest is not a regular file" });
+    warn("manifest.json", "manifest is not a regular file");
     return { entries: new Map(), path: null };
+  }
+  if (info.size > MAX_MANIFEST_BYTES) {
+    warn("manifest.json", "manifest exceeds 64 KiB");
+    return { entries: new Map(), path: manifestPath };
   }
   let parsed;
   try {
     parsed = JSON.parse(await readFile(manifestPath, "utf8"));
   } catch {
-    warnings.push({ path: "manifest.json", reason: "invalid JSON" });
+    warn("manifest.json", "invalid JSON");
     return { entries: new Map(), path: manifestPath };
   }
   const files = parsed?.files;
   if (!Array.isArray(files)) {
-    warnings.push({ path: "manifest.json", reason: "files must be an array" });
+    warn("manifest.json", "files must be an array");
     return { entries: new Map(), path: manifestPath };
   }
   const entries = new Map();
   for (const [index, entry] of files.entries()) {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
-      warnings.push({ path: `manifest.json[${index}]`, reason: "entry must be an object" });
+      warn(`manifest.json[${index}]`, "entry must be an object");
       continue;
     }
     const raw = entry.path;
     if (typeof raw !== "string" || !raw || raw.includes("\u0000") || isAbsolute(raw)
       || raw.split(/[\\/]/).some((segment) => segment === "" || segment === "." || segment === ".." || segment.startsWith("."))) {
-      warnings.push({ path: typeof raw === "string" ? raw.slice(0, 80) : `manifest.json[${index}]`, reason: "path must be a relative non-hidden outbox path" });
+      warn(typeof raw === "string" ? raw.slice(0, 80) : `manifest.json[${index}]`, "path must be a relative non-hidden outbox path");
       continue;
     }
     const key = raw.split(/[\\/]/).join("/");
     if (key.split("/").length > MAX_GENERATED_DEPTH) {
-      warnings.push({ path: key, reason: "path depth exceeds 4" });
+      warn(key, "path depth exceeds 4");
       continue;
     }
     if (entries.has(key)) {
-      warnings.push({ path: key, reason: "duplicate manifest entry" });
+      warn(key, "duplicate manifest entry");
       continue;
     }
     let name = null;
@@ -87,14 +102,14 @@ async function readManifest(outbox, warnings) {
       try {
         name = attachmentName(entry.name);
       } catch {
-        warnings.push({ path: key, reason: "invalid display name" });
+        warn(key, "invalid display name");
         continue;
       }
     }
     let mediaType = null;
     if (entry.mediaType !== undefined) {
       if (typeof entry.mediaType !== "string" || !mediaTypeAllows(entry.mediaType, basename(key))) {
-        warnings.push({ path: key, reason: "unsupported media type for this file" });
+        warn(key, "unsupported media type for this file");
         continue;
       }
       mediaType = entry.mediaType;
@@ -109,6 +124,14 @@ async function readManifest(outbox, warnings) {
 // as `error` so the caller can keep the reply text and any already-copied files.
 export async function collectGeneratedFiles({ outbox, store }) {
   const warnings = [];
+  let omittedWarnings = 0;
+  const warn = (path, reason) => {
+    if (warnings.length < MAX_COLLECTED_WARNINGS) warnings.push({ path, reason });
+    else omittedWarnings += 1;
+  };
+  const finalWarnings = () => omittedWarnings
+    ? [...warnings, { path: "", reason: `${omittedWarnings} more warnings omitted` }]
+    : warnings;
   const attachments = [];
   const delivered = [];
   let error = null;
@@ -116,15 +139,15 @@ export async function collectGeneratedFiles({ outbox, store }) {
   try {
     info = await lstat(outbox);
   } catch (err) {
-    if (err.code === "ENOENT") return { attachments, warnings, error, delivered, manifestPath: null };
+    if (err.code === "ENOENT") return { attachments, warnings: finalWarnings(), error, delivered, manifestPath: null, outbox: null };
     throw err;
   }
   if (info.isSymbolicLink() || !info.isDirectory()) {
-    warnings.push({ path: "outbox", reason: "outbox is not a regular directory" });
-    return { attachments, warnings, error, delivered, manifestPath: null };
+    warn("outbox", "outbox is not a regular directory");
+    return { attachments, warnings: finalWarnings(), error, delivered, manifestPath: null, outbox: null };
   }
   const realOutbox = await realpath(outbox);
-  const manifest = await readManifest(realOutbox, warnings);
+  const manifest = await readManifest(realOutbox, warn);
   const candidates = [];
   async function walk(directory, depth) {
     let entries;
@@ -136,35 +159,35 @@ export async function collectGeneratedFiles({ outbox, store }) {
     }
     entries.sort((left, right) => left.name.localeCompare(right.name));
     for (const entry of entries) {
-      if (depth === 0 && entry.name === "manifest.json") continue;
+      if (depth === 0 && (entry.name === "manifest.json" || entry.name === OUTBOX_MARKER)) continue;
       const full = join(directory, entry.name);
       const rel = relative(realOutbox, full).split(sep).join("/");
       if (entry.isSymbolicLink()) {
-        warnings.push({ path: rel, reason: "symlink" });
+        warn(rel, "symlink");
         continue;
       }
       if (entry.isDirectory()) {
         if (entry.name.startsWith(".")) {
-          warnings.push({ path: rel, reason: "hidden directory" });
+          warn(rel, "hidden directory");
           continue;
         }
         if (depth + 1 >= MAX_GENERATED_DEPTH) {
-          warnings.push({ path: rel, reason: "path depth exceeds 4" });
+          warn(rel, "path depth exceeds 4");
           continue;
         }
         await walk(full, depth + 1);
         continue;
       }
       if (!entry.isFile()) {
-        warnings.push({ path: rel, reason: "not a regular file" });
+        warn(rel, "not a regular file");
         continue;
       }
       if (entry.name.startsWith(".")) {
-        warnings.push({ path: rel, reason: "hidden file" });
+        warn(rel, "hidden file");
         continue;
       }
       if (rel.split("/").length > MAX_GENERATED_DEPTH) {
-        warnings.push({ path: rel, reason: "path depth exceeds 4" });
+        warn(rel, "path depth exceeds 4");
         continue;
       }
       candidates.push({ full, rel });
@@ -173,14 +196,14 @@ export async function collectGeneratedFiles({ outbox, store }) {
   await walk(realOutbox, 0);
 
   for (const key of manifest.entries.keys()) {
-    if (!candidates.some((candidate) => candidate.rel === key)) warnings.push({ path: key, reason: "manifest entry does not match a regular file" });
+    if (!candidates.some((candidate) => candidate.rel === key)) warn(key, "manifest entry does not match a regular file");
   }
 
   const usedNames = new Set();
   let total = 0;
   for (const candidate of candidates) {
     if (attachments.length >= MAX_GENERATED_FILES) {
-      warnings.push({ path: candidate.rel, reason: "more than 4 generated files" });
+      warn(candidate.rel, "more than 4 generated files");
       continue;
     }
     let fileInfo;
@@ -188,37 +211,49 @@ export async function collectGeneratedFiles({ outbox, store }) {
       fileInfo = await lstat(candidate.full);
     } catch (err) {
       if (err.code === "ENOENT") {
-        warnings.push({ path: candidate.rel, reason: "file disappeared" });
+        warn(candidate.rel, "file disappeared");
         continue;
       }
       throw err;
     }
     if (fileInfo.isSymbolicLink() || !fileInfo.isFile()) {
-      warnings.push({ path: candidate.rel, reason: "not a regular file" });
+      warn(candidate.rel, "not a regular file");
       continue;
     }
     const realFile = await realpath(candidate.full);
     if (realFile !== realOutbox && !realFile.startsWith(`${realOutbox}${sep}`)) {
-      warnings.push({ path: candidate.rel, reason: "escapes the outbox" });
+      warn(candidate.rel, "escapes the outbox");
       continue;
     }
     if (fileInfo.size > MAX_ATTACHMENT_BYTES) {
-      warnings.push({ path: candidate.rel, reason: "exceeds 8 MiB" });
+      warn(candidate.rel, "exceeds 8 MiB");
       continue;
     }
     if (total + fileInfo.size > MAX_GENERATED_TOTAL_BYTES) {
-      warnings.push({ path: candidate.rel, reason: "total exceeds 16 MiB" });
+      warn(candidate.rel, "total exceeds 16 MiB");
       continue;
     }
     const meta = manifest.entries.get(candidate.rel) ?? null;
     const mediaType = meta?.mediaType ?? inferredGeneratedMediaType(basename(candidate.rel));
     if (!mediaType) {
-      warnings.push({ path: candidate.rel, reason: "unsupported type" });
+      warn(candidate.rel, "unsupported type");
       continue;
     }
-    const name = displayName(meta?.name ?? basename(candidate.rel), usedNames);
+    const name = displayName(meta?.name ?? sanitizeInferredName(basename(candidate.rel)), usedNames);
     try {
-      const stored = await store.saveFile({ name, mediaType, sourcePath: realFile });
+      const stored = await store.saveFile({
+        name,
+        mediaType,
+        sourcePath: realFile,
+        expected: { dev: fileInfo.dev, ino: fileInfo.ino },
+      });
+      // The pre-copy check used lstat. Re-check the real stored size so a file
+      // that grew between lstat and copy cannot push the batch over 16 MiB.
+      if (total + stored.size > MAX_GENERATED_TOTAL_BYTES) {
+        await store.remove(stored.id).catch(() => {});
+        warn(candidate.rel, "total exceeds 16 MiB after copy");
+        continue;
+      }
       attachments.push({
         id: stored.id,
         name: stored.name,
@@ -228,16 +263,20 @@ export async function collectGeneratedFiles({ outbox, store }) {
         createdAt: stored.createdAt,
         path: stored.path,
       });
-      delivered.push(realFile);
+      delivered.push({ path: realFile, rel: candidate.rel });
       total += stored.size;
     } catch (err) {
-      if (err.status !== undefined || err.code === "ENOENT") {
-        warnings.push({ path: candidate.rel, reason: err.message });
+      if (err.status !== undefined) {
+        warn(candidate.rel, err.message);
+        continue;
+      }
+      if (err.code) {
+        warn(candidate.rel, `read failed (${err.code})`);
         continue;
       }
       error = err.message;
       break;
     }
   }
-  return { attachments, warnings, error, delivered, manifestPath: manifest.path };
+  return { attachments, warnings: finalWarnings(), error, delivered, manifestPath: manifest.path, outbox: realOutbox };
 }
