@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { extname, join, resolve } from "node:path";
+import { lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { extname, join, resolve, sep } from "node:path";
 
 export const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
 export const MAX_ATTACHMENTS_PER_MESSAGE = 4;
@@ -13,6 +13,7 @@ const EXTENSIONS = {
   "image/png": new Set([".png"]),
   "image/jpeg": new Set([".jpg", ".jpeg"]),
 };
+const INLINE_MEDIA_TYPES = new Set(["text/plain", "text/markdown", "text/csv", "application/json", "image/png", "image/jpeg"]);
 const TEMPORARY = /^[-a-f0-9]{36}\.\d+\.[-a-f0-9]{36}\.tmp$/;
 const problem = (message, status = 400) => Object.assign(new Error(message), { status });
 const digest = (content) => createHash("sha256").update(content).digest("hex");
@@ -72,6 +73,53 @@ export function acpAttachmentBlock(attachment, content) {
     return { type: "image", data: content.toString("base64"), mimeType: attachment.mediaType, uri, _meta };
   }
   return { type: "resource", resource: { uri, mimeType: attachment.mediaType, blob: content.toString("base64") }, _meta };
+}
+
+// Binary content (anything that is not inline text or image) cannot be sent to
+// a harness that rejects ACP binary resources. It is written into that agent's
+// own workspace instead, under the existing received-attachments convention.
+export function needsWorkspaceDelivery(attachment) {
+  return !INLINE_MEDIA_TYPES.has(attachment.mediaType);
+}
+
+export function workspaceDeliveryText(attachment, path) {
+  return `Attachment ${attachment.name} (${attachment.mediaType}, ${attachment.size} bytes, SHA-256 ${attachment.sha256}) is available in your workspace at ${path}.`;
+}
+
+export async function deliverAttachmentToWorkspace({ workspace, attachment, content }) {
+  if (!/^[-a-f0-9]{36}$/.test(attachment.id)) throw problem("Invalid attachment identity.");
+  const root = resolve(workspace);
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  const realRoot = await realpath(root);
+  const directory = join(root, "received-attachments");
+  const existingDirectory = await lstat(directory).catch((error) => error.code === "ENOENT" ? null : Promise.reject(error));
+  if (existingDirectory?.isSymbolicLink()) throw problem("The attachment delivery directory is a symlink.", 409);
+  if (existingDirectory && !existingDirectory.isDirectory()) throw problem("The attachment delivery path is not a directory.", 409);
+  if (!existingDirectory) await mkdir(directory, { recursive: true, mode: 0o700 });
+  const realDirectory = await realpath(directory);
+  if (realDirectory !== realRoot && !realDirectory.startsWith(`${realRoot}${sep}`)) {
+    throw problem("Attachment delivery escaped the workspace.", 409);
+  }
+  const target = join(realDirectory, attachment.id);
+  const existing = await lstat(target).catch((error) => error.code === "ENOENT" ? null : Promise.reject(error));
+  if (existing?.isSymbolicLink()) throw problem("The attachment target is a symlink.", 409);
+  if (existing && !existing.isFile()) throw problem("The attachment target is not a regular file.", 409);
+  if (existing) {
+    const current = await readFile(target);
+    if (current.length !== content.length || digest(current) !== attachment.sha256) {
+      throw problem("The attachment target already holds different bytes.", 409);
+    }
+    return target;
+  }
+  const temporary = join(realDirectory, `${attachment.id}.${process.pid}.${randomUUID()}.tmp`);
+  try {
+    await writeFile(temporary, content, { mode: 0o600, flag: "wx" });
+    await rename(temporary, target);
+  } catch (error) {
+    await rm(temporary, { force: true });
+    throw error;
+  }
+  return target;
 }
 
 export class AttachmentStore {

@@ -2,7 +2,7 @@ import { copyFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { AgentRuntime } from "./agent-runtime.mjs";
-import { acpAttachmentBlock, allowedAttachmentTypes, AttachmentStore, attachmentMediaType, attachmentName, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE, publicAttachment } from "./attachments.mjs";
+import { acpAttachmentBlock, allowedAttachmentTypes, AttachmentStore, attachmentMediaType, attachmentName, deliverAttachmentToWorkspace, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE, needsWorkspaceDelivery, publicAttachment, workspaceDeliveryText } from "./attachments.mjs";
 import { normalizeForm, protocolValue, validateFormContent } from "./elicitation.mjs";
 import { normalizeExecutionEvent } from "./execution-events.mjs";
 import { looksLikeCredential, redactError } from "./redact.mjs";
@@ -992,16 +992,26 @@ export class Hub {
     if (execution.status !== "queued") return execution;
     const origin = this.state.messages.find((message) => message.id === execution.originId);
     const agent = this.state.agentDefinitions.find((candidate) => candidate.id === execution.agentId);
-    const hasBinaryAttachment = (origin?.attachments ?? []).some((attachment) => attachment.mediaType === "application/pdf");
+    // `local-acp` harnesses may reject binary ACP resources. Any non-inline
+    // attachment is delivered into that agent's own workspace instead. Fake and
+    // remote connectors keep receiving the existing inline content blocks.
+    const inlineBinary = agent?.transport !== "local-acp" && (origin?.attachments ?? []).some((attachment) => needsWorkspaceDelivery(attachment));
     try {
       if (!origin || !agent) throw problem("Execution origin or agent is missing.", 404);
       const attachments = [];
+      const workspaceLines = [];
       for (const metadata of origin.attachments ?? []) {
         const attachment = this.state.attachments.find((candidate) => candidate.id === metadata.id && candidate.roomId === origin.roomId);
         if (!attachment) throw problem("Execution attachment metadata is missing.", 409);
         const content = await this.attachmentStore.read(attachment);
-        attachments.push(acpAttachmentBlock(attachment, content));
+        if (agent.transport === "local-acp" && needsWorkspaceDelivery(attachment)) {
+          const path = await deliverAttachmentToWorkspace({ workspace: this.runtime.workspace(agent), attachment, content });
+          workspaceLines.push(workspaceDeliveryText(attachment, path));
+        } else {
+          attachments.push(acpAttachmentBlock(attachment, content));
+        }
       }
+      if (workspaceLines.length) attachments.push({ type: "text", text: `\n${workspaceLines.join("\n")}\n` });
       const sessionId = this.state.agents.find((candidate) => candidate.id === execution.agentId)?.sessionId;
       const result = await this.runtime.run(execution.agentId, sessionId, origin.text, {
         executionId,
@@ -1033,7 +1043,7 @@ export class Hub {
       if (!["queued", "running", "waiting"].includes(execution.status)) return execution;
       const message = redactError(error.message);
       const unknown = error.outcomeUnknown === true;
-      const binaryRejected = hasBinaryAttachment && !unknown && /unsupported prompt content|resource \(binary\)|binary/i.test(message);
+      const binaryRejected = inlineBinary && !unknown && /unsupported prompt content|resource \(binary\)|binary/i.test(message);
       const summary = binaryRejected
         ? `Execution failed: this harness rejected a binary attachment (for example PDF). Send text or image attachments, or wait for the FILE-02 workspace-delivery fallback. ${message}`
         : unknown
