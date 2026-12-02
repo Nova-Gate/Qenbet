@@ -84,7 +84,7 @@ The integration tests verify:
 - No duplicate message or execution when a `clientMessageId` is repeated.
 - Attachment content and SHA-256 verification, identical retry deduplication, conflicting-receipt rejection, type/size/path/content rejection, and aborted-transfer cleanup.
 - Room-bound, single-message attachment use, identical bytes delivered to Mini and remote Dell workspaces, and verified downloads after restart.
-- A `local-acp` PDF is delivered under the agent workspace with exact bytes, a prompt path/size/SHA reference, no inline binary resource, symlink/traversal rejection, and unsent deletion cleanup.
+- A `local-acp` PDF is delivered under the agent workspace at turn start with exact bytes, a prompt path/size/SHA reference, no inline binary resource, 0600 mode, symlink/traversal rejection, different-byte conflict, identical-byte reuse, queued-turn ordering, unsent deletion cleanup, and the accurate inline-binary rejection message.
 - Room deletion blocked during a delayed upload, successful deletion after settlement, and aborted transfers releasing the deletion guard without orphaned metadata or bytes.
 - Legacy-state attachment defaults and room deletion removing attachment metadata, receipts, and stored files.
 - Registry, room, conversation, execution, approval, attachment, and session persistence after an application restart.
