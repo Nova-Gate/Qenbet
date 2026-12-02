@@ -1,8 +1,8 @@
 # Qenbet product requirements
 
 - **Document status:** Authoritative product baseline
-- **Version:** 1.1
-- **Date:** 2026-11-12
+- **Version:** 1.2
+- **Date:** 2026-12-02
 - **Owner:** Mo
 
 This document defines what Qenbet must become and what “full-feature ready” means. `docs/migration-plan.md` defines delivery order. `docs/requirements-matrix.md` tracks implementation and acceptance evidence.
@@ -93,7 +93,7 @@ Full-feature V1 requires every P0 and P1 requirement to be Done, followed by the
 | AGENT-01 | P0 | Add, edit, disable, re-enable, and remove agents while preserving historical messages. |
 | AGENT-02 | P0 | Maintain a transport-independent agent runtime with local and remote connector paths. |
 | AGENT-03 | P0 | Test agent connectivity and expose accurate availability, configuration, session, and error information. |
-| AGENT-04 | P1 | Support at least one real DSH or OpenCode agent with durable sessions and native execution, then add other required harnesses independently. |
+| AGENT-04 | P1 | Support DeepSeek Harness (DSH) as the reference real agent with durable sessions and native execution through the generic custom-ACP transport, then add other required harnesses independently. Qoder is an optional later adapter, not a V1 gate dependency. |
 
 ### Execution supervision and reliability
 
@@ -198,25 +198,26 @@ These platform-parity features are deliberately outside V1. They stay excluded u
 
 ## 8. Current baseline
 
-The local application has established the account-free app, persistent service, Army room, complete project-room lifecycle, persistent agent registry, fake local and remote-ACP execution, a real local OpenCode ACP adapter, durable native and demo sessions, execution evidence, connectivity health, execution supervision, queued/active stop, process-tree cleanup, room-bound native questions/approvals with complete operation details, durable rich tool/plan progress with node attribution, deliberate attachment upload/delivery/download, known-safe retry, unknown-outcome recovery, responsive management screens, and offline integration/browser tests.
+The local application has established the account-free app, persistent service, Army room, complete project-room lifecycle, persistent agent registry, fake local and remote-ACP execution, DeepSeek Harness as the reference real adapter through the generic custom-ACP transport, durable native and demo sessions, execution evidence, connectivity health, execution supervision, queued/active stop, process-tree cleanup, room-bound native questions/approvals with complete operation details, durable rich tool/plan progress with node attribution, deliberate attachment upload/delivery/download, known-safe retry, unknown-outcome recovery, responsive management screens, and offline integration/browser tests. The retired `local-opencode` transport is migrated on load and no longer offered.
 
-Real OpenCode acceptance has proven embedded-resource reading with the marker absent from instruction text, exact native file creation, correct origin/agent/node/room identity, queued/running/waiting/completed history, workspace-only task artifacts within an isolated acceptance root, native session resume after a Hub restart, a completed real tool event with result evidence and no replay duplicates, detailed native permission approval, a real `elicitation/create` form question, active stop, provider-failure recording, descendant cleanup, and successful post-failure execution in the same native session. Provider credentials remain in OpenCode's own profile rather than Hub configuration. This acceptance is not an operating-system sandbox and does not prevent OpenCode from maintaining its own profile/session storage.
+DSH acceptance has proven embedded text delivery, image delivery with forced left/right color confirmation, exact native file creation, correct origin/agent/node/room identity, queued/running/waiting/completed history, workspace-only task artifacts within an isolated acceptance root, native session resume after a Hub restart, a completed real tool event with result evidence and no replay duplicates, detailed native permission approval enriched from tool progress, a native `ask_user_question` form, active stop with tool-descendant cleanup, an induced provider crash recorded as `unknown`, reparented bash-tool child cleanup through the bounded descendant sweep, and successful post-failure execution in the same native session. DSH rejects inline binary resources such as PDF with an actionable failure; the accepted FILE-02 design will deliver those bytes in the agent workspace. Provider credentials remain in DSH's own profile rather than Hub configuration. This acceptance is not an operating-system sandbox and does not prevent DSH from maintaining its own profile/session storage.
 
-This baseline is not full-feature V1. Other real harnesses, physical multi-machine execution, secure phone connectivity, teams, generated-file return, and production recovery remain incomplete.
+This baseline is not full-feature V1. Other real harnesses (including optional Qoder), physical multi-machine execution, secure phone connectivity, teams, generated-file return, and production recovery remain incomplete.
 
 ## 9. Active milestone: M2 real work and files
 
-M1 supervision and room completion passed its exit gate on 2026-11-02. M2 is active. AGENT-02, AGENT-04, EXEC-05, EXEC-06, EXEC-07, and FILE-01 now have acceptance evidence, including real OpenCode embedded-resource delivery; the complete M2 exit gate remains open.
+M1 re-closed on 2026-12-02 with the green DSH supervision gate (EXEC-03/EXEC-04). M2 is active. DeepSeek Harness is the reference real adapter; its independent file/session run passes text delivery and image delivery with forced left/right color confirmation, native files, session resume, and clean PDF rejection, and its independent supervision run passes permission, question, active stop, `unknown` classification with reparented-descendant cleanup, and same-session recovery. AGENT-04, EXEC-02, EXEC-05, EXEC-06, and EXEC-07 are Done on that evidence. The complete M2 exit gate remains open on generated-file return and binary attachment delivery.
 
-A read-only review on 2026-11-12 found two lifecycle defects that keep EXEC-03 and EXEC-04 Partial: graceful shutdown drains in-flight work instead of interrupting it, and the fixed 120 s prompt timeout neither cancels the native turn nor distinguishes a failure before dispatch from one after it. The next change closes both before FILE-02 starts. The milestone includes:
+A read-only review on 2026-11-12 found two lifecycle defects that reopened EXEC-03 and EXEC-04: graceful shutdown drained in-flight work instead of interrupting it, and the fixed 120 s prompt timeout neither cancelled the native turn nor distinguished a failure before dispatch from one after it. The lifecycle change closed both offline, and the live DSH supervision gate re-closed them on recorded evidence. The milestone includes:
 
-- AGENT-02 and AGENT-04: shared-runtime and real OpenCode acceptance are Done; add other required harnesses independently.
-- EXEC-05: room-bound questions/approvals are Done, including real OpenCode native question and detailed-permission evidence.
-- EXEC-06: durable tool calls, plans, results, failures, and execution-node attribution are Done in APP/UI and real OpenCode acceptance.
-- EXEC-07: real OpenCode execution-location and workspace evidence is Done; physical-node evidence remains under M4.
-- EXEC-02, EXEC-03, EXEC-04: lifecycle gate — configurable idle and absolute prompt timeouts with real cancellation, dispatched-versus-undispatched failure classification, and bounded shutdown that interrupts rather than drains. This gate precedes FILE-02.
-- FILE-01: deliberate attachments are Done with integrity, retry, room/message binding, local/remote delivery, restart-download, deletion-cleanup, desktop/mobile, and real OpenCode evidence.
-- FILE-02: generated-file return with integrity, preview, and containment checks remains.
+- AGENT-02 and AGENT-04: **Done** — the shared runtime and the independent DSH native execution/session evidence pass.
+- EXEC-02: **Done** — all states are proven offline and on the independent DSH runs.
+- EXEC-03/EXEC-04: **Done** on the 2026-12-02 live DSH supervision gate, including active stop, bounded shutdown, dispatch-aware failure classification, and reparented-descendant crash cleanup.
+- EXEC-05: **Done** — room-bound questions/approvals with native DSH permission details and an `ask_user_question` round trip.
+- EXEC-06: **Done** — durable tool calls, plans, results, failures, and execution-node attribution, including DSH native progress.
+- EXEC-07: **Done** — DSH execution-location and workspace evidence; physical-node evidence remains under M4.
+- FILE-01: **Partial** — deliberate attachments are Done offline with integrity, retry, room/message binding, local/remote delivery, restart-download, and deletion cleanup; DSH text and image delivery are evidenced, but PDF/binary delivery is unproven (a clean rejection is not full delivery) and uses the FILE-02 fallback design.
+- FILE-02: generated-file return with integrity, preview, and containment checks remains; the design is merged.
 - Regression evidence for all previously completed requirements.
 
 M2 does not claim physical phone access, physical Dell/MacBook enrollment, reusable teams, or production readiness.

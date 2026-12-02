@@ -125,12 +125,16 @@
       <div class="dialog-body form-grid">
         <label class="field"><span>Agent name</span><input id="agent-name-input" maxlength="60" required placeholder="Build Agent"></label>
         <label class="field"><span>Node ID</span><input id="agent-node-input" maxlength="60" required placeholder="mac-mini"></label>
-        <label class="field field-wide"><span>Transport</span><select id="agent-transport"><option value="local-fake">Local fake · offline</option><option value="local-opencode">OpenCode · real ACP</option><option value="local-acp">Custom ACP · any harness</option><option value="remote-acp">Remote ACP connector</option></select></label>
+        <label class="field field-wide"><span>Transport</span><select id="agent-transport"><option value="local-fake">Local fake · offline</option><option value="local-acp">Custom ACP · any harness</option><option value="remote-acp">Remote ACP connector</option></select></label>
         <div class="field-wide config-fields" id="local-agent-fields">
           <label class="field"><span>Workspace path</span><input id="agent-workspace" placeholder="runtime/hub/agent-workspace"></label>
           <label class="field"><span>Session-state path</span><input id="agent-state" placeholder="runtime/hub/agent-state"></label>
         </div>
-        <label class="field field-wide" id="opencode-agent-fields" hidden><span id="command-label">OpenCode CLI path</span><input id="agent-command" placeholder="/full/path/to/opencode-cli"><small class="field-hint">Runs as you. Only add programs you trust.</small></label>
+        <label class="field field-wide" id="harness-command-fields" hidden><span id="command-label">Command</span><input id="agent-command" placeholder="/path/to/harness or name on PATH"><small class="field-hint">Runs as you. Only add programs you trust.</small></label>
+        <div class="field field-wide" id="acp-preset-fields" hidden>
+          <button class="button-secondary" type="button" id="dsh-preset-button">Use DeepSeek Harness (DSH) preset</button>
+          <small class="field-hint">Fills the verified DSH command, arguments, and non-secret environment. Every field stays editable.</small>
+        </div>
         <label class="field field-wide" id="acp-args-fields" hidden><span>Arguments</span><input id="agent-acp-args" placeholder="acp"><small class="field-hint" id="acp-args-preview">Space-separated; quote paths with spaces.</small></label>
         <div class="field field-wide" id="acp-env-fields" hidden>
           <span>Environment</span>

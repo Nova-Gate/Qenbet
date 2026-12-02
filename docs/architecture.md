@@ -80,7 +80,7 @@ The current connector uses authenticated raw TCP and is accepted only as a loopb
 
 ### Harness on each machine
 
-Owns its native provider authentication, tools, workspace behavior, and local project memory. Local-fake and remote-fake harnesses support deterministic offline acceptance. The real `local-opencode` adapter launches the installed OpenCode CLI over ACP, reuses its native provider profile and session storage, and passes real work through the same Hub queue and execution boundary. The `local-acp` adapter launches any ACP-speaking command with operator-supplied arguments and non-secret environment, with a workspace unique per agent.
+Owns its native provider authentication, tools, workspace behavior, and local project memory. Local-fake and remote-fake harnesses support deterministic offline acceptance. The generic `local-acp` adapter launches any ACP-speaking command with operator-supplied arguments and non-secret environment, with a workspace unique per agent. DeepSeek Harness (`/Applications/DeepSeek Harness.app` with `--profile acp` and `ELECTRON_RUN_AS_NODE=1`) is the reference real adapter: it reuses its native provider profile and session storage and passes real work through the same Hub queue and execution boundary. The retired `local-opencode` transport is migrated to `local-acp` on load when the stored command and workspace are sufficient, and is refused for new agents.
 
 ## Agent and room configuration
 
@@ -92,7 +92,7 @@ Each agent maps:
 Hub agent ID ↔ execution node ID ↔ harness session ID ↔ workspace
 ```
 
-Local-fake agents define `workspace` and `state`; remote-ACP agents reference a connector config containing node address, agent ID, and a local token-file reference. OpenCode agents require a non-secret CLI path and an explicit workspace; one workspace cannot be owned by multiple OpenCode agents. Editing execution configuration stops the old connector and resets its session reference; editing only presentation or enabled state preserves it. Removing an agent deletes its registry membership but not its historical messages.
+Local-fake agents define `workspace` and `state`; remote-ACP agents reference a connector config containing node address, agent ID, and a local token-file reference. Custom ACP agents (including DSH) require a non-secret command, optional arguments and non-secret environment, and an explicit workspace; one workspace cannot be owned by multiple ACP agents. Editing execution configuration stops the old connector and resets its session reference; editing only presentation or enabled state preserves it. Removing an agent deletes its registry membership but not its historical messages.
 
 The Army room is global and always addresses every enabled agent. Project rooms persist explicit member lists. Removing an agent also removes its project-room memberships.
 
@@ -103,14 +103,14 @@ The Army room is global and always addresses every enabled agent. Project rooms 
 3. Hub marks the attachments used, stores their public metadata on the message and its idempotency receipt, then starts execution.
 4. Leading mentions select enabled room members; `@everyone` selects all enabled members in that room.
 5. Each selected agent enters its own serial queue.
-6. Before prompting, the Hub rereads every attachment and verifies size and SHA-256. Text/PDF resources and images become ACP content blocks after the text block; central paths are never substituted.
+6. Before prompting, the Hub rereads every attachment and verifies size and SHA-256. Text resources and images become ACP content blocks after the text block; central paths are never substituted. Binary resources such as PDF are sent as ACP blob resources, which some harnesses (including DSH) reject; the Hub surfaces a clear actionable failure, and the accepted FILE-02 design will instead deliver those bytes inside the agent workspace with a path reference.
 7. The runtime creates or resumes the agent's durable ACP session.
 8. Local agents execute directly; remote agents pass through the authenticated node connector with the same content blocks and source bytes.
-9. ACP `session/update` notifications are handled sequentially and bound to the active execution/session; session-load replay is drained before activation. Tool calls and plans persist as coalesced, redacted execution events with Hub-assigned node IDs, and `prompt` waits for event persistence before returning. ACP `session/request_permission` requests pause the execution as `waiting` and appear in the originating room with the complete sanitized operation snapshot. The browser renders commands, raw input, paths/locations, content, and diffs as text before Mo selects an option. ACP `elicitation/create` form questions use the same room and execution binding; structured answers, decline, and cancel return to the native session. Rejection, expiry, stop, and provider failure produce explicit terminal records.
+9. ACP `session/update` notifications are handled sequentially and bound to the active execution/session; session-load replay is drained before activation. Tool calls and plans persist as coalesced, redacted execution events with Hub-assigned node IDs, and `prompt` waits for event persistence before returning. ACP `session/request_permission` requests pause the execution as `waiting` and appear in the originating room with the complete sanitized operation snapshot. When a harness sends only a tool-call ID, the Hub enriches the decision from the recorded tool progress for that call. The browser renders commands, raw input, paths/locations, content, and diffs as text before Mo selects an option. ACP `elicitation/create` form questions use the same room and execution binding; structured answers, decline, and cancel return to the native session. Rejection, expiry, stop, and provider failure produce explicit terminal records.
 10. Replies return to the originating room with author, origin, and execution-node identity.
 11. Saved session IDs and attachment metadata are reused after application restart; downloads verify the bytes again, and room deletion removes that room's attachment receipts and files.
 
-A repeated client message ID returns the original receipt and starts no new execution. Automatic recovery of an interrupted active turn is not implemented and must not be assumed safe. Real OpenCode acceptance covers detailed permission approval, a native form question, active stop, provider-crash failure, descendant cleanup, and subsequent execution in the same native session.
+A repeated client message ID returns the original receipt and starts no new execution. Automatic recovery of an interrupted active turn is not implemented and must not be assumed safe. The DSH acceptance covers native file and image delivery, session resume, detailed permission approval, a native form question, active stop, an `unknown` provider crash with reparented-descendant cleanup, and subsequent execution in the same native session.
 
 ## State and failure rules
 
@@ -118,6 +118,7 @@ A repeated client message ID returns the original receipt and starts no new exec
 - Loading a valid existing state creates a `.load-backup` copy before the Hub writes its recovered representation.
 - ACP spawn/stream failures reject pending work and reset startup state rather than terminating the Node process.
 - Manual stops and unexpected provider exits clean up the ACP process tree; subsequent work starts a fresh ACP process without creating a second native session.
+- While a turn is live, the ACP client samples the agent's descendant tree (PID, PPID, PGID, session, state, and start time). On crash, timeout, stop, or shutdown it sends SIGTERM then SIGKILL to recorded descendants and their own process groups within a bounded grace, re-checking the process start time before every signal so a reused PID is never touched; a zombie state counts as gone. This reaches reparented DSH tool children that left the agent's process group. `/api/health` reports `descendantCleanup: available|unavailable`; on a host without a compatible `ps` no broad kill is attempted.
 - Permission and question decisions are bound to the exact execution and native session. Pending decisions cannot be answered twice, answered with an invalid value, or resumed after stop, expiry, provider failure, or restart. The pending resolver and expiry timer are registered before persistence, so a recorded selection cannot be returned to ACP as a cancellation.
 - Active agents cannot be edited or removed; room deletion is blocked during active work or attachment uploads. Once those settle, deletion removes that room's execution and approval history plus attachment metadata, upload receipts, and stored files. Pending-upload guards release on success and failure.
 - Provider and connector errors are redacted before health records, execution history, room messages, or HTTP responses persist or display them. Progress titles and operation payloads use the same redaction path, retained events are capped, and an event-persistence failure rejects the active prompt rather than reporting false success.
@@ -129,7 +130,7 @@ A repeated client message ID returns the original receipt and starts no new exec
 
 ## Workspace and tool rules
 
-A central path must never be passed blindly to a remote machine. Each remote agent has an explicit node-local workspace root. Execution-proof files record the node ID, hostname, process, session, and actual workspace. Real OpenCode acceptance checks exact native file content and unexpected task artifacts within its isolated acceptance root; this is not an OS-level sandbox.
+A central path must never be passed blindly to a remote machine. Each remote agent has an explicit node-local workspace root. Execution-proof files record the node ID, hostname, process, session, and actual workspace. DSH acceptance checks exact native file content and unexpected task artifacts within its isolated acceptance root; this is not an OS-level sandbox.
 
 Attachment transfer is deliberate: the Hub enforces type and size limits, stores bytes by random UUID with owner-only permissions, verifies SHA-256 before execution and download, and sends ACP content blocks rather than central paths. Fake local and remote nodes write exact received bytes under the selected agent workspace's `received-attachments/` directory. Future remote tools require explicit execution-location and authorization tests; central browser or computer-use tools must never be presented as remote-machine tools.
 
@@ -148,27 +149,29 @@ Implemented and tested:
 
 - Account-free responsive Army and project rooms, including complete project-room lifecycle controls.
 - Persistent agent lifecycle management with history-preserving removal.
-- Local and remote-ACP fake agents plus a real local OpenCode ACP adapter.
+- Local and remote-ACP fake agents plus DeepSeek Harness as the reference real adapter through the generic custom-ACP transport.
 - Durable native/demo sessions and state.
 - Node-tagged replies and execution evidence.
 - Durable coalesced tool/plan progress with operation input/output, failure display, and execution-node labels on desktop and at 390 px.
 - Room-scoped `@everyone`, duplicate-post suppression, supervision, and restart recovery.
 - Deliberate attachment upload, integrity checks, retry-safe receipts, ACP delivery, verified downloads, mobile composition, and room-deletion cleanup.
-- Real OpenCode native file, embedded-resource attachment, completed tool-progress, replay-suppression, and post-restart session-recall acceptance.
-- Real OpenCode detailed permission, native form-question, active-stop, provider-failure, descendant-cleanup, and post-failure recovery acceptance.
+- DSH native file, embedded text and image attachment, completed tool-progress, replay-suppression, post-restart session-recall, and clean PDF-rejection acceptance (`npm run test:dsh`).
+- DSH native permission with enriched operation details, native `ask_user_question` form, active stop, `unknown` provider crash with reparented-descendant cleanup, and post-failure recovery acceptance (`npm run test:dsh-supervision`).
 - Room-bound approval/rejection and native question accept/decline/cancel controls on desktop and at 390 px.
-- Desktop and 390 px mobile chat, drawer, attachment, management-form, and OpenCode-form acceptance.
+- Desktop and 390 px mobile chat, drawer, attachment, management-form, and custom-ACP/DSH-preset acceptance.
 - Configurable idle and absolute prompt timeouts, `session/cancel` with bounded grace and process-group kill, dispatch-aware `unknown` versus `failed` classification, approval-paused timers with a visible deadline and room badge, and bounded SIGTERM shutdown, covered by `tests/lifecycle.test.mjs`.
 - Deletion of unsent attachments, 24-hour expiry swept hourly and at boot, temporary-file and orphan-byte cleanup, 16px form controls, SSE change delivery, and bounded ACP notification retention.
 
 Known gaps (open):
 
 - A remote agent's `session/new` and `session/load` receive the Hub-side workspace path as `cwd`; the connector passes it through unchanged, so the first real remote harness would be handed a Mac mini path.
+- Descendant cleanup needs a compatible `ps`; on a stripped host (for example BusyBox) `/api/health` reports `descendantCleanup: unavailable` and reparented children may survive a hard crash.
+- DSH rejects inline binary resources such as PDF; the FILE-02 workspace-delivery fallback is designed but not implemented.
 
 Not yet implemented:
 
 - Reusable teams and controlled delegation, including per-task owner attribution (TEAM-03).
 - Physical Dell and MacBook enrollment.
-- DSH, Hermes, or Grok adapters.
-- Generated-file return.
+- Qoder as an optional second adapter (undocumented `--acp` flag, version-pinned CLI path); Hermes and Grok adapters.
+- Generated-file return (FILE-02).
 - Network user authentication and production hardening.

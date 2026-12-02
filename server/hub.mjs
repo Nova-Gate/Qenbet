@@ -9,7 +9,7 @@ import { looksLikeCredential, redactError } from "./redact.mjs";
 
 const MAX_TURNS_PER_REQUEST = 6;
 const COLORS = new Set(["yellow", "pink", "lavender"]);
-const TRANSPORTS = new Set(["local-fake", "local-opencode", "local-acp", "remote-acp"]);
+const TRANSPORTS = new Set(["local-fake", "local-acp", "remote-acp"]);
 const EXECUTION_FIELDS = ["nodeId", "transport", "command", "args", "env", "workspace", "state", "config", "centralWorkspace"];
 const canonicalField = (field, value) => {
   if (field === "args") return JSON.stringify(value ?? []);
@@ -62,6 +62,31 @@ const armyRoom = () => ({
   agentIds: [],
 });
 
+// `local-opencode` was retired in favour of the generic `local-acp` transport.
+// Persisted definitions are migrated in place when their stored launch data is
+// sufficient; otherwise they are kept but marked misconfigured so startup never
+// crashes and the old definition cannot silently fall through to another path.
+function migrateRetiredDefinition(agent) {
+  if (!agent || agent.transport !== "local-opencode") return { definition: agent, error: null };
+  const command = typeof agent.command === "string" ? agent.command.trim() : "";
+  const workspace = typeof agent.centralWorkspace === "string" ? agent.centralWorkspace.trim() : "";
+  if (command && workspace) {
+    return {
+      definition: {
+        ...agent,
+        transport: "local-acp",
+        args: Array.isArray(agent.args) ? agent.args : ["acp"],
+        env: agent.env && typeof agent.env === "object" && !Array.isArray(agent.env) ? agent.env : {},
+      },
+      error: null,
+    };
+  }
+  return {
+    definition: { ...agent, transport: "local-acp", command: "", args: [], env: {} },
+    error: "This agent used the retired OpenCode transport and cannot be migrated because its command or workspace is missing. Reconfigure it as a Custom ACP agent or remove it.",
+  };
+}
+
 export class Hub {
   constructor({
     root,
@@ -73,6 +98,8 @@ export class Hub {
     promptIdleTimeoutMs = 600_000,
     promptAbsoluteTimeoutMs = 1_800_000,
     cancelGraceMs = 2_000,
+    descendantPollMs = 250,
+    descendantSweepGraceMs = 1_500,
     attachmentTtlMs = 86_400_000,
     attachmentGcIntervalMs = 3_600_000,
   }) {
@@ -85,6 +112,8 @@ export class Hub {
     this.promptIdleTimeoutMs = promptIdleTimeoutMs;
     this.promptAbsoluteTimeoutMs = promptAbsoluteTimeoutMs;
     this.cancelGraceMs = cancelGraceMs;
+    this.descendantPollMs = descendantPollMs;
+    this.descendantSweepGraceMs = descendantSweepGraceMs;
     this.attachmentTtlMs = attachmentTtlMs;
     this.attachmentGcIntervalMs = attachmentGcIntervalMs;
     this.attachmentGcTimer = null;
@@ -112,7 +141,12 @@ export class Hub {
       }
     }
     const seededAgents = this.configuredAgents ?? defaultAgents();
-    const definitions = saved?.agentDefinitions ?? seededAgents;
+    const retiredErrors = new Map();
+    const definitions = (saved?.agentDefinitions ?? seededAgents).map((agent) => {
+      const migrated = migrateRetiredDefinition(agent);
+      if (migrated.error && migrated.definition?.id) retiredErrors.set(migrated.definition.id, migrated.error);
+      return migrated.definition;
+    });
     const savedRooms = Array.isArray(saved?.rooms) && saved.rooms.length ? saved.rooms : [saved?.room ?? armyRoom()];
     const rooms = savedRooms.map((room) => ({
       ...room,
@@ -162,10 +196,13 @@ export class Hub {
       agents: definitions.map((definition) => {
         const savedAgent = saved?.agents?.find((agent) => agent.id === definition.id);
         const health = savedAgent?.health?.status === "checking" ? null : savedAgent?.health;
+        const retiredError = retiredErrors.get(definition.id);
         return {
           id: definition.id,
           sessionId: savedAgent?.sessionId ?? null,
-          health: health ?? { status: definition.enabled === false ? "disabled" : "unknown", checkedAt: null, error: null },
+          health: retiredError
+            ? { status: "misconfigured", checkedAt: null, error: retiredError }
+            : health ?? { status: definition.enabled === false ? "disabled" : "unknown", checkedAt: null, error: null },
         };
       }),
       messages: (saved?.messages ?? [{
@@ -202,6 +239,8 @@ export class Hub {
       promptIdleTimeoutMs: this.promptIdleTimeoutMs,
       promptAbsoluteTimeoutMs: this.promptAbsoluteTimeoutMs,
       cancelGraceMs: this.cancelGraceMs,
+      descendantPollMs: this.descendantPollMs,
+      descendantSweepGraceMs: this.descendantSweepGraceMs,
     });
     await mkdir(dirname(this.statePath), { recursive: true });
     await this.attachmentStore.init();
@@ -394,16 +433,13 @@ export class Hub {
       name,
       nodeId,
       transport,
-      centralWorkspace: clean(input.centralWorkspace, existing?.centralWorkspace ?? (["local-opencode", "local-acp"].includes(transport) ? "" : "runtime/hub/central")),
+      centralWorkspace: clean(input.centralWorkspace, existing?.centralWorkspace ?? (transport === "local-acp" ? "" : "runtime/hub/central")),
       color,
       enabled: typeof input.enabled === "boolean" ? input.enabled : existing?.enabled ?? true,
     };
     if (transport === "remote-acp") {
       agent.config = clean(input.config, existing?.config);
       if (!agent.config) throw problem("Remote ACP agents require a connector config path.");
-    } else if (transport === "local-opencode") {
-      agent.command = clean(input.command, existing?.command);
-      if (!agent.command || !agent.centralWorkspace) throw problem("OpenCode agents require an explicit CLI path and workspace.");
     } else if (transport === "local-acp") {
       agent.command = clean(input.command, existing?.command);
       agent.args = this.normalizeArguments(input.args, existing?.args);
@@ -458,9 +494,9 @@ export class Hub {
     if (this.state.agentDefinitions.some((candidate) => candidate.id !== agent.id && candidate.name.toLowerCase() === agent.name.toLowerCase())) {
       throw problem("An agent with that name already exists.", 409);
     }
-    if (["local-opencode", "local-acp"].includes(agent.transport)) {
+    if (agent.transport === "local-acp") {
       const workspace = resolve(this.root, agent.centralWorkspace);
-      const duplicate = this.state.agentDefinitions.some((candidate) => candidate.id !== agent.id && ["local-opencode", "local-acp"].includes(candidate.transport) && resolve(this.root, candidate.centralWorkspace) === workspace);
+      const duplicate = this.state.agentDefinitions.some((candidate) => candidate.id !== agent.id && candidate.transport === "local-acp" && resolve(this.root, candidate.centralWorkspace) === workspace);
       if (duplicate) throw problem("Another ACP agent already owns that workspace.", 409);
     }
   }
@@ -784,6 +820,16 @@ export class Hub {
     const question = method === "elicitation/create";
     if (!question && method !== "session/request_permission") throw problem("Unsupported agent interaction.", 400);
     const form = question ? normalizeForm(params) : null;
+    // Some ACP harnesses (for example the DSH adapter) send only a toolCallId in
+    // the permission request. Enrich the decision from the already-recorded tool
+    // progress for this execution so the room still shows actionable details.
+    const toolCall = question ? {} : (params.toolCall ?? {});
+    const toolCallId = clean(toolCall.toolCallId);
+    const toolEvent = toolCallId
+      ? (execution.events ?? []).find((event) => event.kind === "tool" && event.toolCallId === toolCallId)
+      : null;
+    const permissionTitle = clean(toolCall.title) || toolEvent?.title || "";
+    const permissionOperation = question ? null : protocolValue({ ...(toolEvent?.operation ?? {}), ...toolCall });
     const options = question ? [] : (Array.isArray(params.options) ? params.options.slice(0, 8).map((option) => ({
       id: clean(option.optionId).slice(0, 120),
       label: redactError(clean(option.name)).slice(0, 160),
@@ -800,8 +846,8 @@ export class Hub {
       roomId: execution.roomId,
       agentId,
       sessionId,
-      title: redactError(clean(question ? params.message : params.toolCall?.title, question ? "Agent requests information" : "Agent requests a decision")).slice(0, 240),
-      operation: question ? null : protocolValue(params.toolCall ?? {}),
+      title: redactError(clean(question ? params.message : permissionTitle, question ? "Agent requests information" : "Agent requests a decision")).slice(0, 240),
+      operation: permissionOperation,
       form,
       options,
       status: "pending",
@@ -946,6 +992,7 @@ export class Hub {
     if (execution.status !== "queued") return execution;
     const origin = this.state.messages.find((message) => message.id === execution.originId);
     const agent = this.state.agentDefinitions.find((candidate) => candidate.id === execution.agentId);
+    const hasBinaryAttachment = (origin?.attachments ?? []).some((attachment) => attachment.mediaType === "application/pdf");
     try {
       if (!origin || !agent) throw problem("Execution origin or agent is missing.", 404);
       const attachments = [];
@@ -986,9 +1033,12 @@ export class Hub {
       if (!["queued", "running", "waiting"].includes(execution.status)) return execution;
       const message = redactError(error.message);
       const unknown = error.outcomeUnknown === true;
-      const summary = unknown
-        ? `Execution outcome unknown${error.timeout ? " (prompt timed out)" : ""}: ${message}`
-        : `Execution failed: ${message}`;
+      const binaryRejected = hasBinaryAttachment && !unknown && /unsupported prompt content|resource \(binary\)|binary/i.test(message);
+      const summary = binaryRejected
+        ? `Execution failed: this harness rejected a binary attachment (for example PDF). Send text or image attachments, or wait for the FILE-02 workspace-delivery fallback. ${message}`
+        : unknown
+          ? `Execution outcome unknown${error.timeout ? " (prompt timed out)" : ""}: ${message}`
+          : `Execution failed: ${message}`;
       this.interruptExecutionApprovals(execution.id, `Execution ended before a decision was completed: ${message}`);
       const reply = {
         id: randomUUID(),

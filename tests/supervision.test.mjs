@@ -27,7 +27,7 @@ async function startApp(directory) {
     "--state", join(directory, "hub-state.json"),
     "--agents", join(directory, "agents.json"),
     "--shutdown-grace-ms", "1000",
-    "--shutdown-deadline-ms", "8000",
+    "--shutdown-deadline-ms", "12000",
   ], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
   let stderr = "";
   let stdout = "";
@@ -217,51 +217,65 @@ test("queue ordering, concurrent deduplication, stop, safe retry, and active-roo
   assert.equal(deletion.deletedExecutions, 1);
 });
 
-test("OpenCode registration requires only non-secret CLI and unique explicit workspace configuration", { timeout: 30_000 }, async (t) => {
+test("custom ACP registration requires only a non-secret command, arguments, and unique explicit workspace configuration", { timeout: 30_000 }, async (t) => {
   const { app, directory } = await setup(t);
   await requestError(app, "/api/agents", jsonOptions("POST", {
-    name: "OpenCode Invalid",
-    nodeId: "mac-mini",
-    transport: "local-opencode",
-    centralWorkspace: join(directory, "opencode-workspace"),
-  }), 400);
-  await requestError(app, "/api/agents", jsonOptions("POST", {
-    name: "OpenCode Missing Workspace",
+    name: "Retired OpenCode Transport",
     nodeId: "mac-mini",
     transport: "local-opencode",
     command: join(directory, "opencode-cli"),
+    centralWorkspace: join(directory, "opencode-workspace"),
+  }), 400);
+  await requestError(app, "/api/agents", jsonOptions("POST", {
+    name: "ACP Missing Command",
+    nodeId: "mac-mini",
+    transport: "local-acp",
+    args: [],
+    centralWorkspace: join(directory, "acp-workspace"),
+  }), 400);
+  await requestError(app, "/api/agents", jsonOptions("POST", {
+    name: "ACP Missing Workspace",
+    nodeId: "mac-mini",
+    transport: "local-acp",
+    command: join(directory, "harness"),
   }), 400);
   const agent = await request(app, "/api/agents", jsonOptions("POST", {
-    name: "OpenCode Config",
+    name: "Custom ACP Config",
     nodeId: "mac-mini",
-    transport: "local-opencode",
-    command: join(directory, "opencode-cli"),
-    centralWorkspace: join(directory, "opencode-workspace"),
+    transport: "local-acp",
+    command: "node",
+    args: ["harness.mjs", "--profile", "acp"],
+    env: { ELECTRON_RUN_AS_NODE: "1" },
+    centralWorkspace: join(directory, "acp-workspace"),
     color: "yellow",
   }));
-  assert.equal(agent.transport, "local-opencode");
-  assert.equal(agent.command, join(directory, "opencode-cli"));
-  assert.equal(agent.centralWorkspace, join(directory, "opencode-workspace"));
+  assert.equal(agent.transport, "local-acp");
+  assert.equal(agent.command, "node");
+  assert.deepEqual(agent.args, ["harness.mjs", "--profile", "acp"]);
+  assert.equal(agent.env.ELECTRON_RUN_AS_NODE, "1");
+  assert.equal(agent.centralWorkspace, join(directory, "acp-workspace"));
   assert.equal(Object.keys(agent).some((key) => /token|secret|password|credential|api.?key/i.test(key)), false);
   await requestError(app, "/api/agents", jsonOptions("POST", {
-    name: "OpenCode Duplicate Workspace",
+    name: "ACP Duplicate Workspace",
     nodeId: "mac-mini",
-    transport: "local-opencode",
-    command: join(directory, "opencode-cli"),
-    centralWorkspace: join(directory, "opencode-workspace"),
+    transport: "local-acp",
+    command: "node",
+    centralWorkspace: join(directory, "acp-workspace"),
   }), 409);
-  const renamed = await request(app, `/api/agents/${agent.id}`, jsonOptions("PATCH", { name: "OpenCode Renamed" }));
+  const renamed = await request(app, `/api/agents/${agent.id}`, jsonOptions("PATCH", { name: "Custom ACP Renamed" }));
   assert.equal(renamed.command, agent.command);
+  assert.deepEqual(renamed.args, agent.args);
   assert.equal(renamed.centralWorkspace, agent.centralWorkspace);
 });
 
-test("bad OpenCode executables cannot crash the Hub and provider stderr is redacted", { timeout: 30_000 }, async (t) => {
+test("bad custom ACP executables cannot crash the Hub and provider stderr is redacted", { timeout: 30_000 }, async (t) => {
   const { app, directory } = await setup(t);
   const missing = await request(app, "/api/agents", jsonOptions("POST", {
-    name: "Missing OpenCode",
+    name: "Missing Harness",
     nodeId: "mac-mini",
-    transport: "local-opencode",
+    transport: "local-acp",
     command: join(directory, "does-not-exist"),
+    args: [],
     centralWorkspace: join(directory, "missing-workspace"),
   }));
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -277,8 +291,9 @@ test("bad OpenCode executables cannot crash the Hub and provider stderr is redac
   const secretAgent = await request(app, "/api/agents", jsonOptions("POST", {
     name: "Secret Failure",
     nodeId: "mac-mini",
-    transport: "local-opencode",
+    transport: "local-acp",
     command: harness,
+    args: [],
     centralWorkspace: join(directory, "secret-workspace"),
   }));
   const failedHealth = await request(app, `/api/agents/${secretAgent.id}/test`, { method: "POST" });

@@ -25,7 +25,7 @@ Limits: fake agents only; the demo Dell node runs on the Mini; phone evidence is
 
 ## M1 — Supervision and room completion
 
-**Status: exit gate passed on 2026-11-02 with CHECK, APP, ACP, SUP, and UI evidence; reopened for EXEC-03 on 2026-11-12 (Partial until the live supervision gate passes).**
+**Status: re-closed on 2026-12-02 with CHECK, APP, ACP, SUP, LIFE, UI, and a green live DSH supervision gate.**
 
 Requirements: ROOM-03, AGENT-03, EXEC-01, EXEC-02, EXEC-03, EXEC-04.
 
@@ -44,31 +44,34 @@ Requirements: ROOM-03, AGENT-03, EXEC-01, EXEC-02, EXEC-03, EXEC-04.
 
 Mo can create/edit/delete a project room, test an agent, watch a slow turn progress, stop it, retry an eligible failure, and restart the app without losing state or duplicating execution. APP, ACP, SUP, CHECK, and UI evidence passes for the new behavior.
 
-M1 does not require real harnesses, physical devices, approvals, attachments, or delegation.
+The live half passed on 2026-12-02 with `npm run test:dsh-supervision` on DSH 0.2.2-rc.5 + `@openma/deepseek-harness-acp` 0.4.40: a native permission approval with operation details, a native form question, active `session/cancel` with tool-descendant cleanup, a post-dispatch provider crash recorded as `unknown` and never retried, reparented bash-tool child cleanup, and recovery in the same native session. EXEC-03 and EXEC-04 close on that recorded evidence.
+
+M1 does not require physical devices, approvals on every harness, or delegation.
 
 ## M2 — Real work and files
 
-**Status: active. Real OpenCode file/session, detailed native approval, native form-question, stop/failure supervision, descendant cleanup, same-session recovery, rich tool/plan progress, and deliberate attachment acceptance passed on 2026-11-03; generated-file return keeps the milestone open.** The 2026-11-12 lifecycle change implements the EXEC-03 and EXEC-04 fixes and passes its offline gate (LIFE 13/13, 60/60 suite); both stay Partial until the live supervision gate passes on the installed CLI.
+**Status: active. DeepSeek Harness is the reference real adapter through the generic custom-ACP transport; the independent DSH file/session run passes text delivery and image delivery with forced left/right color confirmation, native file evidence, session resume, and clean PDF rejection, and the independent supervision run is fully green: permission, question, active stop, `unknown` classification with reparented-descendant cleanup, and same-session recovery.** The 2026-11-12 lifecycle change implements the EXEC-03 and EXEC-04 offline fixes (LIFE 16/16, 65/65 suite), and the live gate closed both on 2026-12-02. AGENT-04, EXEC-02, EXEC-05, EXEC-06, and EXEC-07 are Done on the independent reruns; FILE-01 stays Partial because PDF/binary delivery is unproven. `docs/file-02-design.md` is merged; generated-file return keeps the milestone open.
 
 Requirements: AGENT-02, AGENT-04, EXEC-05, EXEC-06, EXEC-07, FILE-01, FILE-02.
 
 ### Work
 
-- **Done:** Add one real local OpenCode ACP adapter with configurable non-secret CLI and disposable workspace paths.
-- **Done:** Verify native file tools, execution identity, queued/running/completed history, provider-credential isolation, and durable native session resume through the shared runtime after a Hub restart.
-- **Done:** Round-trip native `elicitation/create` form questions and permission approvals with explicit pending/terminal states, complete safely rendered operation details, expiry, waiting stop, wrong-session rejection, and restart recovery.
-- **Done:** Verify real OpenCode active stop, induced provider-crash failure, descendant process cleanup, and subsequent execution in the same native session.
-- **Done:** Render durable tool calls, plans, results, and failures with node attribution; prove coalescing, restart persistence, replay suppression, real OpenCode result evidence, and desktop/phone rendering.
-- **Done:** Add deliberate attachment upload with type/size limits, room-scoped retry receipts, UUID storage, hashes, ACP byte delivery to local and remote agents, verified downloads, mobile composition, and deletion cleanup.
-- **Done (offline; live gate pending):** execution lifecycle — configurable idle and absolute prompt timeouts with `session/cancel`, bounded grace and process-group kill, dispatch-aware `unknown` versus `failed`, approval-paused timers with a visible deadline and room badge, and bounded SIGTERM shutdown.
-- Add generated-file return with limits, hashes, preview, and containment.
+- **Done:** Make DeepSeek Harness the reference real adapter through the generic `local-acp` transport with configurable non-secret command, arguments, environment, and a disposable workspace. Retire `local-opencode`; migrate persisted definitions on load or mark them misconfigured.
+- **Done:** Verify DSH native file tools, execution identity, queued/running/completed history, provider-credential isolation, and durable native session resume through the shared runtime after a Hub restart.
+- **Done:** Round-trip a native permission approval (details enriched from recorded tool progress) and a native `ask_user_question` form through `elicitation/create` with explicit pending/terminal states.
+- **Done:** Verify DSH active stop, an induced post-dispatch provider crash recorded as `unknown`, reparented bash-tool child cleanup through a bounded descendant sweep, and subsequent execution in the same native session.
+- **Done:** Render durable tool calls, plans, results, and failures with node attribution; prove coalescing, restart persistence, and replay suppression on DSH.
+- **Done:** Add deliberate attachment upload with type/size limits, room-scoped retry receipts, UUID storage, hashes, ACP byte delivery to local and remote agents, verified downloads, mobile composition, and deletion cleanup. DSH receives inline text and images; image delivery is confirmed by a forced left/right color reply. Binary PDF is rejected cleanly pending FILE-02; FILE-01 stays Partial until binary delivery is evidenced.
+- **Done:** execution lifecycle — configurable idle and absolute prompt timeouts with `session/cancel`, bounded grace and process-group kill, dispatch-aware `unknown` versus `failed`, approval-paused timers with a visible deadline and room badge, reparented-descendant crash cleanup, and a validated bounded SIGTERM shutdown.
+- **Design merged:** generated-file return via an agent `outbox/` directory with limits, hashes, preview, and containment (`docs/file-02-design.md`), including a DSH delivery-constraints note.
+- Add generated-file return implementation.
 - Keep provider credentials on the execution machine and out of logs, prompts, Git, and registry state.
 
-The live `REAL` evidence is separate from offline tests: file/session acceptance uses two small model calls, and supervision acceptance uses five. Both verify task artifacts within isolated acceptance roots; they do not claim an operating-system sandbox or restrict OpenCode's own profile/session storage. DSH remains an independent future adapter.
+The live `REAL` evidence is separate from offline tests: the DSH file/session gate declares two model calls and the supervision gate declares five; both reports also record measured prompt attempts (the file/session report includes the pre-model PDF rejection probe). Both verify task artifacts within isolated acceptance roots; they do not claim an operating-system sandbox or restrict DSH's own profile/session storage. Qoder remains an optional future adapter via its undocumented `--acp` flag and version-pinned CLI path; it is not a gate dependency.
 
 ### Exit gate
 
-A real agent completes a disposable task with native tool evidence, answers a question, receives an approval, exchanges files deliberately, resumes its session, and passes failure/restart tests without exposing credentials. Native file evidence, attachment delivery, session resume, detailed approval, native form question, stop/failure supervision, recovery, and rich progress now pass; generated-file return remains.
+A real harness completes a disposable task with native tool evidence, answers a question, receives an approval, exchanges text and image attachments with model-confirmed image content, resumes its session, and passes failure/restart tests without exposing credentials. On DSH 0.2.2-rc.5 + `@openma/deepseek-harness-acp` 0.4.40 the file/session gate passes and the supervision gate is fully green, including reparented-descendant crash cleanup; generated-file return remains. Binary/PDF delivery uses the FILE-02 workspace-path fallback with hash, preview, and containment rather than inline ACP blobs; FILE-01 stays Partial until that is implemented and evidenced.
 
 ## M3 — Teams and controlled coordination
 

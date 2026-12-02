@@ -289,6 +289,75 @@ test("a decision recorded during initial persistence returns the same selection 
   assert.deepEqual(await acpResult, { outcome: { outcome: "selected", optionId: "allow_once" } });
 });
 
+test("a toolCallId-only permission is enriched from recorded tool progress", { timeout: 10_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-permission-enrich-"));
+  const hub = new Hub({
+    root: directory,
+    statePath: join(directory, "hub-state.json"),
+    agents: [{
+      id: "mini-fake",
+      name: "Mini Fake",
+      nodeId: "mac-mini",
+      transport: "local-fake",
+      workspace: join(directory, "mini-workspace"),
+      state: join(directory, "mini-state"),
+      centralWorkspace: join(directory, "mini-central"),
+      color: "yellow",
+    }],
+  });
+  await hub.load();
+  t.after(async () => { await hub.stop(); await rm(directory, { recursive: true, force: true }); });
+  const at = new Date().toISOString();
+  hub.state.agents[0].sessionId = "native-session";
+  hub.state.executions.push({
+    id: "enrich-execution",
+    roomId: "army",
+    originId: "enrich-origin",
+    agentId: "mini-fake",
+    status: "running",
+    createdAt: at,
+    updatedAt: at,
+    startedAt: at,
+    endedAt: null,
+    attempt: 1,
+    retrySafe: false,
+    error: null,
+    resultMessageId: null,
+    history: [{ from: "queued", to: "running", at }],
+    events: [{
+      id: "tool-event",
+      kind: "tool",
+      nodeId: "mac-mini",
+      toolCallId: "call-1",
+      title: "Write /tmp/proof.txt",
+      status: "pending",
+      operation: { kind: "edit", rawInput: { file_path: "/tmp/proof.txt" }, locations: [{ path: "/tmp/proof.txt" }] },
+      createdAt: at,
+      updatedAt: at,
+    }],
+  });
+  const pending = hub.requestApproval({
+    agentId: "mini-fake",
+    executionId: "enrich-execution",
+    sessionId: "native-session",
+    method: "session/request_permission",
+    params: {
+      sessionId: "native-session",
+      toolCall: { toolCallId: "call-1" },
+      options: [{ optionId: "allow-once", name: "Allow once", kind: "allow_once" }],
+    },
+  });
+  const approval = hub.state.approvals.find((candidate) => candidate.executionId === "enrich-execution");
+  assert.ok(approval, "the permission approval was not recorded");
+  assert.equal(approval.title, "Write /tmp/proof.txt");
+  assert.equal(approval.operation.toolCallId, "call-1");
+  assert.equal(approval.operation.rawInput.file_path, "/tmp/proof.txt");
+  assert.deepEqual(approval.operation.locations, [{ path: "/tmp/proof.txt" }]);
+  const decided = await hub.respondApproval(approval.id, { optionId: "allow-once" });
+  assert.equal(decided.status, "approved");
+  assert.deepEqual(await pending, { outcome: { outcome: "selected", optionId: "allow-once" } });
+});
+
 test("ACP stop kills the process group and rejects the in-flight prompt", { timeout: 15_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "qenbet-process-group-"));
   const pidPath = join(directory, "descendant.pid");

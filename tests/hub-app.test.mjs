@@ -163,7 +163,7 @@ test("persistent registry, dynamic rooms, routing, deduplication, and restart re
 
   app = await startApp(directory);
   const health = await request(app, "/api/health");
-  assert.deepEqual(health, { ok: true, product: "Qenbet", accounts: false, externalAnalytics: false });
+  assert.deepEqual(health, { ok: true, product: "Qenbet", accounts: false, externalAnalytics: false, descendantCleanup: "available" });
   const initial = await request(app, "/api/state");
   assert.equal(initial.rooms.length, 1);
   assert.equal(initial.rooms[0].id, "army");

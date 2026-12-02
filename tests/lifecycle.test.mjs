@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile, chmod } from "node:fs/promises";
@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Hub } from "../server/hub.mjs";
+import { isZombieProcess, parseProcessSnapshot, recordedProcessGone, sameRecordedProcess } from "../server/acp-client.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const delay = (milliseconds) => new Promise((resolveWait) => setTimeout(resolveWait, milliseconds));
@@ -56,10 +57,15 @@ async function waitForStatus(hub, executionId, expected, timeout = 15_000) {
 function processAlive(pid) {
   try {
     process.kill(pid, 0);
-    return true;
   } catch (error) {
     if (error.code === "ESRCH") return false;
     throw error;
+  }
+  try {
+    const stat = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 }).trim();
+    return stat.length > 0 && !stat.startsWith("Z");
+  } catch {
+    return false;
   }
 }
 
@@ -125,8 +131,9 @@ test("a pre-dispatch failure is failed, not unknown", { timeout: 20_000 }, async
     id: "broken",
     name: "Broken",
     nodeId: "mac-mini",
-    transport: "local-opencode",
-    command: join(directoryPath, "missing-opencode-binary"),
+    transport: "local-acp",
+    command: join(directoryPath, "missing-harness-binary"),
+    args: [],
     centralWorkspace: join(directoryPath, "central"),
     color: "yellow",
     enabled: true,
@@ -194,7 +201,7 @@ test("SIGTERM returns within the deadline with terminal states and no orphans", 
     "--state", statePath,
     "--agents", agentsPath,
     "--shutdown-grace-ms", "800",
-    "--shutdown-deadline-ms", "8000",
+    "--shutdown-deadline-ms", "12000",
   ], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
   let errors = "";
@@ -286,8 +293,9 @@ test("a session-request timeout retires the wedged client", { timeout: 20_000 },
       id: "silent",
       name: "Silent",
       nodeId: "mac-mini",
-      transport: "local-opencode",
+      transport: "local-acp",
       command: silent,
+      args: [],
       centralWorkspace: join(directory, "central"),
       color: "yellow",
       enabled: true,
@@ -370,4 +378,148 @@ test("shutdown awaits an in-flight client retirement and leaves no orphan", { ti
   const waited = Date.now() - started;
   assert.equal(processAlive(pid), false, "shutdown returned while the retiring child was still alive");
   assert.ok(waited >= 1_000, `shutdown did not wait for the retirement (${waited} ms)`);
+});
+
+test("persisted OpenCode definitions migrate to local ACP or are marked misconfigured without crashing startup", { timeout: 30_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-migration-"));
+  const harness = join(root, "connectors/remote-acp/fake-harness.mjs");
+  const workspace = join(directory, "migrated-workspace");
+  const agentState = join(directory, "migrated-state");
+  const wrapper = join(directory, "migrated-harness.sh");
+  await writeFile(wrapper, [
+    "#!/bin/sh",
+    "export QENBET_NODE_ID=mac-mini",
+    "export QENBET_AGENT_TITLE=Migrated",
+    `export QENBET_WORKSPACE=${JSON.stringify(workspace)}`,
+    `export QENBET_STATE_ROOT=${JSON.stringify(agentState)}`,
+    `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(harness)} "$@"`,
+  ].join("\n") + "\n", { mode: 0o755 });
+  const statePath = join(directory, "hub-state.json");
+  await writeFile(statePath, `${JSON.stringify({
+    version: 7,
+    rooms: [{ id: "army", name: "Army", purpose: "Army", global: true, agentIds: [] }],
+    agentDefinitions: [
+      { id: "migrated", name: "Migrated", nodeId: "mac-mini", transport: "local-opencode", command: wrapper, centralWorkspace: join(directory, "central"), color: "yellow", enabled: true },
+      { id: "orphaned", name: "Orphaned", nodeId: "mac-mini", transport: "local-opencode", color: "pink", enabled: true },
+    ],
+    messages: [],
+    executions: [],
+    approvals: [],
+  })}\n`);
+  const hub = new Hub({ root, statePath, agents: [], shutdownGraceMs: 500 });
+  await hub.load();
+  t.after(async () => { await hub.stop(); await rm(directory, { recursive: true, force: true }); });
+
+  const migrated = hub.state.agentDefinitions.find((agent) => agent.id === "migrated");
+  assert.equal(migrated.transport, "local-acp");
+  assert.deepEqual(migrated.args, ["acp"]);
+  assert.deepEqual(migrated.env, {});
+  assert.equal(migrated.centralWorkspace, join(directory, "central"));
+  assert.equal(hub.state.agents.find((agent) => agent.id === "migrated").health.status, "unknown");
+
+  const orphaned = hub.state.agentDefinitions.find((agent) => agent.id === "orphaned");
+  assert.equal(orphaned.transport, "local-acp");
+  assert.equal(orphaned.command, "");
+  const orphanedHealth = hub.state.agents.find((agent) => agent.id === "orphaned").health;
+  assert.equal(orphanedHealth.status, "misconfigured");
+  assert.match(orphanedHealth.error, /retired OpenCode/);
+
+  const health = await hub.testAgent("migrated");
+  assert.equal(health.status, "available", JSON.stringify(health));
+  const posted = await hub.post({ text: "@Migrated hello", clientMessageId: "migrated-turn" });
+  const execution = await waitForStatus(hub, posted.executions[0].id, "completed");
+  assert.ok(execution.resultMessageId);
+});
+
+test("process snapshots only match a recorded process with the same start time and treat zombies as gone", () => {
+  const output = [
+    "  10     1    10    10 Ss   Wed Dec  2 11:33:55 2026  ",
+    "  11    10    11    11 Z    Wed Dec  2 11:33:56 2026",
+    "  12    10    12    12 Z+   Wed Dec  2 11:33:57 2026",
+    "not a process line",
+  ].join("\n");
+  const snapshot = parseProcessSnapshot(output);
+  assert.equal(snapshot.size, 3);
+  assert.deepEqual(snapshot.get(10), { pid: 10, ppid: 1, pgid: 10, sid: 10, stat: "Ss", start: "Wed Dec  2 11:33:55 2026" });
+  const running = snapshot.get(10);
+  const zombie = snapshot.get(11);
+  assert.equal(sameRecordedProcess(running, snapshot.get(10)), true);
+  assert.equal(recordedProcessGone(running, snapshot.get(10)), false);
+  assert.equal(isZombieProcess(zombie), true);
+  assert.equal(recordedProcessGone(zombie, snapshot.get(11)), true);
+  assert.equal(sameRecordedProcess(running, { ...snapshot.get(10), start: "Wed Dec  2 11:33:58 2026" }), false);
+  assert.equal(sameRecordedProcess(running, undefined), false);
+});
+
+test("a crashed harness has its reparented tool child swept without touching unrelated processes", { timeout: 30_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-descendant-"));
+  const agentPidPath = join(directory, "crash-agent.pid");
+  const childPidPath = join(directory, "crash-child.pid");
+  const harness = join(directory, "crash-harness.mjs");
+  await writeFile(harness, [
+    'import { spawn } from "node:child_process";',
+    'import { writeFileSync } from "node:fs";',
+    'import { createInterface } from "node:readline";',
+    `const agentPidPath = ${JSON.stringify(agentPidPath)};`,
+    `const childPidPath = ${JSON.stringify(childPidPath)};`,
+    "writeFileSync(agentPidPath, `${process.pid}\\n`);",
+    'const write = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\\n`);',
+    'createInterface({ input: process.stdin }).on("line", (line) => {',
+    "  const message = JSON.parse(line);",
+    '  if (message.method === "initialize") write({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });',
+    '  else if (message.method === "session/new") write({ id: message.id, result: { sessionId: "crash-session" } });',
+    '  else if (message.method === "session/prompt") {',
+    '    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" });',
+    "    child.unref();",
+    "    writeFileSync(childPidPath, `${child.pid}\\n`);",
+    "  }",
+    "});",
+  ].join("\n") + "\n", { mode: 0o755 });
+
+  const agent = {
+    id: "crash",
+    name: "Crash",
+    nodeId: "mac-mini",
+    transport: "local-acp",
+    command: process.execPath,
+    args: [harness],
+    env: {},
+    centralWorkspace: join(directory, "central"),
+    color: "yellow",
+    enabled: true,
+  };
+  const hub = new Hub({
+    root,
+    statePath: join(directory, "hub-state.json"),
+    agents: [agent],
+    promptIdleTimeoutMs: 60_000,
+    descendantPollMs: 100,
+    descendantSweepGraceMs: 200,
+    shutdownGraceMs: 500,
+  });
+  await hub.load();
+  const sibling = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  t.after(async () => {
+    try { process.kill(sibling.pid, "SIGKILL"); } catch {}
+    await hub.stop();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  const posted = await hub.post({ text: "@Crash hello", clientMessageId: "crash-descendant" });
+  const agentPid = await waitForPidFile(agentPidPath);
+  const childPid = await waitForPidFile(childPidPath);
+  const client = hub.runtime.clients.get(agent.id);
+  const sampleDeadline = Date.now() + 5_000;
+  while (!client?.descendants.has(childPid)) {
+    if (Date.now() > sampleDeadline) throw new Error("The descendant sampler never recorded the reparented tool child.");
+    await delay(25);
+  }
+  assert.equal(processAlive(sibling.pid), true);
+
+  process.kill(agentPid, "SIGKILL");
+  const execution = await waitForStatus(hub, posted.executions[0].id, "unknown");
+  assert.equal(execution.retrySafe, false);
+  assert.match(execution.error, /unknown/i);
+  await waitUntilGone(childPid, 8_000);
+  assert.equal(processAlive(sibling.pid), true, "the sweep signaled an unrelated process");
 });
