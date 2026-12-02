@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import http from "node:http";
 import { once } from "node:events";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -348,6 +348,9 @@ test("local-acp binary attachments are delivered through the agent workspace wit
   const delivered = join(agentWorkspace, "received-attachments", first.attachment.id);
   assert.deepEqual(await readFile(delivered), pdf);
   if (process.platform !== "win32") assert.equal((await stat(delivered)).mode & 0o777, 0o600);
+  assert.equal("path" in firstExecution.attachmentDelivery[0], false, "the state API must not disclose the workspace path");
+  const persisted = JSON.parse(await readFile(join(directory, "hub-state.json"), "utf8"));
+  assert.equal(typeof persisted.executions.find((execution) => execution.id === firstPost.executions[0].id).attachmentDelivery[0].path, "string", "the internal delivery record keeps the path");
   await requestError(app, `/api/attachments/${first.attachment.id}`, { method: "DELETE" }, 409);
 
   const outside = join(directory, "outside");
@@ -362,6 +365,9 @@ test("local-acp binary attachments are delivered through the agent workspace wit
   const secondExecution = await waitForTerminal(app, secondPost.executions[0].id);
   assert.equal(secondExecution.status, "failed");
   assert.match(secondExecution.error, /symlink/i);
+  assert.equal(secondExecution.retrySafe, false);
+  assert.ok(secondExecution.startedAt);
+  assert.deepEqual(secondExecution.history.map((entry) => entry.to), ["queued", "running", "failed"]);
   assert.deepEqual(await readdir(outside), ["guard.txt"]);
   await rm(join(agentWorkspace, "received-attachments"), { force: true });
 
@@ -403,6 +409,20 @@ test("workspace delivery rejects invalid identities and different bytes, and reu
   await writeFile(first, "bad proof\n");
   await assert.rejects(deliverAttachmentToWorkspace({ workspace, attachment, content }), /different bytes/);
   assert.equal(await readFile(first, "utf8"), "bad proof\n");
+
+  const deliveryDirectory = join(workspace, "received-attachments");
+  const matchingTemporary = join(deliveryDirectory, `${randomUUID()}.${process.pid}.${randomUUID()}.tmp`);
+  const unrelatedTemporary = join(deliveryDirectory, "keep.tmp");
+  await writeFile(matchingTemporary, "stale");
+  await writeFile(unrelatedTemporary, "keep");
+  const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  await utimes(matchingTemporary, old, old);
+  await utimes(unrelatedTemporary, old, old);
+  const secondContent = Buffer.from("second proof\n");
+  const secondAttachment = { id: randomUUID(), name: "second.pdf", mediaType: "application/pdf", size: secondContent.length, sha256: sha256(secondContent) };
+  await deliverAttachmentToWorkspace({ workspace, attachment: secondAttachment, content: secondContent });
+  assert.equal(await readFile(matchingTemporary).catch((error) => error.code), "ENOENT");
+  assert.equal(await readFile(unrelatedTemporary, "utf8"), "keep");
 });
 
 test("a queued local-acp turn does not deliver its workspace attachment before it starts", { timeout: 30_000 }, async (t) => {

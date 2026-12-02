@@ -451,6 +451,80 @@ test("process snapshots only match a recorded process with the same start time a
   assert.equal(sameRecordedProcess(running, undefined), false);
 });
 
+test("a stop during attachment preparation cancels without prompting", { timeout: 20_000 }, async (t) => {
+  const { hub, directory } = await makeHub();
+  t.after(async () => { await hub.stop(); await rm(directory, { recursive: true, force: true }); });
+  const agent = hub.state.agentDefinitions[0];
+  let release;
+  const gate = new Promise((resolveGate) => { release = resolveGate; });
+  let entered;
+  const prepared = new Promise((resolvePrepared) => { entered = resolvePrepared; });
+  const executionId = "stop-during-prepare";
+  const run = hub.runtime.run(agent.id, null, "@Fake hello", {
+    executionId,
+    onStart: async () => {},
+    prepare: async () => { entered(); await gate; return []; },
+  });
+  await prepared;
+  hub.runtime.cancel(executionId);
+  await hub.runtime.interrupt(agent.id);
+  release();
+  assert.deepEqual(await run, { cancelled: true });
+  assert.equal(existsSync(join(directory, "workspace", "last-prompt.txt")), false, "a stopped preparation still prompted the agent");
+});
+
+test("shutdown during preparation is terminal interrupted and never prompts", { timeout: 20_000 }, async (t) => {
+  const { hub, directory } = await makeHub();
+  t.after(async () => { await hub.stop().catch(() => {}); await rm(directory, { recursive: true, force: true }); });
+  const agent = hub.state.agentDefinitions[0];
+  const at = new Date().toISOString();
+  const executionId = "shutdown-during-prepare";
+  hub.state.executions.push({
+    id: executionId,
+    roomId: "army",
+    originId: "origin",
+    agentId: agent.id,
+    status: "running",
+    dispatched: false,
+    createdAt: at,
+    updatedAt: at,
+    startedAt: at,
+    endedAt: null,
+    attempt: 1,
+    retryOf: null,
+    retrySafe: false,
+    error: null,
+    resultMessageId: null,
+    events: [],
+    history: [{ from: "queued", to: "running", at }],
+  });
+  let release;
+  const gate = new Promise((resolveGate) => { release = resolveGate; });
+  let entered;
+  const prepared = new Promise((resolvePrepared) => { entered = resolvePrepared; });
+  const run = hub.runtime.run(agent.id, null, "@Fake hello", {
+    executionId,
+    onStart: async () => {},
+    prepare: async () => { entered(); await gate; return []; },
+  });
+  await prepared;
+  const stopping = hub.stop();
+  const deadline = Date.now() + 5_000;
+  while (!hub.runtime.stopping) {
+    if (Date.now() > deadline) throw new Error("Runtime shutdown did not start");
+    await delay(10);
+  }
+  release();
+  assert.deepEqual(await run, { cancelled: true });
+  await stopping;
+  const execution = hub.state.executions.find((candidate) => candidate.id === executionId);
+  assert.equal(execution.status, "interrupted");
+  assert.equal(execution.dispatched, false);
+  assert.equal(execution.retrySafe, false);
+  assert.match(execution.error, /before this execution was dispatched/i);
+  assert.equal(existsSync(join(directory, "workspace", "last-prompt.txt")), false, "a shutdown during preparation still prompted the agent");
+});
+
 test("a crashed harness has its reparented tool child swept without touching unrelated processes", { timeout: 30_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "qenbet-descendant-"));
   const agentPidPath = join(directory, "crash-agent.pid");

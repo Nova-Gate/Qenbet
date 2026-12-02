@@ -30,6 +30,16 @@ function looksLikeCredentialFlag(argument) {
 const problem = (message, status = 400) => Object.assign(new Error(message), { status });
 const clean = (value, fallback = "") => typeof value === "string" ? value.trim() : fallback;
 
+// The internal delivery record keeps the absolute agent-workspace path for
+// diagnostics, but the state API exposes only the mode and attachment identity.
+const publicExecution = (execution) => {
+  if (!Array.isArray(execution.attachmentDelivery)) return execution;
+  return {
+    ...execution,
+    attachmentDelivery: execution.attachmentDelivery.map(({ path: _path, ...rest }) => rest),
+  };
+};
+
 const defaultAgents = () => [
   {
     id: "mini-fake",
@@ -268,7 +278,7 @@ export class Hub {
         };
       }),
       messages: this.state.messages,
-      executions: this.state.executions,
+      executions: this.state.executions.map(publicExecution),
       approvals: this.state.approvals,
       attachments: this.state.attachments.map(publicAttachment),
       attachmentTypes: allowedAttachmentTypes(),
@@ -746,6 +756,7 @@ export class Hub {
         attempt: 1,
         retryOf: null,
         retrySafe: false,
+        dispatched: false,
         error: null,
         resultMessageId: null,
         events: [],
@@ -1031,6 +1042,10 @@ export class Hub {
           this.emit("change");
           return attachments;
         },
+        onDispatch: async () => {
+          execution.dispatched = true;
+          await this.save();
+        },
       });
       if (this.stopping || result.cancelled || execution.status !== "running") return execution;
       const reply = {
@@ -1122,6 +1137,7 @@ export class Hub {
       attempt: previous.attempt + 1,
       retryOf: previous.id,
       retrySafe: false,
+      dispatched: false,
       error: null,
       resultMessageId: null,
       events: [],
@@ -1157,11 +1173,16 @@ export class Hub {
       this.transitionExecution(execution, "interrupted", { error });
     }
     for (const execution of active) {
-      const error = "The hub stopped while this execution was in progress; its outcome is unknown and it was not rerun.";
+      // A turn that has not dispatched its prompt has no agent side effect yet;
+      // shutdown can report interrupted instead of unknown.
+      const dispatched = execution.dispatched !== false;
+      const error = dispatched
+        ? "The hub stopped while this execution was in progress; its outcome is unknown and it was not rerun."
+        : "The hub stopped before this execution was dispatched; it did not run and was not retried.";
       this.runtime.cancel(execution.id);
       this.interruptExecutionApprovals(execution.id, error);
       execution.retrySafe = false;
-      this.transitionExecution(execution, "unknown", { error });
+      this.transitionExecution(execution, dispatched ? "unknown" : "interrupted", { error });
     }
     for (const timer of this.approvalTimers.values()) clearTimeout(timer);
     this.approvalTimers.clear();

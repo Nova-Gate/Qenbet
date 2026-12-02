@@ -91,7 +91,7 @@ export function workspaceDeliveryText(attachment, path) {
 async function removeStaleDeliveryTemporaries(directory, olderThanMs = 60 * 60 * 1000) {
   const cutoff = Date.now() - olderThanMs;
   const entries = await readdir(directory).catch(() => []);
-  await Promise.all(entries.filter((name) => name.endsWith(".tmp")).map(async (name) => {
+  await Promise.all(entries.filter((name) => TEMPORARY.test(name)).map(async (name) => {
     const path = join(directory, name);
     const info = await stat(path).catch(() => null);
     if (info && info.mtimeMs < cutoff) await rm(path, { force: true }).catch(() => {});

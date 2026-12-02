@@ -93,7 +93,7 @@ export class AgentRuntime {
     await this.onNotification({ agentId, executionId: active.executionId, sessionId: active.sessionId, params });
   }
 
-  run(agentId, sessionId, text, { executionId, attachments = [], prepare = null, onStart = async () => {} } = {}) {
+  run(agentId, sessionId, text, { executionId, attachments = [], prepare = null, onDispatch = null, onStart = async () => {} } = {}) {
     if (this.stopping) return Promise.resolve({ cancelled: true });
     const previous = this.queues.get(agentId) ?? Promise.resolve();
     const next = previous.catch(() => {}).then(async () => {
@@ -104,6 +104,7 @@ export class AgentRuntime {
       // per-agent queue, so a later queued turn cannot write files while an
       // earlier turn is still executing.
       const promptAttachments = prepare ? await prepare() : attachments;
+      if (this.stopping || this.cancellations.has(executionId)) return { cancelled: true };
       const agent = this.definition(agentId);
       const centralWorkspace = this.workspace(agent);
       await mkdir(centralWorkspace, { recursive: true });
@@ -118,6 +119,10 @@ export class AgentRuntime {
         throw error;
       }
       if (actualSession !== sessionId) await this.onSession(agentId, actualSession);
+      // A stop or shutdown can land during session setup or preparation. Never
+      // send a prompt after cancellation.
+      if (this.stopping || this.cancellations.has(executionId)) return { cancelled: true };
+      if (onDispatch) await onDispatch();
       this.active.set(agentId, { executionId, sessionId: actualSession });
       try {
         return await client.prompt(actualSession, text, promptAttachments);
