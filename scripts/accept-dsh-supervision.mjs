@@ -39,6 +39,8 @@ if (!existsSync(DSH_HOME)) throw new Error(`DSH_HOME was not found at ${DSH_HOME
 const artifacts = resolve(root, "artifacts/dsh-supervision");
 await mkdir(resolve(root, ".runtime"), { recursive: true });
 await mkdir(artifacts, { recursive: true });
+await rm(join(artifacts, "report.json"), { force: true });
+await rm(join(artifacts, "failure.json"), { force: true });
 const acceptanceRoot = await mkdtemp(resolve(root, ".runtime/dsh-supervision-"));
 const control = join(acceptanceRoot, "control");
 const workspace = join(acceptanceRoot, "workspace");
@@ -192,12 +194,17 @@ async function assertProcessGone(pid, description) {
         if (error.code === "ESRCH") return;
         throw error;
       }
+      let stat;
       try {
-        const stat = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 }).trim();
-        if (!stat || stat.startsWith("Z")) return;
-      } catch {
-        return;
+        stat = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 }).trim();
+      } catch (error) {
+        const text = `${error.stderr ?? ""} ${error.message ?? ""}`.trim();
+        // Only a vanished process counts as gone. A missing/incompatible ps or
+        // any other failure must fail the gate rather than mask a survivor.
+        if (error.status === 1 && (!text || /no such process|process id/i.test(text))) return;
+        throw new Error(`${description}: ps failed (${error.code ?? error.status ?? error.message})`);
       }
+      if (!stat || stat.startsWith("Z")) return;
       await new Promise((resolveWait) => setTimeout(resolveWait, 50));
     }
   })(), 10_000, `${description} survived process-group cleanup`);
@@ -242,6 +249,8 @@ try {
   app = await startApp();
   const health = await request("/api/agents/dsh-supervision/test", { method: "POST" });
   assert.equal(health.status, "available", health.error);
+  const appHealth = await request("/api/health");
+  assert.equal(appHealth.descendantCleanup, "available", "descendant cleanup is unavailable on this host");
   const initialProviderPid = Number(await readFile(providerPidPath, "utf8"));
   assert.ok(initialProviderPid > 0);
 
@@ -369,9 +378,11 @@ try {
     nativeSessionPreserved: true,
   };
   await writeFile(join(artifacts, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
+  await rm(join(artifacts, "failure.json"), { force: true });
   console.log(JSON.stringify(report, null, 2));
   if (!crashedDescendantCleanup) throw new Error(`Forced provider crash left a descendant process: ${crashedDescendantEvidence.process ?? crashedDescendantEvidence.error}`);
 } catch (error) {
+  await rm(join(artifacts, "report.json"), { force: true });
   await writeFile(join(artifacts, "failure.json"), `${JSON.stringify({
     ok: false,
     requirements: ["EXEC-03", "EXEC-04", "EXEC-05"],

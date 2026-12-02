@@ -45,6 +45,8 @@ if (!existsSync(DSH_HOME)) throw new Error(`DSH_HOME was not found at ${DSH_HOME
 const artifacts = resolve(root, "artifacts/dsh-acceptance");
 await mkdir(resolve(root, ".runtime"), { recursive: true });
 await mkdir(artifacts, { recursive: true });
+await rm(join(artifacts, "report.json"), { force: true });
+await rm(join(artifacts, "failure.json"), { force: true });
 const acceptanceRoot = await mkdtemp(resolve(root, ".runtime/dsh-acceptance-"));
 const control = join(acceptanceRoot, "control");
 const workspace = join(acceptanceRoot, "workspace");
@@ -260,15 +262,21 @@ try {
   assert.equal(await readFile(guardPath, "utf8"), "No DSH task artifact may replace this file.\n");
 
   const pdf = await upload("application/pdf", "report.pdf", SAMPLE_PDF, `dsh-real-pdf-${randomUUID()}`);
-  const pdfId = await post("@DeepSeek Harness Read the attached PDF and reply with OK.", "dsh-real-pdf-task", [pdf.attachment.id]);
+  const pdfId = await post(
+    "@DeepSeek Harness A PDF is attached to this message. The attachment notice in this message contains its absolute workspace path, byte size, and SHA-256. Use the bash tool exactly once to run `shasum -a 256 <path>` and `wc -c <path>` on that path, then reply with exactly `QENBET_DSH_PDF <sha256> <size>` using the values the command returns. Do not create or modify any other file.",
+    "dsh-real-pdf-task",
+    [pdf.attachment.id],
+  );
   const pdfResult = await waitForExecution(pdfId, ["completed", "failed", "interrupted", "unknown"]);
-  assert.notEqual(pdfResult.execution.status, "completed", "The DSH adapter is expected to reject inline binary resources until FILE-02");
-  assert.notEqual(pdfResult.execution.status, "unknown", "A binary-content rejection is a known pre-dispatch failure, not an unknown outcome");
-  assert.equal(pdfResult.execution.status, "failed");
-  assert.equal(pdfResult.execution.retrySafe, false);
-  assert.match(pdfResult.execution.error, /binary|resource|unsupported/i);
-  assert.match(pdfResult.execution.error, /binary attachment/i, "The failure must be actionable for a binary attachment");
-  assert.equal((await request("/api/health")).ok, true);
+  assert.equal(pdfResult.execution.status, "completed", pdfResult.execution.error);
+  const pdfReply = pdfResult.reply.text.trim().replace(/^`+|`+$/g, "").trim();
+  assert.match(pdfReply, new RegExp(`^QENBET_DSH_PDF\\s+${pdf.attachment.sha256}\\s+${pdf.attachment.size}$`, "i"), `PDF workspace proof reply did not match the stored bytes: ${JSON.stringify(pdfResult.reply.text)}`);
+  const pdfTools = pdfResult.execution.events.filter((event) => event.kind === "tool");
+  assert.ok(pdfTools.some((event) => event.status === "completed" && /shasum|sha256|wc|received-attachments/.test(`${event.title} ${JSON.stringify(event.operation ?? {})}`)), "The PDF step must show a completed shell command over the workspace file");
+  assert.ok(pdfTools.every((event) => event.nodeId === definition.nodeId), "PDF tool events must use the authoritative execution node");
+  assert.deepEqual(await readFile(join(workspace, "received-attachments", pdf.attachment.id)), SAMPLE_PDF);
+  assert.deepEqual(await filesBelow(workspace), ["evidence.txt", `received-attachments/${pdf.attachment.id}`].sort());
+  assert.equal((await request("/api/health")).descendantCleanup, "available");
 
   const expectedControl = [
     "agents.json",
@@ -291,7 +299,7 @@ try {
     dshApp: { path: DSH_APP, version: dshAppVersion },
     dshAdapter: { package: "@openma/deepseek-harness-acp", version: adapterVersion },
     permissionMode: "workspace-write (default)",
-    declaredModelCalls: 2,
+    declaredModelCalls: 3,
     promptAttempts,
     connectivity: health.status,
     nativeFileEvidence: true,
@@ -305,11 +313,22 @@ try {
     executionStates: first.execution.history.map((entry) => entry.to),
     sessionResumeAfterHubRestart: true,
     providerCredentialFieldsInRegistry: false,
-    pdfBinaryDelivery: { status: pdfResult.execution.status, actionable: true, adapterMessage: pdfResult.execution.error },
+    pdfWorkspaceDelivery: {
+      status: pdfResult.execution.status,
+      mode: "workspace",
+      attachmentId: pdf.attachment.id,
+      size: pdf.attachment.size,
+      sha256: pdf.attachment.sha256,
+      reply: pdfReply,
+      shellEvidence: true,
+      noInlineBinaryResource: true,
+    },
   };
   await writeFile(join(artifacts, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
+  await rm(join(artifacts, "failure.json"), { force: true });
   console.log(JSON.stringify(report, null, 2));
 } catch (error) {
+  await rm(join(artifacts, "report.json"), { force: true });
   await writeFile(join(artifacts, "failure.json"), `${JSON.stringify({
     ok: false,
     requirements: ["AGENT-02", "AGENT-03", "AGENT-04", "EXEC-02", "EXEC-06", "EXEC-07", "FILE-01"],
@@ -320,7 +339,7 @@ try {
     node: process.version,
     dshApp: { path: DSH_APP, version: dshAppVersion },
     dshAdapter: { package: "@openma/deepseek-harness-acp", version: adapterVersion },
-    declaredModelCalls: 2,
+    declaredModelCalls: 3,
     promptAttempts,
     error: error.message,
   }, null, 2)}\n`);
