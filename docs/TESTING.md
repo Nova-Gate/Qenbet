@@ -16,6 +16,7 @@ The repository contains a runnable, account-free application with:
 - Persistent per-recipient execution records with lifecycle history, result links, and bounded durable tool/plan events.
 - Execution cards with live pending/completed tool calls, plan steps, commands, paths, content, raw output, failure text, and authoritative node labels.
 - Execution cards with queued/active/waiting stop and known-safe retry controls.
+- Bounded descendant-process cleanup: while a turn is live, the ACP client samples the agent's descendant tree; on crash, timeout, stop, or shutdown it terminates recorded tool processes (and their own process groups) with process start-time checks, so reparented DSH tool children are cleaned up without touching unrelated processes.
 - In-room native form questions and permission choices with persistent pending/terminal approval records and same-session resume.
 - Full command, raw-input, path/location, content, and diff details rendered safely as text before permission decisions.
 - Connectivity checks with available, unavailable, misconfigured, disabled, and untested health.
@@ -37,7 +38,7 @@ npm run test:dsh  # live file/session gate; two small model calls
 npm run test:dsh-supervision  # live permission/question/stop/crash/recovery gate; five model calls
 ```
 
-`tests/lifecycle.test.mjs` covers idle and absolute prompt timeouts with cancellation and process-group kill, a queued follow-up that cannot start until the timed-out process exits, pre-dispatch versus post-dispatch failure classification, approval-paused timers, wedged-client retirement after a session timeout or a malformed stream, waiting-approval shutdown, concurrent multi-agent shutdown, shutdown awaiting an in-flight retirement, orphan cleanup, and a real SIGTERM deadline with exit code 0. Server lifecycle defaults are `--prompt-idle-timeout-ms 600000`, `--prompt-absolute-timeout-ms 1800000`, `--approval-timeout-ms 600000`, `--shutdown-grace-ms 5000`, and `--shutdown-deadline-ms 12000`; `--request-timeout-ms` bounds handshake and session requests.
+`tests/lifecycle.test.mjs` covers idle and absolute prompt timeouts with cancellation and process-group kill, a queued follow-up that cannot start until the timed-out process exits, pre-dispatch versus post-dispatch failure classification, approval-paused timers, wedged-client retirement after a session timeout or a malformed stream, waiting-approval shutdown, concurrent multi-agent shutdown, shutdown awaiting an in-flight retirement, orphan cleanup, reparented-descendant crash cleanup with an unrelated-process safety check, process start-time matching, and a real SIGTERM deadline with exit code 0. Server lifecycle defaults are `--prompt-idle-timeout-ms 600000`, `--prompt-absolute-timeout-ms 1800000`, `--approval-timeout-ms 600000`, `--descendant-poll-ms 250`, `--descendant-sweep-grace-ms 1500`, `--shutdown-grace-ms 5000`, and `--shutdown-deadline-ms 12000`; `--request-timeout-ms` bounds handshake and session requests.
 
 `tests/custom-acp.test.mjs` covers shell-style argument tokenization, command/argument/environment validation, credential-name, credential-value, and secret-argument rejection (including GitHub, Slack, Google, GitLab, npm, and Hugging Face token shapes), unique workspaces, argument and environment propagation, empty and space-preserving arguments, a bad command, a full custom-agent turn through the shared queue, and session preservation across color edits versus reset on execution-field edits.
 
@@ -72,6 +73,7 @@ The integration tests verify:
 - Complete permission command, raw-input, path/location, content, and diff preservation with redaction and safe-text rendering.
 - The exact persistence race where an approved decision previously could be returned to ACP as cancelled.
 - Waiting stop, wrong-session rejection, approval expiry, active-agent modification guards, and safe restart recovery without pending work or automatic reruns.
+- A crashed ACP harness with a detached tool child cleans up the reparented child within the bound while a deliberately unrelated sibling process remains alive; process snapshots only match a recorded process with the same start time.
 - Non-global room deletion blocked while its execution is active.
 - Unfinished executions recovered as `unknown` after restart without automatic reruns or extra messages; pending approvals become `interrupted`.
 - Agent creation, renaming, disabling, re-enabling, session resume, and removal.
@@ -115,8 +117,8 @@ Run `npm run test:dsh-supervision`. This makes five small model calls against a 
 1. A write that leaves the workspace raises one room-bound native permission request. The adapter sends only a tool-call ID, so Qenbet enriches the approval from the recorded tool progress; allow-once resumes the same execution through `queued → running → waiting → running → completed` and produces the requested file.
 2. A native `ask_user_question` form becomes a room question through `elicitation/create` and resumes with the structured `npm` answer.
 3. Stopping active real work marks it `interrupted` and cleans up the tool descendant process through `session/cancel` and process-group termination.
-4. A forced crash (SIGKILL) of the DSH process marks active work `unknown`, not retry-safe, and the subsequent execution completes through the same durable native session. **Known gap:** DSH runs bash tools in their own process group, so the forced crash leaves the tool child alive; the report records the surviving PID/PPID/PGID and the gate stays open until a descendant sweep or an owner decision resolves it.
-5. The report's `ok` field is false while that cleanup gap remains; the script still writes the full report and exits non-zero.
+4. A forced crash (SIGKILL) of the DSH process marks active work `unknown`, not retry-safe, cleans up the reparented bash-tool child through the descendant sweep, and the subsequent execution completes through the same durable native session.
+5. The report is `ok:true` with `crashedDescendantCleanup:true` and no surviving tool process.
 
 The JSON report is written to `artifacts/dsh-supervision/report.json`.
 
@@ -203,15 +205,14 @@ These are open defects, not out-of-scope limitations. Do not rely on the affecte
 - **Custom ACP credential screening is best-effort.** An innocuous env name (`FOO=my-secret`), a positional argument, or a `--config` file can carry a secret undetected; values are stored plaintext in the registry.
 - **Mention separator consumption covers whitespace and `, ; : . ! ?`**; a mention followed by `)` and then another mention (`@Mini) @Dell`) addresses only the first.
 - **A remote ACP agent receives the Hub-side workspace path as `cwd`.**
-- **A forced crash of the DSH process leaks a bash-tool child.** DSH runs tools in their own process group, so Qenbet's process-group kill cannot reach the child after the ACP process is SIGKILLed. Active stop is clean because `session/cancel` lets DSH abort the tool. The supervision report records the survivor; a descendant-tree sweep or an owner decision is required before EXEC-03/04 can claim crash cleanup.
-- **DSH rejects inline binary attachments such as PDF** with `UnsupportedPromptContentError("resource (binary)")`. Qenbet now surfaces an actionable failure instead of a crash; the accepted FILE-02 design delivers bytes in the agent workspace with a path reference and is not implemented yet.
+- **DSH rejects inline binary attachments such as PDF** with `UnsupportedPromptContentError("resource (binary)")`. Qenbet surfaces an actionable failure instead of a crash; the accepted FILE-02 design delivers bytes in the agent workspace with a path reference and is not implemented yet.
 
 ## Current limitations
 
 - The node named `demo-dell` runs on the current Mac. It proves transport and execution separation, not execution on the physical Dell.
 - DeepSeek Harness is the reference real adapter through the generic custom-ACP transport; the retired OpenCode transport is no longer offered. Qoder is a future optional adapter via its undocumented `--acp` flag and version-pinned CLI path. Hermes and Grok adapters are not implemented.
 - Reusable teams, agent-to-agent delegation, generated-file return, and remote tool arbitration are not implemented.
-- Safe retry is limited to explicit pre-execution failures; interrupted and unknown outcomes require reconciliation rather than automatic resubmission. The DSH file/session gate passes text and image delivery, native file evidence, session resume, and clean PDF rejection. The supervision gate passes permission, question, active stop, `unknown` classification, and same-session recovery, but the forced-crash descendant leak keeps it open; broader provider, authentication, and usage-limit failures still require coverage.
+- Safe retry is limited to explicit pre-execution failures; interrupted and unknown outcomes require reconciliation rather than automatic resubmission. The DSH file/session gate passes text and image delivery, native file evidence, session resume, and clean PDF rejection. The supervision gate is fully green: native permission with details, native question, active stop, `unknown` crash classification with reparented-descendant cleanup, and same-session recovery. Broader provider, authentication, and usage-limit failures still require coverage.
 - DSH workspace acceptance is not an OS-level sandbox; the adapter's own sandbox and permission presets apply. Broader permission mediation and containment remain security work.
 - The remote-ACP demo uses authenticated raw TCP on loopback. Physical-machine deployment requires protected Tailscale transport or TLS and explicit binding rules in M4.
 - The server is loopback-only by default and has no network user authentication. Tailscale/phone exposure requires an access-control design first.

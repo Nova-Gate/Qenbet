@@ -25,7 +25,7 @@ Limits: fake agents only; the demo Dell node runs on the Mini; phone evidence is
 
 ## M1 — Supervision and room completion
 
-**Status: offline exit gate passed on 2026-11-02 with CHECK, APP, ACP, SUP, and UI evidence; reopened for EXEC-03/04 on 2026-11-12 (Partial until the live DeepSeek Harness supervision gate passes).**
+**Status: re-closed on 2026-12-02 with CHECK, APP, ACP, SUP, LIFE, UI, and a green live DSH supervision gate.**
 
 Requirements: ROOM-03, AGENT-03, EXEC-01, EXEC-02, EXEC-03, EXEC-04.
 
@@ -44,13 +44,13 @@ Requirements: ROOM-03, AGENT-03, EXEC-01, EXEC-02, EXEC-03, EXEC-04.
 
 Mo can create/edit/delete a project room, test an agent, watch a slow turn progress, stop it, retry an eligible failure, and restart the app without losing state or duplicating execution. APP, ACP, SUP, CHECK, and UI evidence passes for the new behavior.
 
-The live half re-closes when `npm run test:dsh-supervision` passes on DSH 0.2.2-rc.5 + `@openma/deepseek-harness-acp` 0.4.40: a native permission approval with operation details, a native form question, active `session/cancel` with tool-descendant cleanup, a post-dispatch provider crash recorded as `unknown` and never retried, and recovery in the same native session. A forced crash currently leaves a DSH bash-tool child alive because DSH runs tools in their own process group; EXEC-03/04 stay Partial until a descendant sweep or an owner decision resolves it.
+The live half passed on 2026-12-02 with `npm run test:dsh-supervision` on DSH 0.2.2-rc.5 + `@openma/deepseek-harness-acp` 0.4.40: a native permission approval with operation details, a native form question, active `session/cancel` with tool-descendant cleanup, a post-dispatch provider crash recorded as `unknown` and never retried, reparented bash-tool child cleanup, and recovery in the same native session. EXEC-03 and EXEC-04 close on that recorded evidence.
 
 M1 does not require physical devices, approvals on every harness, or delegation.
 
 ## M2 — Real work and files
 
-**Status: active. DeepSeek Harness is the reference real adapter through the generic custom-ACP transport; the DSH file/session gate passes text and image delivery, native file evidence, session resume, and clean PDF rejection, and the supervision gate passes permission, question, active stop, `unknown` classification, and same-session recovery but records a forced-crash descendant leak.** The 2026-11-12 lifecycle change implements the EXEC-03 and EXEC-04 offline fixes (LIFE 13/13, 61/61 suite); both stay Partial until the live supervision gate closes the cleanup gap. `docs/file-02-design.md` is merged; generated-file return keeps the milestone open.
+**Status: active. DeepSeek Harness is the reference real adapter through the generic custom-ACP transport; the DSH file/session gate passes text and image delivery, native file evidence, session resume, and clean PDF rejection, and the supervision gate is fully green: permission, question, active stop, `unknown` classification with reparented-descendant cleanup, and same-session recovery.** The 2026-11-12 lifecycle change implements the EXEC-03 and EXEC-04 offline fixes (LIFE 13/13, 63/63 suite), and the live gate closed both on 2026-12-02. `docs/file-02-design.md` is merged; generated-file return keeps the milestone open.
 
 Requirements: AGENT-02, AGENT-04, EXEC-05, EXEC-06, EXEC-07, FILE-01, FILE-02.
 
@@ -59,7 +59,7 @@ Requirements: AGENT-02, AGENT-04, EXEC-05, EXEC-06, EXEC-07, FILE-01, FILE-02.
 - **Done:** Make DeepSeek Harness the reference real adapter through the generic `local-acp` transport with configurable non-secret command, arguments, environment, and a disposable workspace. Retire `local-opencode`; migrate persisted definitions on load or mark them misconfigured.
 - **Done (smoke):** Verify DSH native file tools, execution identity, queued/running/completed history, provider-credential isolation, and durable native session resume through the shared runtime after a Hub restart.
 - **Done (smoke):** Round-trip a native permission approval (details enriched from recorded tool progress) and a native `ask_user_question` form through `elicitation/create` with explicit pending/terminal states.
-- **Done (smoke):** Verify DSH active stop, an induced post-dispatch provider crash recorded as `unknown`, and subsequent execution in the same native session. **Open gap:** the forced crash leaves a bash-tool child alive because DSH runs tools in their own process group; a descendant sweep is required.
+- **Done:** Verify DSH active stop, an induced post-dispatch provider crash recorded as `unknown`, reparented bash-tool child cleanup through a bounded descendant sweep, and subsequent execution in the same native session.
 - **Done:** Render durable tool calls, plans, results, and failures with node attribution; prove coalescing, restart persistence, and replay suppression on DSH.
 - **Done:** Add deliberate attachment upload with type/size limits, room-scoped retry receipts, UUID storage, hashes, ACP byte delivery to local and remote agents, verified downloads, mobile composition, and deletion cleanup. DSH receives inline text and images; binary PDF is rejected cleanly pending FILE-02.
 - **Done (offline; live gate pending):** execution lifecycle — configurable idle and absolute prompt timeouts with `session/cancel`, bounded grace and process-group kill, dispatch-aware `unknown` versus `failed`, approval-paused timers with a visible deadline and room badge, and bounded SIGTERM shutdown.
@@ -71,7 +71,7 @@ The live `REAL` evidence is separate from offline tests: the DSH file/session ga
 
 ### Exit gate
 
-A real harness completes a disposable task with native tool evidence, answers a question, receives an approval, exchanges text and image attachments, resumes its session, and passes failure/restart tests without exposing credentials. On DSH 0.2.2-rc.5 + `@openma/deepseek-harness-acp` 0.4.40 the file/session gate passes; the supervision gate still records a forced-crash descendant leak, and generated-file return remains. Binary/PDF delivery uses the FILE-02 workspace-path fallback with hash, preview, and containment rather than inline ACP blobs.
+A real harness completes a disposable task with native tool evidence, answers a question, receives an approval, exchanges text and image attachments, resumes its session, and passes failure/restart tests without exposing credentials. On DSH 0.2.2-rc.5 + `@openma/deepseek-harness-acp` 0.4.40 the file/session gate passes and the supervision gate is fully green, including reparented-descendant crash cleanup; generated-file return remains. Binary/PDF delivery uses the FILE-02 workspace-path fallback with hash, preview, and containment rather than inline ACP blobs.
 
 ## M3 — Teams and controlled coordination
 

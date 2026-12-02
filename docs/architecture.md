@@ -110,7 +110,7 @@ The Army room is global and always addresses every enabled agent. Project rooms 
 10. Replies return to the originating room with author, origin, and execution-node identity.
 11. Saved session IDs and attachment metadata are reused after application restart; downloads verify the bytes again, and room deletion removes that room's attachment receipts and files.
 
-A repeated client message ID returns the original receipt and starts no new execution. Automatic recovery of an interrupted active turn is not implemented and must not be assumed safe. The DSH acceptance covers native file and image delivery, session resume, detailed permission approval, a native form question, active stop, an `unknown` provider crash, and subsequent execution in the same native session; a forced-crash tool descendant currently survives because DSH runs tools in their own process group, and that gap is reported.
+A repeated client message ID returns the original receipt and starts no new execution. Automatic recovery of an interrupted active turn is not implemented and must not be assumed safe. The DSH acceptance covers native file and image delivery, session resume, detailed permission approval, a native form question, active stop, an `unknown` provider crash with reparented-descendant cleanup, and subsequent execution in the same native session.
 
 ## State and failure rules
 
@@ -118,6 +118,7 @@ A repeated client message ID returns the original receipt and starts no new exec
 - Loading a valid existing state creates a `.load-backup` copy before the Hub writes its recovered representation.
 - ACP spawn/stream failures reject pending work and reset startup state rather than terminating the Node process.
 - Manual stops and unexpected provider exits clean up the ACP process tree; subsequent work starts a fresh ACP process without creating a second native session.
+- While a turn is live, the ACP client samples the agent's descendant tree (PID, PPID, PGID, session, and start time). On crash, timeout, stop, or shutdown it sends SIGTERM then SIGKILL to recorded descendants and their own process groups within a bounded grace, re-checking the process start time before every signal so a reused PID is never touched. This reaches reparented DSH tool children that left the agent's process group.
 - Permission and question decisions are bound to the exact execution and native session. Pending decisions cannot be answered twice, answered with an invalid value, or resumed after stop, expiry, provider failure, or restart. The pending resolver and expiry timer are registered before persistence, so a recorded selection cannot be returned to ACP as a cancellation.
 - Active agents cannot be edited or removed; room deletion is blocked during active work or attachment uploads. Once those settle, deletion removes that room's execution and approval history plus attachment metadata, upload receipts, and stored files. Pending-upload guards release on success and failure.
 - Provider and connector errors are redacted before health records, execution history, room messages, or HTTP responses persist or display them. Progress titles and operation payloads use the same redaction path, retained events are capped, and an event-persistence failure rejects the active prompt rather than reporting false success.
@@ -155,7 +156,7 @@ Implemented and tested:
 - Room-scoped `@everyone`, duplicate-post suppression, supervision, and restart recovery.
 - Deliberate attachment upload, integrity checks, retry-safe receipts, ACP delivery, verified downloads, mobile composition, and room-deletion cleanup.
 - DSH native file, embedded text and image attachment, completed tool-progress, replay-suppression, post-restart session-recall, and clean PDF-rejection acceptance (`npm run test:dsh`).
-- DSH native permission with enriched operation details, native `ask_user_question` form, active stop, `unknown` provider crash, and post-failure recovery acceptance, with a reported forced-crash descendant leak (`npm run test:dsh-supervision`).
+- DSH native permission with enriched operation details, native `ask_user_question` form, active stop, `unknown` provider crash with reparented-descendant cleanup, and post-failure recovery acceptance (`npm run test:dsh-supervision`).
 - Room-bound approval/rejection and native question accept/decline/cancel controls on desktop and at 390 px.
 - Desktop and 390 px mobile chat, drawer, attachment, management-form, and custom-ACP/DSH-preset acceptance.
 - Configurable idle and absolute prompt timeouts, `session/cancel` with bounded grace and process-group kill, dispatch-aware `unknown` versus `failed` classification, approval-paused timers with a visible deadline and room badge, and bounded SIGTERM shutdown, covered by `tests/lifecycle.test.mjs`.
@@ -164,7 +165,6 @@ Implemented and tested:
 Known gaps (open):
 
 - A remote agent's `session/new` and `session/load` receive the Hub-side workspace path as `cwd`; the connector passes it through unchanged, so the first real remote harness would be handed a Mac mini path.
-- A forced crash of the DSH process leaves a bash-tool child alive because DSH runs tools in their own process group; Qenbet's process-group kill cannot reach it. `session/cancel`-based stop is clean.
 - DSH rejects inline binary resources such as PDF; the FILE-02 workspace-delivery fallback is designed but not implemented.
 
 Not yet implemented:
