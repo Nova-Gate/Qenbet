@@ -1,0 +1,1637 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Qenbet — Field Guide to the V1 System</title>
+  <meta name="description" content="A canonical, interactive field guide to Qenbet V1: ontology, taxonomy, entities, relationships, flows, and the current-versus-planned boundary.">
+  <meta name="theme-color" content="#faf9ea">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="ontology/ontology.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to the field guide</a>
+
+  <header class="masthead">
+    <div class="masthead-inner">
+      <a class="wordmark" href="#top" aria-label="Qenbet field guide, back to top">
+        <span class="wordmark-mark" aria-hidden="true">Q</span>
+        <span class="wordmark-copy">QENBET<small>FIELD GUIDE / V1</small></span>
+      </a>
+      <nav class="section-nav" id="section-nav" aria-label="Field guide sections">
+        <a href="#orientation">Orientation</a>
+        <a href="#glossary">Glossary</a>
+        <a href="#taxonomy">Taxonomy</a>
+        <a href="#entities">Entities</a>
+        <a href="#relationships">Map</a>
+        <a href="#flows">Flows</a>
+        <a href="#ui-map">UI</a>
+        <a href="#ambiguities">Ambiguities</a>
+        <a href="#status">Status</a>
+      </nav>
+      <button class="nav-copy" id="copy-current" type="button">Copy link</button>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="cover" id="top">
+      <div class="cover-grid">
+        <div>
+          <p class="cover-kicker"><span class="dot" aria-hidden="true"></span>Field guide 01 · Qenbet V1</p>
+          <h1 class="cover-title">The system,<br><em>in one <span class="underline">language</span>.</em></h1>
+          <p class="cover-lede">A canonical map of the people, rooms, agents, tasks, executions, and files that make Qenbet work — and a clear line between <strong>what runs today</strong> and <strong>what is only planned</strong>.</p>
+          <div class="cover-actions">
+            <a class="btn btn--dark" href="#relationships">Open the system map</a>
+            <a class="btn" href="#glossary">Jump to the glossary</a>
+          </div>
+          <dl class="cover-meta">
+            <div><dt>Edition</dt><dd>d26fa08</dd></div>
+            <div><dt>State</dt><dd>JSON v9</dd></div>
+            <div><dt>Offline tests</dt><dd>199</dd></div>
+          </dl>
+        </div>
+
+        <aside class="cover-index" aria-labelledby="cover-index-title">
+          <div class="cover-index-head">
+            <span id="cover-index-title">The five domains</span>
+            <span>15 concepts</span>
+          </div>
+          <ol>
+            <li><span class="idx">01</span><a class="name" href="#glossary">Identity</a><span class="count">05 concepts</span></li>
+            <li><span class="idx">02</span><a class="name" href="#glossary">Conversation</a><span class="count">03 concepts</span></li>
+            <li><span class="idx">03</span><a class="name" href="#glossary">Work</a><span class="count">04 concepts</span></li>
+            <li><span class="idx">04</span><a class="name" href="#glossary">Runtime</a><span class="count">02 concepts</span></li>
+            <li><span class="idx">05</span><a class="name" href="#glossary">Future</a><span class="count">01 planned</span></li>
+          </ol>
+          <p class="note"><b>Eight peer records, not fifteen.</b> Room, Agent, Team, Task, Message, Execution, Approval, and Attachment are persisted. The rest are labels, embedded state, or planned.</p>
+        </aside>
+      </div>
+
+      <div class="status-strip" aria-label="Edition status">
+        <span><span class="legend-dot" aria-hidden="true"></span>Implemented at d26fa08</span>
+        <span><span class="legend-dot concept" aria-hidden="true"></span>Partial / label, not a peer record</span>
+        <span><span class="legend-dot planned" aria-hidden="true"></span>Planned, no V1 schema</span>
+        <span>M3 complete · workspace picker merged</span>
+      </div>
+    </section>
+
+    <section class="section" id="orientation">
+      <div class="section-head">
+        <div>
+          <p class="section-kicker">01 / Orientation</p>
+          <h2 class="section-title">A shared language<br><em>before more machinery.</em></h2>
+          <p class="section-dek">Qenbet is not a model and not a hosted platform. It is a local Hub that coordinates agents executing on their own machines. The vocabulary below keeps those boundaries legible.</p>
+        </div>
+        <p class="section-count"><strong>05</strong>domains<br>one map</p>
+      </div>
+
+      <div class="orientation-grid">
+        <div>
+          <ol class="reading-list">
+            <li><span class="n">01</span><span><b>Start with the nouns.</b><span>Read the five domains, then the glossary. Every later section uses these terms in the same way.</span></span></li>
+            <li><span class="n">02</span><span><b>Follow the cardinalities.</b><span>The relationship map answers “what owns what” and “how many can exist” before any flow.</span></span></li>
+            <li><span class="n">03</span><span><b>Walk one flow end to end.</b><span>Flow A is the spine: mention → recipient → execution → reply → synthesis.</span></span></li>
+            <li><span class="n">04</span><span><b>Use the screenshots as evidence.</b><span>Each capture names its source and, where available, its HEAD; the unstamped M3 capture is called out. Nothing is invented to fill a gap.</span></span></li>
+            <li><span class="n">05</span><span><b>Check the boundary.</b><span>If a term says Planned, it has no code, endpoint, or schema in V1.</span></span></li>
+          </ol>
+        </div>
+        <div>
+          <div class="legend-grid" aria-label="Current versus planned legend">
+            <div class="legend-card">
+              <span class="badge badge--implemented">Implemented</span>
+              <p>Present in code at d26fa08 and covered by tests or recorded acceptance evidence.</p>
+            </div>
+            <div class="legend-card">
+              <span class="badge badge--partial">Partial / label</span>
+              <p>Real in conversation and code, but not a peer record: Node is <code>agent.nodeId</code>; Workspace and Session are embedded configuration/state.</p>
+            </div>
+            <div class="legend-card">
+              <span class="badge badge--planned">Planned</span>
+              <p>Designed or reserved for later. No V1 behavior is claimed; naming may change before implementation.</p>
+            </div>
+            <div class="legend-card">
+              <span class="badge badge--excluded">Unmodelled</span>
+              <p>Artifact is real as a file but has no record; Workflow / Run / Step have no schema or state machine at all.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="domain-grid">
+        <a class="domain-card" href="#glossary" data-domain-jump="identity">
+          <span class="dnum"><span>01</span><span>WHO</span></span>
+          <span class="dname">Identity</span>
+          <span class="ddesc">The durable answer to “who acts, and on which machine?”</span>
+          <span class="dterms">HUB · NODE · AGENT · TEAM · TRANSPORT</span>
+        </a>
+        <a class="domain-card" href="#glossary" data-domain-jump="conversation">
+          <span class="dnum"><span>02</span><span>WHERE</span></span>
+          <span class="dname">Conversation</span>
+          <span class="ddesc">Rooms, messages, mentions, replies, and the files that travel with them.</span>
+          <span class="dterms">ROOM · MESSAGE · ATTACHMENT</span>
+        </a>
+        <a class="domain-card" href="#glossary" data-domain-jump="work">
+          <span class="dnum"><span>03</span><span>WHAT</span></span>
+          <span class="dname">Work</span>
+          <span class="ddesc">Coordination with one owner, supervised attempts, and a bounded turn budget.</span>
+          <span class="dterms">TASK · EXECUTION · APPROVAL · ARTIFACT*</span>
+        </a>
+        <a class="domain-card" href="#glossary" data-domain-jump="runtime">
+          <span class="dnum"><span>04</span><span>HOW</span></span>
+          <span class="dname">Runtime</span>
+          <span class="ddesc">Machine-local workspaces, native sessions, and recovery that never guesses.</span>
+          <span class="dterms">WORKSPACE · SESSION</span>
+        </a>
+        <a class="domain-card" href="#glossary" data-domain-jump="future">
+          <span class="dnum"><span>05</span><span>LATER</span></span>
+          <span class="dname">Future</span>
+          <span class="ddesc">Reserved vocabulary for workflows and transient agents. Not implemented.</span>
+          <span class="dterms">WORKFLOW · RUN · STEP</span>
+        </a>
+      </div>
+
+      <p class="table-note">*Artifact is listed to disambiguate it. V1 has no Artifact record; only files returned through an agent outbox or remote pull become Attachments. Other workspace files are unmodelled.</p>
+
+      <div class="status-strip">
+        <span><b>Current:</b> one Hub, one state file, per-agent queues, local and remote ACP paths.</span>
+        <span><b>Not here:</b> billing, analytics, hosted execution, a second chat client.</span>
+      </div>
+    </section>
+    <section class="section" id="glossary">
+      <div class="section-head">
+        <div>
+          <p class="section-kicker">02 / Glossary</p>
+          <h2 class="section-title">The words,<br><em>disambiguated.</em></h2>
+          <p class="section-dek">Every canonical term from the research glossary, plus statuses, roles, and planned vocabulary, A–Z. Search matches the term and its definition; the domain filters narrow the same list. Every distinction is there to prevent a concrete category error.</p>
+        </div>
+        <p class="section-count"><strong>49</strong>terms<br>A–Z</p>
+      </div>
+
+      <div class="controls">
+        <div class="search-wrap">
+          <label class="visually-hidden" for="glossary-search">Search the glossary</label>
+          <input class="search" id="glossary-search" type="search" placeholder="Search 49 terms — try “attempt”, “unknown”, or “session”" autocomplete="off" aria-controls="glossary-list">
+        </div>
+        <p class="controls-count" id="glossary-count" aria-live="polite">49 of 49 terms</p>
+      </div>
+      <div class="filter-row" aria-label="Filter glossary by domain">
+        <span class="filter-label">Domain</span>
+        <button class="chip" type="button" data-glossary-filter="all" aria-pressed="true">All</button>
+        <button class="chip" type="button" data-glossary-filter="identity" aria-pressed="false">Identity</button>
+        <button class="chip" type="button" data-glossary-filter="conversation" aria-pressed="false">Conversation</button>
+        <button class="chip" type="button" data-glossary-filter="work" aria-pressed="false">Work</button>
+        <button class="chip" type="button" data-glossary-filter="runtime" aria-pressed="false">Runtime</button>
+        <button class="chip" type="button" data-glossary-filter="future" aria-pressed="false">Future</button>
+      </div>
+      <p class="result-status" id="glossary-result" role="status"></p>
+
+      <div class="glossary" id="glossary-list">
+        <section class="glossary-group" data-letter="A">
+          <h3 class="glossary-letter">A</h3>
+          <dl class="term-list">
+            <div class="term" data-domain="identity" data-search="agent identity named registry transport node workspace serial queue">
+              <dt>Agent</dt>
+              <dd>A named, persistent identity in the Hub registry: one node <b>label</b>, one transport, transport-specific path configuration, and a runtime health/session record. <b>Not a process and not a model.</b> Its harness process is transient; its native session lives on the execution side.</dd>
+            </div>
+            <div class="term" data-domain="work" data-search="approval permission question request waiting option operation snapshot">
+              <dt>Approval <span class="badge badge--derived">Umbrella</span></dt>
+              <dd>A persisted decision request bound to one execution and ACP session. Kinds are <b>permission</b> and <b>question</b>; both pause the execution as <code>waiting</code>. <b>Approval is the umbrella, not only permission.</b></dd>
+            </div>
+            <div class="term" data-domain="work" data-search="artifact output generated file attachment unmodelled workspace">
+              <dt>Artifact <span class="badge badge--excluded">Unmodelled</span></dt>
+              <dd>No stored artifact type. Files returned through the managed outbox or remote pull become <b>Attachments</b> with <code>origin: "generated"</code>; other workspace files stay unmodelled. Do not treat every workspace file as an artifact record.</dd>
+            </div>
+            <div class="term" data-domain="conversation" data-search="attachment file upload generated uuid sha receipt message one use">
+              <dt>Attachment</dt>
+              <dd>A room-bound file with a UUID, metadata, SHA-256, byte size, and one-message use. Uploads have <code>origin: "upload"</code>; agent output has <code>origin: "generated"</code>. Bytes live outside JSON state.</dd>
+            </div>
+            <div class="term" data-domain="work" data-search="attempt execution retry attempt ordinal retryof">
+              <dt>Attempt</dt>
+              <dd>The ordinal of an execution for one logical turn: attempt 1 is the original, attempt 2 is a safe retry. A retry creates a <b>new execution</b> with <code>retryOf</code>; it does not mutate the failed record or charge a new task turn.</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="glossary-group" data-letter="B">
+          <h3 class="glossary-letter">B</h3>
+          <dl class="term-list">
+            <div class="term" data-domain="work" data-search="budget turns used max turns six task anti loop">
+              <dt>Budget</dt>
+              <dd>The persisted <b>per-task</b> turn allowance: <code>turnsUsed</code> / <code>maxTurns</code>, fixed at six for tasks created in M3. Roots are charged at creation; accepted children before their dispatch. A safe retry spends no new turn. <b>Not a room-wide or machine-wide budget.</b></dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="glossary-group" data-letter="C">
+          <h3 class="glossary-letter">C</h3>
+          <dl class="term-list">
+            <div class="term" data-domain="identity" data-search="connector remote node authenticated process harness workspace generated control">
+              <dt>Connector</dt>
+              <dd>The execution-node side of a remote transport: an authenticated process that translates ACP requests, owns node-local workspace and state, and serves the generated-files control channel. <b>Not an agent and not a transport kind.</b></dd>
+            </div>
+            <div class="term" data-domain="identity" data-search="custom acp local acp command deepseek harness dsh workspace">
+              <dt>Custom ACP</dt>
+              <dd>The generic <code>local-acp</code> transport: the Hub launches an operator-supplied ACP command with arguments and non-secret environment in an explicit workspace. DeepSeek Harness is the reference real adapter.</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="glossary-group" data-letter="D">
+          <h3 class="glossary-letter">D</h3>
+          <dl class="term-list">
+            <div class="term" data-domain="work" data-search="delegation delegate child execution depth fanout instruction chain">
+              <dt>Delegation</dt>
+              <dd>A controlled agent-to-agent handoff written as a line-start <code>@delegate @Name: instruction</code>. Each accepted directive creates a linked child execution with its own agent and node identity; the child receives the instruction, not the root attachments.</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="glossary-group" data-letter="E">
+          <h3 class="glossary-letter">E</h3>
+          <dl class="term-list">
+            <div class="term" data-domain="work" data-search="execution turn supervision status origin agent node room parent task">
+              <dt>Execution</dt>
+              <dd>The durable supervision record for one agent turn: agent, room, origin, status, timestamps, history, attempt, retry link, task and delegation provenance, delivery record, events, and error. It may be a root or a child. Node is a label on the agent and on messages/events, not a field on the execution record.</dd>
+            </div>
+            <div class="term" data-domain="work" data-search="execution event tool plan warning progress redacted capped">
+              <dt>Execution event</dt>
+              <dd>A normalized progress item on an execution: a tool call, plan update, warning, or bounded raw item. Events are redacted and capped at 100 per execution. <b>Not a message.</b></dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="glossary-group" data-letter="F">
+          <h3 class="glossary-letter">F</h3>
+          <dl class="term-list">
+            <div class="term" data-domain="work" data-search="failed failure known pre dispatch retry safe terminal">
+              <dt>Failed</dt>
+              <dd>A terminal status meaning the turn provably did not produce an intended side effect. Only a failure proven before dispatch and marked <code>retrySafe</code> — today the <code>-32010</code> rule — can spawn a new attempt.</dd>
+            </div>
+            <div class="term" data-domain="conversation" data-search="fan out expansion recipients team everyone dedupe cap">
+              <dt>Fan-out</dt>
+              <dd>The expansion of mentions into recipient agents. A team expands to enabled members in the current room; <code>@everyone</code> expands to all enabled room members. Expansion is deduplicated in first-selected order.</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="glossary-group" data-letter="G">
+          <h3 class="glossary-letter">G</h3>
+          <dl class="term-list">
+            <div class="term" data-domain="conversation" data-search="generated file outbox manifest marker collect validate bind reply">
+              <dt>Generated file</dt>
+              <dd>A file returned from an agent's managed <code>outbox/</code>, validated, hashed, stored, and bound to the reply as a generated attachment. The outbox must carry the <code>.qenbet-outbox</code> marker; a non-empty unmarked outbox fails the turn untouched.</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="glossary-group" data-letter="H">
+          <h3 class="glossary-letter">H</h3>
+          <dl class="term-list">
+            <div class="term" data-domain="identity" data-search="harness process native provider tools session workspace">
+              <dt>Harness</dt>
+              <dd>The real agent process on a machine: fake, custom ACP, or a node-local harness behind a connector. It owns provider authentication, tools, native sessions, and workspace behavior. <b>The Hub does not become the harness.</b></dd>
+            </div>
+            <div class="term" data-domain="identity" data-search="health unknown untested checking available unavailable misconfigured disabled">
+              <dt>Health <span class="badge badge--derived">Derived</span></dt>
+              <dd>The Hub's per-agent connectivity view: <code>unknown</code> (UI label <b>UNTESTED</b>), <code>checking</code>, <code>available</code>, <code>unavailable</code>, <code>misconfigured</code>, or <code>disabled</code>. <b>Not a node health record and not execution status.</b> <code>sessionReady</code> is a separate derived flag, not a health value.</dd>
+            </div>
+            <div class="term" data-domain="identity" data-search="hub node process json state web server queues rooms registry">
+              <dt>Hub</dt>
+              <dd>The central Qenbet application: one Node process and one JSON state file, HTTP + SSE, static UI, per-agent queues, and the room/team/task/execution/approval logic. <b>Not a harness; it does not execute model work.</b></dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="glossary-group" data-letter="I">
+          <h3 class="glossary-letter">I</h3>
+          <dl class="term-list">
+            <div class="term" data-domain="work" data-search="interrupted stopped never dispatched no retry terminal">
+              <dt>Interrupted</dt>
+              <dd>A terminal status meaning the turn was deliberately stopped, was never dispatched, or was recovered undispatched. It is never retried automatically and is <b>not the same as unknown</b>.</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="glossary-group" data-letter="L">
+          <h3 class="glossary-letter">L</h3>
+          <dl class="term-list">
+            <div class="term" data-domain="identity" data-search="lead team role owner attribution member">
+              <dt>Lead</dt>
+              <dd>One team role: the designated agent used as task owner when it is enabled and in the room. It is minimal attribution, <b>not a selected-lead workflow</b>, and it grants no extra execution rights.</dd>
+            </div>
+            <div class="term" data-domain="identity" data-search="local fake deterministic in process harness offline">
+              <dt>Local fake</dt>
+              <dd>The <code>local-fake</code> transport: an in-process deterministic fake harness with workspace and state behavior but no provider call. It exists for offline acceptance, not as a production model path.</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="glossary-group" data-letter="M">
+          <h3 class="glossary-letter">M</h3>
+          <dl class="term-list">
+            <div class="term" data-domain="identity" data-search="member room team membership enabled eligibility lead">
+              <dt>Member</dt>
+              <dd>An agent included in a room or team. Room membership controls execution eligibility; team membership controls team expansion. A team lead must be a member.</dd>
+            </div>
+            <div class="term" data-domain="conversation" data-search="mention at name token longest word boundary consumed everyone">
+              <dt>Mention</dt>
+              <dd>A leading <code>@Name</code> token that selects recipients. The longest known name ending at a word boundary wins and is consumed; only enabled members of the originating room receive work. <code>@everyone</code> is a standalone keyword.</dd>
+            </div>
+            <div class="term" data-domain="conversation" data-search="message transcript user agent error system synthesis warning derived">
+              <dt>Message <span class="badge badge--derived">No stored kind</span></dt>
+              <dd>A persisted transcript record. There is <b>no <code>kind</code> field</b>: roles are derived from <code>authorType</code> plus flags — user, agent reply, error, system bootstrap/room-ready, task synthesis (<code>synthesis: true</code>), delegation warning (<code>delegationWarning: true</code>), or generated-file warning. <b>A message is not an execution.</b></dd>
+            </div>
+            <div class="term" data-domain="conversation" data-search="mo user human actor authorid task owner">
+              <dt>Mo</dt>
+              <dd>The UI’s human actor name for user messages (<code>authorId: "mo"</code>). <b>Not a registry agent, not a team lead, and not a task owner.</b></dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="glossary-group" data-letter="N">
+          <h3 class="glossary-letter">N</h3>
+          <dl class="term-list">
+            <div class="term" data-domain="identity" data-search="node execution location label nodeid mac mini dell physical">
+              <dt>Node <span class="badge badge--partial">Label only</span></dt>
+              <dd>An execution-location <b>label</b> stored only as <code>agent.nodeId</code>, also rendered on replies/events. There is no nodes collection, node lifecycle, node health, or enrollment record. Connectivity is per-agent health. Physical enrollment is <b>Planned/Partial</b>.</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="glossary-group" data-letter="O">
+          <h3 class="glossary-letter">O</h3>
+          <dl class="term-list">
+            <div class="term" data-domain="work" data-search="owner task lead first member accountable one">
+              <dt>Owner</dt>
+              <dd>The one agent accountable for a task: the recipient lead when present, otherwise the first expanded member in team order, otherwise the first recipient. Owner attribution never grants extra execution rights. <b>Rooms have no owner.</b></dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="glossary-group" data-letter="P">
+          <h3 class="glossary-letter">P</h3>
+          <dl class="term-list">
+            <div class="term" data-domain="identity" data-search="persistent agent registry durable restart session">
+              <dt>Persistent agent</dt>
+              <dd>An agent definition stored in the Hub registry and reused across messages, sessions, and restarts. <b>All V1 agents are persistent.</b> A transient agent is reserved for future workflow work.</dd>
+            </div>
+            <div class="term" data-domain="future" data-search="planned future not implemented reserved">
+              <dt>Planned <span class="badge badge--planned">Status</span></dt>
+              <dd>Not present in V1 code or schema. Planned vocabulary is reserved for later work and must never be used as acceptance evidence.</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="glossary-group" data-letter="Q">
+          <h3 class="glossary-letter">Q</h3>
+          <dl class="term-list">
+            <div class="term" data-domain="work" data-search="question elicitation form accept decline cancel structured">
+              <dt>Question</dt>
+              <dd>An <b>Approval kind</b> (<code>kind: "question"</code>) using a normalized form with validation and accept, decline, or cancel outcomes. It shares the Approval record/status lifecycle with permissions, but uses a different ACP method and UI.</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="glossary-group" data-letter="R">
+          <h3 class="glossary-letter">R</h3>
+          <dl class="term-list">
+            <div class="term" data-domain="conversation" data-search="recipient selected agent root execution cap six">
+              <dt>Recipient</dt>
+              <dd>A deduplicated agent selected by mentions to receive one root execution for a request. The cap is six recipients per request; team expansion counts toward it.</dd>
+            </div>
+            <div class="term" data-domain="identity" data-search="remote acp connector authenticated node loopback demo">
+              <dt>Remote ACP</dt>
+              <dd>The <code>remote-acp</code> transport: the Hub talks to an authenticated connector on another node, which talks to a node-local harness. The current demo runs the connector on the Mini; that proves transport separation, <b>not physical Dell execution</b>.</dd>
+            </div>
+            <div class="term" data-domain="conversation" data-search="reply result agent message origin node generated attachments">
+              <dt>Reply</dt>
+              <dd>An agent message returning the result of its execution to the originating room, with author, origin, and node identity. It may carry generated attachments. A failed or stopped turn may produce an error message instead.</dd>
+            </div>
+            <div class="term" data-domain="conversation" data-search="room army project transcript audience members global">
+              <dt>Room</dt>
+              <dd>A transcript plus an audience. <b>Army</b> is global and includes every enabled agent; project rooms have explicit members and a purpose. <b>A room is not a team and not a task.</b></dd>
+            </div>
+            <div class="term" data-domain="future" data-search="run workflow planned execution instance">
+              <dt>Run <span class="badge badge--planned">Planned</span></dt>
+              <dd>A single execution instance of a workflow. Reserved for future workflow work; do not confuse it with the V1 execution record.</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="glossary-group" data-letter="S">
+          <h3 class="glossary-letter">S</h3>
+          <dl class="term-list">
+            <div class="term" data-domain="work" data-search="safe retry failed retryable new attempt no unknown">
+              <dt>Safe retry</dt>
+              <dd>A retry allowed only for a <code>failed</code> execution marked retry-safe and not already retried. It creates a new attempt with the same provenance and prompt. <b>Unknown and interrupted are never automatically retried.</b></dd>
+            </div>
+            <div class="term" data-domain="runtime" data-search="session native harness id resume invalidated config workspace">
+              <dt>Session</dt>
+              <dd>The durable ACP conversation ID at <code>state.agents[].sessionId</code>; <code>sessionReady</code> is derived. Execution-config changes reset it; presentation-only changes preserve it. Disabling or renaming restarts the runtime client; re-enabling resets health to <code>unknown</code> but does not restart or clear the session. <b>Not an execution, task, room, or workspace.</b></dd>
+            </div>
+            <div class="term" data-domain="conversation" data-search="six recipient cap request root agents 409">
+              <dt>Six-recipient cap</dt>
+              <dd>A request-level routing limit: at most six root recipient agents. Exceeding it returns an actionable <code>409</code> and starts no work. It is <b>separate from</b> the task turn budget and is never widened by it.</dd>
+            </div>
+            <div class="term" data-domain="work" data-search="six turn task budget roots children turnsused maxturns">
+              <dt>Six-turn task budget</dt>
+              <dd>The per-task <code>turnsUsed</code> / <code>maxTurns = 6</code> allowance across roots and accepted delegated children. It never widens the six-recipient request cap and is <b>not room-wide</b>. The legacy phrase “six-turn cap” is ambiguous and should be avoided.</dd>
+            </div>
+            <div class="term" data-domain="runtime" data-search="state json v9 persisted hub rooms agents messages executions approvals">
+              <dt>State</dt>
+              <dd>The Hub's persisted JSON document, version 9: rooms, agents, messages, executions, approvals, teams, tasks, receipts, and metadata. Attachment bytes and native sessions live outside it. <b>State is not a workspace or a session.</b></dd>
+            </div>
+            <div class="term" data-domain="future" data-search="step run workflow planned">
+              <dt>Step run <span class="badge badge--planned">Planned</span></dt>
+              <dd>One step within a workflow run. Reserved vocabulary for future workflow work; no V1 schema exists.</dd>
+            </div>
+            <div class="term" data-domain="work" data-search="synthesis system message task exactly once owner execution status">
+              <dt>Synthesis</dt>
+              <dd>Exactly one deterministic system message posted when every execution of a task is terminal. It names the owner and lists each execution's agent, depth, status, and reply or bounded error. <b>Not an agent reply and not a warning.</b></dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="glossary-group" data-letter="T">
+          <h3 class="glossary-letter">T</h3>
+          <dl class="term-list">
+            <div class="term" data-domain="work" data-search="task team mention owner status budget synthesis root child">
+              <dt>Task</dt>
+              <dd>The coordination record created when a team mention contributes a recipient: one room, one origin, a team-name snapshot, one owner, roots and descendants, derived status, synthesis pointer, and a turn budget.</dd>
+            </div>
+            <div class="term" data-domain="identity" data-search="team reusable lead members enabled mention">
+              <dt>Team</dt>
+              <dd>A reusable named group with one lead, explicit members, an optional purpose, and an enabled flag. A team mention expands to enabled members in the current room. <b>A team is not a room.</b></dd>
+            </div>
+            <div class="term" data-domain="future" data-search="transient agent workflow run planned runtime process">
+              <dt>Transient runtime <span class="badge badge--derived">Two senses</span></dt>
+              <dd>Current code creates a transient runtime client/process per execution/queue; that is <b>not</b> an agent registry state. A future workflow “transient agent” is <b>Planned</b> and distinct. Do not use “transient” to mean a stored agent kind in V1.</dd>
+            </div>
+            <div class="term" data-domain="identity" data-search="transport local fake local acp remote acp mechanism">
+              <dt>Transport</dt>
+              <dd>The mechanism the Hub uses to reach an agent runtime: <code>local-fake</code>, <code>local-acp</code>, or <code>remote-acp</code>. It is a field on an agent definition. <b>Not a connector process and not a node.</b></dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="glossary-group" data-letter="U">
+          <h3 class="glossary-letter">U</h3>
+          <dl class="term-list">
+            <div class="term" data-domain="work" data-search="unknown side effect may have happened no automatic retry">
+              <dt>Unknown</dt>
+              <dd>A terminal status meaning the turn may have produced a side effect but the outcome is not known. It is <b>not failed</b>, is never retried automatically, and must be reconciled before resending.</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="glossary-group" data-letter="W">
+          <h3 class="glossary-letter">W</h3>
+          <dl class="term-list">
+            <div class="term" data-domain="conversation" data-search="warning delegation generated system message event bounded redacted">
+              <dt>Warning</dt>
+              <dd>Three distinct things: a <b>delegation warning message</b> (<code>delegationWarning: true</code>), a <b>generated-file warning</b> message/event, or an execution event kind <code>warning</code>. Always qualify it. A warning is not an error, not synthesis, and never adopted as task synthesis.</dd>
+            </div>
+            <div class="term" data-domain="future" data-search="workflow planned reusable steps inputs routing">
+              <dt>Workflow <span class="badge badge--planned">Planned</span></dt>
+              <dd>A reusable, multi-step definition of work with explicit steps, inputs, and routing. V1 has only a conceptual placeholder (EXP-02); there is no code, schema, or endpoint.</dd>
+            </div>
+            <div class="term" data-domain="runtime" data-search="workspace path configuration local fake acp remote node local state session">
+              <dt>Workspace</dt>
+              <dd>A <b>path configuration</b>, not a stored entity; meaning depends on transport: fake work dir, fake state dir, ACP workspace (<code>centralWorkspace</code>), or remote node-local workspace. <b>Never use “workspace” alone across transports.</b> Not state, session, or the Hub attachment store.</dd>
+            </div>
+          </dl>
+        </section>
+      </div>
+
+      <div class="empty-state" id="glossary-empty" hidden>No terms match this search and domain. Clear the search or choose <b>All</b>.</div>
+    </section>
+    <section class="section" id="taxonomy">
+      <div class="section-head">
+        <div>
+          <p class="section-kicker">03 / Taxonomy</p>
+          <h2 class="section-title">Kinds, states,<br><em>and limits.</em></h2>
+          <p class="section-dek">The same noun can be healthy, waiting, disabled, or unknown. These tables fix which axis applies to which entity, and which transitions the Hub actually enforces.</p>
+        </div>
+        <p class="section-count"><strong>10</strong>tables<br>one system</p>
+      </div>
+
+      <div class="taxonomy">
+        <article class="tax-block" id="tax-agents">
+          <div class="tax-head">
+            <h3>Agent kinds and transports</h3>
+            <p>Transport is a field on an agent definition. It is not a node and not a connector process.</p>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <caption class="visually-hidden">Agent kinds and transports</caption>
+              <thead><tr><th>Kind</th><th>Transport</th><th>Execution</th><th>Workspace / state</th><th>V1 status</th></tr></thead>
+              <tbody>
+                <tr><th>Local fake</th><td><code>local-fake</code></td><td>In-process deterministic harness</td><td>Explicit workspace and state directory</td><td><span class="badge badge--implemented">Implemented</span></td></tr>
+                <tr><th>Custom ACP</th><td><code>local-acp</code></td><td>Hub launches an ACP command locally</td><td>Explicit, unique ACP workspace; command/args/env; no local state directory</td><td><span class="badge badge--implemented">Implemented</span> DSH is reference</td></tr>
+                <tr><th>Remote ACP</th><td><code>remote-acp</code></td><td>Hub → authenticated connector → node-local harness</td><td>Node-local workspace and session; central value is not a substitute</td><td><span class="badge badge--partial">Partial</span> fake remote proven; physical nodes pending</td></tr>
+                <tr><th>Retired local OpenCode</th><td><code>local-opencode</code></td><td>Migrated to <code>local-acp</code> on load when sufficient</td><td>Preserved if compatible</td><td><span class="badge badge--muted">Refused for new agents</span></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="table-note">Execution-config changes (command, args, env, workspace, node) reset the session reference. Presentation and enabled-state changes preserve it.</p>
+        </article>
+
+        <article class="tax-block" id="tax-health">
+          <div class="tax-head">
+            <h3>Agent health</h3>
+            <p>Health answers “can the Hub reach this definition?” It does not answer “did the last turn succeed?”</p>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <caption class="visually-hidden">Agent health states</caption>
+              <thead><tr><th>Health</th><th>Meaning</th><th>Execution implication</th></tr></thead>
+              <tbody>
+                <tr><td><code>unknown</code></td><td>No connectivity test has run or config changed; UI label <b>UNTESTED</b>.</td><td>Execution may still be attempted.</td></tr>
+                <tr><td><code>checking</code></td><td>A test is in flight.</td><td>No execution implication by itself.</td></tr>
+                <tr><td><code>available</code></td><td>The transport test succeeded.</td><td>Does not guarantee the next turn succeeds.</td></tr>
+                <tr><td><code>unavailable</code></td><td>The transport or harness is unreachable.</td><td>Execution can fail explicitly.</td></tr>
+                <tr><td><code>misconfigured</code></td><td>Definition or config is invalid.</td><td>Execution is refused or fails explicitly.</td></tr>
+                <tr><td><code>disabled</code></td><td>The operator disabled the agent.</td><td>Excluded from mentions, <code>@everyone</code>, and teams.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="tax-block" id="tax-rooms">
+          <div class="tax-head">
+            <h3>Rooms and membership</h3>
+            <p>Rooms control audience and history. Teams control mention expansion.</p>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <caption class="visually-hidden">Room kinds and membership</caption>
+              <thead><tr><th>Room kind</th><th>Membership</th><th>Deletable</th><th>Execution audience</th></tr></thead>
+              <tbody>
+                <tr><th>Army <span class="badge badge--implemented">Global</span></th><td>Every enabled agent; no explicit member list</td><td>No</td><td>All enabled agents in the room</td></tr>
+                <tr><th>Project</th><td>Explicit agent IDs, editable while settled</td><td>Yes, with confirmation and history effects</td><td>Only enabled members</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="table-note">Deletion is blocked during active work or uploads. Once settled, it removes that room's messages, executions, approvals, tasks, receipts, attachment metadata, and stored files.</p>
+        </article>
+
+        <article class="tax-block" id="tax-messages">
+          <div class="tax-head">
+            <h3>Message roles — derived, not a stored enum</h3>
+            <p>There is no <code>message.kind</code>. Roles come from <code>authorType</code> plus flags; tool progress is an execution event, not a message.</p>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <caption class="visually-hidden">Derived message roles and discriminators</caption>
+              <thead><tr><th>Derived role</th><th>Discriminator</th><th>Typical content</th><th>Notes</th></tr></thead>
+              <tbody>
+                <tr><th>User</th><td><code>authorType: "user"</code>, <code>authorId: "mo"</code></td><td>Prompt, recipients, attachments</td><td>Room-scoped receipt; up to four attachments.</td></tr>
+                <tr><th>Agent reply</th><td><code>authorType: "agent"</code></td><td>Visible answer, node tag, attachments</td><td><code>resultMessageId</code> points here; directives stripped.</td></tr>
+                <tr><th>Error</th><td><code>authorType: "error"</code></td><td>Failure/unknown explanation, node tag</td><td>Bounded, redacted; not a warning.</td></tr>
+                <tr><th>System — bootstrap / room-ready</th><td><code>authorType: "system"</code>, no task flags</td><td>Welcome/room-ready notice</td><td>Not a task message.</td></tr>
+                <tr><th>System — task synthesis</th><td><code>synthesis: true</code>, <code>taskId</code></td><td>One deterministic task summary</td><td>Exactly once; not an agent reply.</td></tr>
+                <tr><th>System — delegation warning</th><td><code>delegationWarning: true</code></td><td>Rejected directive, bounded/path-free</td><td>Optional <code>taskId</code>; excluded from synthesis.</td></tr>
+                <tr><th>System — generated-file warning</th><td><code>authorType: "system"</code>, no origin/task field</td><td>Generated-file collection problem</td><td>Also emitted as an execution warning event.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="table-note"><b>Rule:</b> “synthesis” and “warning” are roles of system messages, not peer entities. Messages with attachments are a modifier, not a role.</p>
+        </article>
+
+        <article class="tax-block" id="tax-executions">
+          <div class="tax-head">
+            <h3>Execution statuses</h3>
+            <p>Terminal states do not transition. A retry is a new execution, not a rewrite of the old one.</p>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <caption class="visually-hidden">Execution statuses</caption>
+              <thead><tr><th>Status</th><th>Meaning</th><th>Terminal</th><th>Stop</th><th>Retry</th></tr></thead>
+              <tbody>
+                <tr><td><code>queued</code></td><td>Accepted, waiting in the per-agent queue.</td><td>No</td><td>Yes</td><td>No</td></tr>
+                <tr><td><code>running</code></td><td>Session active and prompt in flight.</td><td>No</td><td>Yes</td><td>No</td></tr>
+                <tr><td><code>waiting</code></td><td>Paused on a pending approval or question.</td><td>No</td><td>Yes</td><td>No</td></tr>
+                <tr><td><code>completed</code></td><td>Reply settled successfully.</td><td>Yes</td><td>No</td><td>No</td></tr>
+                <tr><td><code>failed</code></td><td>Known failure; possibly retry-safe.</td><td>Yes</td><td>No</td><td>Only if <code>retrySafe</code> and not already retried</td></tr>
+                <tr><td><code>interrupted</code></td><td>Deliberately stopped or never dispatched.</td><td>Yes</td><td>No</td><td>No</td></tr>
+                <tr><td><code>unknown</code></td><td>Side effect may have happened; outcome unknown.</td><td>Yes</td><td>No</td><td><b>Never automatic</b></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <caption class="visually-hidden">Allowed execution transitions</caption>
+              <thead><tr><th>From</th><th>Allowed to</th><th>Typical cause</th></tr></thead>
+              <tbody>
+                <tr><td><code>queued</code></td><td><span class="transition">running</span><span class="transition">waiting</span><span class="transition">failed</span><span class="transition">interrupted</span><span class="transition">unknown</span></td><td>Dispatch, early decision, pre-dispatch failure, stop, or startup recovery</td></tr>
+                <tr><td><code>running</code></td><td><span class="transition">waiting</span><span class="transition">completed</span><span class="transition">failed</span><span class="transition">interrupted</span><span class="transition">unknown</span></td><td>Decision requested, reply settled, known failure, stop, transport loss</td></tr>
+                <tr><td><code>waiting</code></td><td><span class="transition">queued</span><span class="transition">running</span><span class="transition">failed</span><span class="transition">interrupted</span><span class="transition">unknown</span></td><td>Decision resolved/requeued, stop, expiry/failure, restart</td></tr>
+                <tr><td><code>completed</code> · <code>failed</code> · <code>interrupted</code> · <code>unknown</code></td><td><span class="transition">terminal</span></td><td>No further transition; a safe retry creates a new execution</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="tax-block" id="tax-approvals">
+          <div class="tax-head">
+            <h3>Approval kinds and statuses</h3>
+            <p>One Approval record kind, two request kinds. Both pause the same execution as <code>waiting</code>; the UI differs.</p>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <caption class="visually-hidden">Approval kinds and statuses</caption>
+              <thead><tr><th>Kind</th><th>ACP method</th><th>Shape</th><th>Terminal statuses</th><th>Execution</th></tr></thead>
+              <tbody>
+                <tr><th><code>permission</code></th><td><code>session/request_permission</code></td><td>Title, sanitized operation, option IDs/labels/kinds</td><td><code>approved</code>, <code>rejected</code>, <code>expired</code>, <code>interrupted</code></td><td><code>waiting</code> → resumes or fails</td></tr>
+                <tr><th><code>question</code></th><td><code>elicitation/create</code></td><td>Title, normalized flat form, required fields, choices</td><td><code>answered</code>, <code>declined</code>, <code>cancelled</code>, <code>expired</code>, <code>interrupted</code></td><td><code>waiting</code> → resumes or fails</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="table-note">Common state: <code>pending</code> → exactly one terminal state. At most one pending approval per execution. A decision requires the execution to still be <code>waiting</code> and the current ACP session to match.</p>
+        </article>
+
+        <article class="tax-block" id="tax-files">
+          <div class="tax-head">
+            <h3>Attachment origin, acquisition, and delivery</h3>
+            <p>Uploads are deliberate; generated files return through a managed outbox or remote pull. Remote pull is acquisition, not a delivery mode.</p>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <caption class="visually-hidden">Attachment origins</caption>
+              <thead><tr><th>Origin</th><th>Created from</th><th>Bound to</th><th>Delivery</th></tr></thead>
+              <tbody>
+                <tr><th><code>upload</code></th><td>User raw upload with receipt</td><td>One user message; one-message use</td><td>Inline text/image; workspace copy for custom-ACP binaries</td></tr>
+                <tr><th><code>generated</code></th><td>Agent managed outbox or remote pull</td><td>One agent reply</td><td>Download and preview; remote control-channel pull</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <caption class="visually-hidden">Attachment delivery and acquisition modes</caption>
+              <thead><tr><th>Mode</th><th>Applies to</th><th>Behavior</th></tr></thead>
+              <tbody>
+                <tr><td>Inline delivery</td><td>Text and images; fake and remote connectors</td><td>ACP content blocks after the text block.</td></tr>
+                <tr><td>Workspace delivery</td><td>Custom ACP binaries such as PDF</td><td>Copy to <code>received-attachments/&lt;uuid&gt;</code> after containment checks; prompt carries absolute path, size, SHA-256.</td></tr>
+                <tr><td>Remote pull — <b>acquisition</b></td><td><code>remote-acp</code> generated files</td><td>fd-3 control + authenticated TCP chunks into an incoming directory; declared SHA/size; two-phase cleanup. <b>Not a third delivery mode.</b></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="table-note">Limits: 4 files per message, 8 MiB each, seven media types. Generated: 4 files, 8 MiB each, 16 MiB total, depth 4, manifest 64 KiB.</p>
+        </article>
+
+        <article class="tax-block" id="tax-tasks">
+          <div class="tax-head">
+            <h3>Task statuses and budget</h3>
+            <p>Status is derived from every task execution, roots and descendants. The budget is charged before dispatch.</p>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <caption class="visually-hidden">Task statuses and budget fields</caption>
+              <thead><tr><th>Status / field</th><th>Meaning</th><th>Derivation or limit</th></tr></thead>
+              <tbody>
+                <tr><td><code>queued</code></td><td>Task exists; executions not yet running.</td><td>Lowest active precedence.</td></tr>
+                <tr><td><code>running</code></td><td>At least one execution is running.</td><td>No waiting execution present.</td></tr>
+                <tr><td><code>waiting</code></td><td>At least one execution is waiting.</td><td>Outranks running.</td></tr>
+                <tr><td><code>completed</code></td><td>Every execution is terminal; none failed, interrupted, or unknown.</td><td>Lowest precedence; <code>completedAt</code> set.</td></tr>
+                <tr><td><code>failed</code></td><td>At least one failed.</td><td>No unknown or interrupted.</td></tr>
+                <tr><td><code>interrupted</code></td><td>At least one interrupted.</td><td>No unknown.</td></tr>
+                <tr><td><code>unknown</code></td><td>At least one unknown.</td><td>Highest precedence.</td></tr>
+                <tr><td><code>turnsUsed</code> / <code>maxTurns</code></td><td>Persisted task budget.</td><td>Roots + accepted children; <code>maxTurns = 6</code>.</td></tr>
+                <tr><td><code>synthesisMessageId</code></td><td>Exactly-once synthesis pointer.</td><td>Null until posted; excluded from delegation warnings.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="table-note">Precedence: unknown &gt; interrupted &gt; failed &gt; waiting &gt; running &gt; queued &gt; completed. A retry is a <b>new execution</b> copying <code>taskId</code>; it is not charged a new turn but may appear as an additional synthesis row (known inference). Without a Task, the six-child-turn limit is derived from executions sharing <code>rootOriginId</code>, not persisted as a Task budget.</p>
+        </article>
+
+        <article class="tax-block" id="tax-nodes">
+          <div class="tax-head">
+            <h3>Node label — not an entity</h3>
+            <p>Only <code>agent.nodeId</code> exists. There is no node registry, lifecycle, health record, or enrollment table.</p>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <caption class="visually-hidden">Node label dimensions</caption>
+              <thead><tr><th>Dimension</th><th>Value</th><th>Meaning</th><th>Status</th></tr></thead>
+              <tbody>
+                <tr><td>Local label</td><td><code>mac-mini</code> default</td><td>Transport <code>local-fake</code> or <code>local-acp</code></td><td><span class="badge badge--implemented">Implemented</span> label</td></tr>
+                <tr><td>Remote label</td><td><code>demo-dell</code> default</td><td>Transport <code>remote-acp</code>; fake remote runs locally</td><td><span class="badge badge--partial">Partial</span> label</td></tr>
+                <tr><td>Connectivity</td><td>Agent health</td><td><code>unknown</code>, <code>checking</code>, <code>available</code>, <code>unavailable</code>, <code>misconfigured</code>, <code>disabled</code></td><td><span class="badge badge--implemented">Implemented</span> per agent</td></tr>
+                <tr><td>Identity</td><td>Operator-declared</td><td>Rendered on replies/events; no verification established</td><td><span class="badge badge--partial">Declared</span> not verified</td></tr>
+                <tr><td>Physical enrollment</td><td>Registry/pairing/capacity</td><td>No node dashboard or node-level revocation</td><td><span class="badge badge--planned">Planned</span></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="table-note"><b>Do not draw Node with fields or a lifecycle.</b> Draw it as a label attached to Agent. Physical Dell/MacBook/phone-network claims are future gates, not V1 ontology.</p>
+        </article>
+
+        <article class="tax-block" id="tax-workflows">
+          <div class="tax-head">
+            <h3>Workflow kinds and statuses <span class="badge badge--planned">Planned</span></h3>
+            <p>Reserved vocabulary only. No V1 code, schema, endpoint, or test asserts these names or statuses.</p>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <caption class="visually-hidden">Planned workflow kinds and statuses</caption>
+              <thead><tr><th>Term</th><th>Intended meaning</th><th>V1 status</th><th>Status vocabulary</th></tr></thead>
+              <tbody>
+                <tr><th>Workflow</th><td>Reusable definition of steps, inputs, and routing</td><td>Concept only (EXP-02)</td><td>Undefined. No draft/active/archive contract exists.</td></tr>
+                <tr><th>Workflow Run</th><td>One execution instance of a workflow</td><td>Not implemented</td><td>Undefined. Could reuse execution vocabulary; not decided.</td></tr>
+                <tr><th>Step Run</th><td>One step in a run, with its own evidence</td><td>Not implemented</td><td>Undefined.</td></tr>
+                <tr><th>Transient agent</th><td>Agent created for a run, not the durable registry</td><td>Not implemented</td><td>Not applicable.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="table-note"><b>Do not implement from this table.</b> Persistence, retry semantics, and reuse of rooms/tasks/executions must be decided first.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="section" id="entities">
+      <div class="section-head">
+        <div>
+          <p class="section-kicker">04 / Entity reference</p>
+          <h2 class="section-title">Fifteen concepts,<br><em>eight peer records.</em></h2>
+          <p class="section-dek">Room, Agent, Team, Task, Message, Execution, Approval, and Attachment are the persisted records. Hub is the enclosing process; Node, Workspace, and Session are labels/embedded state; Artifact is unmodelled; Workflow is planned. Expand a card for fields, states, and evidence.</p>
+        </div>
+        <p class="section-count"><strong>08</strong>records<br>15 concepts</p>
+      </div>
+
+      <div class="entity-toolbar">
+        <div class="filter-row" aria-label="Filter entities by status">
+          <span class="filter-label">Status</span>
+          <button class="chip" type="button" data-entity-filter="all" aria-pressed="true">All 15</button>
+          <button class="chip" type="button" data-entity-filter="implemented" aria-pressed="false">Implemented</button>
+          <button class="chip" type="button" data-entity-filter="partial" aria-pressed="false">Partial / label</button>
+          <button class="chip" type="button" data-entity-filter="unmodelled" aria-pressed="false">Unmodelled</button>
+          <button class="chip" type="button" data-entity-filter="planned" aria-pressed="false">Planned</button>
+        </div>
+        <button class="btn btn--small" id="entity-expand" type="button" aria-expanded="false">Expand all</button>
+      </div>
+      <p class="result-status" id="entity-result" role="status"></p>
+
+      <div class="entity-grid" id="entity-grid">
+        <details class="entity-card" id="entity-hub" data-status="implemented" data-domain="identity">
+          <summary class="entity-head">
+            <span><span class="entity-name">Hub</span><span class="entity-id">process · state owner</span></span>
+            <span class="badge badge--implemented">Implemented</span>
+          </summary>
+          <p class="entity-purpose">The central Qenbet application: one Node process hosting the <code>Hub</code> object, HTTP/SSE server, static UI, state file, attachment store, team/task logic, and agent runtime. Account-free, loopback by default.</p>
+          <div class="entity-fields"><b>Stored / boundary</b>Not a persisted row. Owns state v9: rooms, agent definitions, teams, tasks, runtime agents, messages, executions, approvals, attachments, receipts.</div>
+          <div class="entity-fields"><b>States</b>Process starting → running → stopping. Stopping rejects posts with <code>503</code>. No persisted Hub status.</div>
+          <div class="entity-fields"><b>Relationships</b>Hosts rooms; registers agents; manages teams; creates tasks; stores messages/attachments; schedules executions; records approvals.</div>
+          <div class="entity-fields"><b>UI / evidence</b>Whole application. <code>server/hub.mjs:290-322</code>, <code>:364-391</code>; <code>server/server.mjs:150-284</code>.</div>
+          <div class="entity-foot"><span class="chip">not a table row</span><span class="chip">one process</span><span class="chip">v9</span></div>
+        </details>
+
+        <details class="entity-card" id="entity-node" data-status="partial" data-domain="identity">
+          <summary class="entity-head">
+            <span><span class="entity-name">Node</span><span class="entity-id">label · agent.nodeId</span></span>
+            <span class="badge badge--partial">Label only</span>
+          </summary>
+          <p class="entity-purpose">An execution-location <b>label</b>, not a stored entity. No nodes collection, node lifecycle, node health record, or enrollment table.</p>
+          <div class="entity-fields"><b>Stored field</b>Only <code>agent.nodeId</code> (string ≤60, single line). Defaults: <code>mac-mini</code> local, <code>demo-dell</code> remote fake.</div>
+          <div class="entity-fields"><b>States</b>None of its own. “Connectivity” is per-agent health. Node kind is inferred from transport.</div>
+          <div class="entity-fields"><b>Relationships</b>Node label 1—N agents. Replies, error messages, and execution events carry the label; execution records do not.</div>
+          <div class="entity-fields"><b>UI / evidence</b>“Node ID” in agent dialog; node tag on replies/events. Physical enrollment Planned/Partial. <code>server/hub.mjs:82-104</code>, <code>:1016-1018</code>, <code>:1603-1610</code>, <code>:1933-1938</code>.</div>
+          <div class="entity-foot"><span class="chip">no lifecycle</span><span class="chip">no node health</span><span class="chip">physical: planned</span></div>
+        </details>
+
+        <details class="entity-card" id="entity-agent" data-status="implemented" data-domain="identity">
+          <summary class="entity-head">
+            <span><span class="entity-name">Agent</span><span class="entity-id">definition + runtime</span></span>
+            <span class="badge badge--implemented">Implemented</span>
+          </summary>
+          <p class="entity-purpose">Registered execution identity: name, node label, transport, transport-specific launch/path config, color, enabled flag; at runtime a durable ACP session ID and health.</p>
+          <div class="entity-fields"><b>Stored fields</b><code>id</code>, <code>name</code>, <code>nodeId</code>, <code>transport</code>, <code>centralWorkspace</code>, <code>color</code>, <code>enabled</code>; fake adds <code>workspace</code>/<code>state</code>; custom ACP adds <code>command</code>/<code>args</code>/<code>env</code>; remote adds <code>config</code>. Runtime: <code>sessionId</code>, <code>health</code>.</div>
+          <div class="entity-fields"><b>States</b>Enabled/disabled. Health <code>unknown</code> (UI UNTESTED), <code>checking</code>, <code>available</code>, <code>unavailable</code>, <code>misconfigured</code>, <code>disabled</code>. Active work blocks edit/remove.</div>
+          <div class="entity-fields"><b>Relationships</b>N—1 Node label; N—N Room; N—N Team; 1—N executions; 1—N authored messages; 1—N approvals.</div>
+          <div class="entity-fields"><b>UI / evidence</b>Directory/health badges, mention chips, add/edit dialog, DSH preset, Browse pickers. <code>server/hub.mjs:1012-1176</code>; <code>web/app.js:917-1069</code>.</div>
+          <div class="entity-foot"><span class="chip">persisted definition</span><span class="chip">transient process</span><span class="chip">session</span></div>
+        </details>
+
+        <details class="entity-card" id="entity-team" data-status="implemented" data-domain="identity">
+          <summary class="entity-head">
+            <span><span class="entity-name">Team</span><span class="entity-id">reusable group</span></span>
+            <span class="badge badge--implemented">Implemented</span>
+          </summary>
+          <p class="entity-purpose">A reusable, named group of agents with one lead and explicit members, addressable as <code>@TeamName</code>. Routing/attribution construct, not a room or workspace.</p>
+          <div class="entity-fields"><b>Stored fields</b><code>id</code>, <code>name</code>, <code>purpose</code>, <code>leadAgentId</code>, <code>memberIds[]</code>, <code>enabled</code>.</div>
+          <div class="entity-fields"><b>States</b>Enabled/disabled. Disabled teams do not expand. Removing the lead sets <code>leadAgentId = null</code> and <code>enabled = false</code>.</div>
+          <div class="entity-fields"><b>Relationships</b>Team N—N agents; 1—1 lead (must be a member); 1—N tasks. Task keeps <code>teamName</code> snapshot after deletion; active team deletion blocked.</div>
+          <div class="entity-fields"><b>UI / evidence</b>Teams panel, team chips, team-row address insertion, create/edit/delete dialog. <code>server/hub.mjs:509-587</code>.</div>
+          <div class="entity-foot"><span class="chip">one lead</span><span class="chip">mention expansion</span><span class="chip">task attribution</span></div>
+        </details>
+
+        <details class="entity-card" id="entity-transport" data-status="partial" data-domain="identity">
+          <summary class="entity-head">
+            <span><span class="entity-name">Transport</span><span class="entity-id">channel type</span></span>
+            <span class="badge badge--partial">Implemented / partial remote</span>
+          </summary>
+          <p class="entity-purpose">How the Hub reaches a harness: <code>local-fake</code>, <code>local-acp</code>, or <code>remote-acp</code>. Connector is the remote-node proxy, not a transport value.</p>
+          <div class="entity-fields"><b>Stored field</b><code>agent.transport</code>, plus transport-specific config. Retired <code>local-opencode</code> migrates on load and is refused for new agents.</div>
+          <div class="entity-fields"><b>States</b>No transport status; the agent's health is the observable state. Remote <code>supported:false</code> is a compatibility no-op.</div>
+          <div class="entity-fields"><b>Relationships</b>Agent 1—1 transport; remote agent 1—1 connector config. Harness = ACP-speaking program; adapter = harness-side implementation.</div>
+          <div class="entity-fields"><b>UI / evidence</b>Transport select, conditional fields, connector config, DSH preset, Check agent. <code>server/hub.mjs:18</code>, <code>:1031-1043</code>; <code>docs/file-02-design.md:139-150</code>.</div>
+          <div class="entity-foot"><span class="chip">local fake</span><span class="chip">custom ACP</span><span class="chip">remote ACP</span></div>
+        </details>
+
+        <details class="entity-card" id="entity-room" data-status="implemented" data-domain="conversation">
+          <summary class="entity-head">
+            <span><span class="entity-name">Room</span><span class="entity-id">scope + audience</span></span>
+            <span class="badge badge--implemented">Implemented</span>
+          </summary>
+          <p class="entity-purpose">Conversation scope and membership boundary: one global Army room plus project rooms.</p>
+          <div class="entity-fields"><b>Stored fields</b><code>id</code>, <code>name</code>, <code>purpose</code>, <code>global</code>, <code>agentIds[]</code>.</div>
+          <div class="entity-fields"><b>States</b>Global: membership/name/global locked, purpose editable, delete blocked. Project: editable, delete requires <code>delete-history</code>; blocked during active work/upload.</div>
+          <div class="entity-fields"><b>Relationships</b>1—N messages, executions, tasks; N—N agents. Deletion cascades messages, executions, tasks, approvals, attachment metadata/receipts/files.</div>
+          <div class="entity-fields"><b>UI / evidence</b>Room rail, header/pencil, membership/rename/delete dialog. <code>server/hub.mjs:106-112</code>, <code>:422-424</code>, <code>:941-1010</code>.</div>
+          <div class="entity-foot"><span class="chip">Army is global</span><span class="chip">membership</span><span class="chip">history cascade</span></div>
+        </details>
+
+        <details class="entity-card" id="entity-message" data-status="implemented" data-domain="conversation">
+          <summary class="entity-head">
+            <span><span class="entity-name">Message</span><span class="entity-id">transcript record</span></span>
+            <span class="badge badge--implemented">Implemented</span>
+          </summary>
+          <p class="entity-purpose">Immutable transcript record. <b>No <code>kind</code> field</b>; type is derived from <code>authorType</code> plus flags.</p>
+          <div class="entity-fields"><b>Stored fields</b><code>id</code>, <code>roomId</code>, <code>authorId</code>, <code>authorType</code>, <code>authorName</code>, <code>text</code>, <code>createdAt</code>; optional <code>nodeId</code>, <code>originId</code>, <code>recipients</code>, <code>attachments</code>, <code>taskId</code>, <code>synthesis</code>, <code>delegationWarning</code>.</div>
+          <div class="entity-fields"><b>States</b>No edit/delete state; persists until room deletion. User messages carry idempotency receipts; replies link via execution <code>resultMessageId</code>.</div>
+          <div class="entity-fields"><b>Relationships</b>1—N executions as <code>originId</code>; execution 0—1 result message; 1—0..4 attachments; task 1—1 origin and 0—1 synthesis message.</div>
+          <div class="entity-fields"><b>UI / evidence</b>User/system/agent/error classes, reply links, attachments, task card. <code>server/hub.mjs:867-914</code>, <code>:1337-1348</code>, <code>:1927-1944</code>, <code>:2038-2056</code>.</div>
+          <div class="entity-foot"><span class="chip">derived roles</span><span class="chip">synthesis</span><span class="chip">warnings</span></div>
+        </details>
+
+        <details class="entity-card" id="entity-attachment" data-status="implemented" data-domain="conversation">
+          <summary class="entity-head">
+            <span><span class="entity-name">Attachment</span><span class="entity-id">stored file</span></span>
+            <span class="badge badge--implemented">Implemented</span>
+          </summary>
+          <p class="entity-purpose">Hub-stored, hash-verified file bound to a message and room. Two origins: deliberate upload and agent generated output.</p>
+          <div class="entity-fields"><b>Stored fields</b><code>id</code>, <code>roomId</code>, <code>name</code>, <code>mediaType</code>, <code>size</code>, <code>sha256</code>, <code>createdAt</code>, <code>messageId</code>, <code>origin</code>, <code>agentId</code>, <code>executionId</code>, <code>width</code>, <code>height</code> (dimensions currently null).</div>
+          <div class="entity-fields"><b>States</b>Uploaded → bound → downloadable. Unsent expire; generated sources removed after delivery; failed deliveries leave sources for quarantine.</div>
+          <div class="entity-fields"><b>Relationships</b>0—1 message; generated 0—1 execution and 1—1 agent provenance; 1—1 room.</div>
+          <div class="entity-fields"><b>UI / evidence</b>Upload chips, metadata/download, generated card with badge/thumbnail/preview. <code>server/hub.mjs:1202-1217</code>, <code>:1701-1725</code>; <code>server/attachments.mjs:154-309</code>.</div>
+          <div class="entity-foot"><span class="chip">SHA-256</span><span class="chip">UUID store</span><span class="chip">one message</span></div>
+        </details>
+
+        <details class="entity-card" id="entity-execution" data-status="implemented" data-domain="work">
+          <summary class="entity-head">
+            <span><span class="entity-name">Execution</span><span class="entity-id">one agent turn</span></span>
+            <span class="badge badge--implemented">Implemented</span>
+          </summary>
+          <p class="entity-purpose">One agent turn for one origin message: a queued job in that agent's serial queue, with lifecycle, events, approvals, delivery records, and result link. Delegated children are executions too.</p>
+          <div class="entity-fields"><b>Stored fields</b><code>id</code>, room/origin/root, parent/depth/delegatedBy, task/team, agent, prompt, status, timestamps, <code>attempt</code>, <code>retryOf</code>, <code>retrySafe</code>, <code>dispatched</code>, error, result message, events, history, attachment delivery.</div>
+          <div class="entity-fields"><b>States</b><code>queued</code>, <code>running</code>, <code>waiting</code>, <code>completed</code>, <code>failed</code>, <code>interrupted</code>, <code>unknown</code>; terminal states immutable.</div>
+          <div class="entity-fields"><b>Relationships</b>N—1 agent/room/origin; 0—1 result; 0—1 parent; 1—0..3 children per reply; 0..1 retry; 1—N events (≤100); 0..N approvals (≤1 pending); 0—4 deliveries.</div>
+          <div class="entity-fields"><b>UI / evidence</b>Execution card with status, node tag, stop/retry, events/plan, approvals, nested children. <code>server/hub.mjs:1349-1421</code>, <code>:1580-1615</code>, <code>:1974-2127</code>.</div>
+          <div class="entity-foot"><span class="chip">root or child</span><span class="chip">retry = new execution</span><span class="chip">serial queue</span></div>
+        </details>
+
+        <details class="entity-card" id="entity-approval" data-status="implemented" data-domain="work">
+          <summary class="entity-head">
+            <span><span class="entity-name">Approval</span><span class="entity-id">decision request</span></span>
+            <span class="badge badge--implemented">Implemented</span>
+          </summary>
+          <p class="entity-purpose">Persisted decision request from a harness, bound to one execution, agent, and current ACP session. Umbrella with two kinds: permission and question.</p>
+          <div class="entity-fields"><b>Stored fields</b><code>id</code>, <code>kind</code>, execution/room/agent/session, title/operation/form/options, status, timestamps, expiry, selected option, response action/content, error.</div>
+          <div class="entity-fields"><b>States</b><code>pending</code> → <code>approved</code>/<code>rejected</code> (permission) or <code>answered</code>/<code>declined</code>/<code>cancelled</code> (question); both can <code>expired</code>/<code>interrupted</code>.</div>
+          <div class="entity-fields"><b>Relationships</b>N—1 execution/agent/room; binds current ACP session by ID. At most one pending per execution.</div>
+          <div class="entity-fields"><b>UI / evidence</b>Permission Allow/Reject with operation details; question form with options, deadline, terminal outcome. <code>server/hub.mjs:1442-1578</code>; <code>server/elicitation.mjs:69-129</code>.</div>
+          <div class="entity-foot"><span class="chip">permission</span><span class="chip">question</span><span class="chip">one pending</span></div>
+        </details>
+
+        <details class="entity-card" id="entity-task" data-status="implemented" data-domain="work">
+          <summary class="entity-head">
+            <span><span class="entity-name">Task</span><span class="entity-id">per-request coordination</span></span>
+            <span class="badge badge--implemented">Implemented / team-origin</span>
+          </summary>
+          <p class="entity-purpose">Per-request coordination record created <b>only</b> when a mentioned team contributes at least one recipient. Tracks team, owner, roots/children, derived status, budget, and single synthesis.</p>
+          <div class="entity-fields"><b>Stored fields</b><code>id</code>, room/origin/team, <code>teamName</code>, <code>ownerAgentId</code>, status, <code>rootExecutionIds[]</code>, <code>synthesisMessageId</code>, <code>turnsUsed</code>, <code>maxTurns</code>, timestamps, <code>completedAt</code>.</div>
+          <div class="entity-fields"><b>States</b><code>queued</code>, <code>running</code>, <code>waiting</code>, <code>completed</code>, <code>failed</code>, <code>interrupted</code>, <code>unknown</code>; derived precedence unknown &gt; interrupted &gt; failed &gt; waiting &gt; running &gt; queued &gt; completed.</div>
+          <div class="entity-fields"><b>Relationships</b>1—1 team (name snapshot), 1—1 origin, 1—N executions, 1—0..1 synthesis. Delegation also works without a Task, but no Task/synthesis exists.</div>
+          <div class="entity-fields"><b>UI / evidence</b>Task card under origin: owner, rows, reply jumps, synthesis, <code>BUDGET n/6</code>, exhausted warning. <code>server/hub.mjs:589-616</code>, <code>:671-704</code>, <code>:883-939</code>.</div>
+          <div class="entity-foot"><span class="chip">team-origin only</span><span class="chip">one owner</span><span class="chip">one synthesis</span></div>
+        </details>
+
+        <details class="entity-card" id="entity-workspace" data-status="partial" data-domain="runtime">
+          <summary class="entity-head">
+            <span><span class="entity-name">Workspace</span><span class="entity-id">path configuration</span></span>
+            <span class="badge badge--partial">Partial / embedded</span>
+          </summary>
+          <p class="entity-purpose">Filesystem path configuration, not a stored entity; meaning depends on transport.</p>
+          <div class="entity-fields"><b>Stored fields</b>Fake: <code>workspace</code> + <code>state</code>. Custom ACP: <code>centralWorkspace</code> (ACP workspace), required and unique. Remote: <code>centralWorkspace</code> + connector config; real workspace is node-local.</div>
+          <div class="entity-fields"><b>States</b>None. Paths are operator-editable; picker reads directories without writing. Execution-config change resets session.</div>
+          <div class="entity-fields"><b>Relationships</b>Agent 1—1 configured workspace per transport; 1—N executions use it; <code>outbox/</code> and <code>received-attachments/&lt;uuid&gt;</code> are conventions.</div>
+          <div class="entity-fields"><b>UI / evidence</b>Workspace/state/ACP fields with Browse; picker dialog. Remote connector config has no picker; remote <code>cwd</code> is a known gap. <code>server/hub.mjs:1025-1043</code>; <code>server/server.mjs:81-146</code>.</div>
+          <div class="entity-foot"><span class="chip">no record</span><span class="chip">transport-specific</span><span class="chip">picker</span></div>
+        </details>
+
+        <details class="entity-card" id="entity-session" data-status="implemented" data-domain="runtime">
+          <summary class="entity-head">
+            <span><span class="entity-name">Session</span><span class="entity-id">ACP conversation</span></span>
+            <span class="badge badge--implemented">Implemented / embedded</span>
+          </summary>
+          <p class="entity-purpose">Durable ACP conversation identity per agent, stored as <code>state.agents[].sessionId</code>; not a Room, Task, or Execution.</p>
+          <div class="entity-fields"><b>Stored fields</b><code>sessionId</code> (nullable) and <code>health</code> on the runtime agent record; snapshot derives <code>sessionReady</code>.</div>
+          <div class="entity-fields"><b>States</b><code>sessionReady</code> true/false. Execution-config changes reset; presentation-only changes preserve. Disabling or renaming restarts the runtime client; re-enabling resets health to <code>unknown</code> but does not restart or clear the session.</div>
+          <div class="entity-fields"><b>Relationships</b>1—1 current agent; 1—N executions; approvals bind to the current session ID.</div>
+          <div class="entity-fields"><b>UI / evidence</b>No dedicated screen; resume observable through execution behavior. <code>server/hub.mjs:295-302</code>, <code>:367-374</code>, <code>:1112-1133</code>.</div>
+          <div class="entity-foot"><span class="chip">durable ID</span><span class="chip">not a task</span><span class="chip">not a workspace</span></div>
+        </details>
+
+        <details class="entity-card" id="entity-artifact" data-status="unmodelled" data-domain="work">
+          <summary class="entity-head">
+            <span><span class="entity-name">Artifact</span><span class="entity-id">unmodelled file</span></span>
+            <span class="badge badge--excluded">Unmodelled</span>
+          </summary>
+          <p class="entity-purpose">No first-class entity. Agent-created files live in the workspace; files written to a marked <code>outbox/</code> (or pulled from a remote node) become generated Attachments. Other workspace files are unmodelled.</p>
+          <div class="entity-fields"><b>Stored fields</b>None as “artifact.” Generated files reuse Attachment fields; workspace artifacts have filesystem existence only.</div>
+          <div class="entity-fields"><b>States</b>Outbox lifecycle: prepared → written → inspected → copied → bound → source removed; failures/quarantine.</div>
+          <div class="entity-fields"><b>Relationships</b>Generated artifact → attachment on successful return; otherwise workspace-only. No artifact browser; workspace browsing is a non-goal.</div>
+          <div class="entity-fields"><b>UI / evidence</b>Only generated attachments are visible. <code>server/generated-files.mjs:176-467</code>; <code>docs/file-02-design.md:15-20</code>, <code>:189-195</code>.</div>
+          <div class="entity-foot"><span class="chip">reserve the word</span><span class="chip">generated ≠ every file</span></div>
+        </details>
+
+        <details class="entity-card" id="entity-workflow" data-status="planned" data-domain="future">
+          <summary class="entity-head">
+            <span><span class="entity-name">Workflow / Run / Step</span><span class="entity-id">future model</span></span>
+            <span class="badge badge--planned">Planned / Unknown</span>
+          </summary>
+          <p class="entity-purpose">Planned only. No workflow schema, API, UI, status enum, run/step record, executor, or state field at the anchor.</p>
+          <div class="entity-fields"><b>Stored fields</b>None.</div>
+          <div class="entity-fields"><b>States</b>Unknown; no schema or state machine. Do not borrow execution statuses.</div>
+          <div class="entity-fields"><b>Relationships</b>Proposed only: Workflow 1—N Runs; Run 1—N Steps; Step 1—1 Execution. Not implemented.</div>
+          <div class="entity-fields"><b>UI / evidence</b>None. Only EXP-02 at <code>docs/product-requirements.md:160</code>. The implemented primitive is the Task + execution tree.</div>
+          <div class="entity-foot"><span class="chip">dashed overlay only</span><span class="chip">do not implement</span></div>
+        </details>
+      </div>
+    </section>
+
+    <section class="section" id="relationships">
+      <div class="section-head">
+        <div>
+          <p class="section-kicker">05 / System map</p>
+          <h2 class="section-title">One Hub.<br><em>Eight records.</em></h2>
+          <p class="section-dek">Solid edges are implemented. Dashed edges are conditional or planned. Node appears only as a dashed label on Agent; it is not a box with a lifecycle. Click any node to open its card.</p>
+        </div>
+        <p class="section-count"><strong>13</strong>nodes<br>one graph</p>
+      </div>
+
+      <div class="map-panel">
+        <div class="map-head">
+          <h3>Implemented relationship map</h3>
+          <p>Click a node · active edge readout below</p>
+        </div>
+        <div class="map-scroll">
+          <svg class="relationship-map" viewBox="0 0 900 680" role="img" aria-labelledby="map-title map-desc">
+            <title id="map-title">Qenbet implemented relationship map</title>
+            <desc id="map-desc">Hub hosts rooms, registers agents, manages teams. Rooms contain messages. Teams produce tasks. Agents execute turns. Executions produce messages and request approvals. Messages and executions carry attachments. Node is a label on Agent. Workflow, Run, and Step are a dashed planned overlay.</desc>
+            <defs>
+              <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M0 0 L10 5 L0 10 z" fill="#11193b"></path>
+              </marker>
+            </defs>
+
+            <rect class="map-cluster" x="14" y="14" width="872" height="550"></rect>
+            <text class="map-cluster-label" x="26" y="34">IMPLEMENTED</text>
+
+            <g class="map-edge-layer" fill="none" stroke="#11193b" stroke-width="1">
+              <path class="map-edge map-edge--strong" d="M455 74 C300 100 170 110 105 150" marker-end="url(#arrow)"></path>
+              <path class="map-edge map-edge--strong" d="M455 74 L445 170" marker-end="url(#arrow)"></path>
+              <path class="map-edge map-edge--strong" d="M455 74 C610 100 770 110 800 150" marker-end="url(#arrow)"></path>
+              <path class="map-edge" d="M170 178 L360 198" marker-end="url(#arrow)"></path>
+              <path class="map-edge" d="M730 178 L510 198" marker-end="url(#arrow)"></path>
+              <path class="map-edge map-edge--planned" d="M410 170 L310 104" marker-end="url(#arrow)"></path>
+              <path class="map-edge" d="M180 328 L350 345" marker-end="url(#arrow)"></path>
+              <path class="map-edge" d="M350 360 L180 340" marker-end="url(#arrow)"></path>
+              <path class="map-edge" d="M520 350 L730 348" marker-end="url(#arrow)"></path>
+              <path class="map-edge" d="M350 365 C250 400 210 430 150 450" marker-end="url(#arrow)"></path>
+              <path class="map-edge" d="M110 356 L110 450" marker-end="url(#arrow)"></path>
+              <path class="map-edge" d="M810 206 C835 300 820 380 800 450" marker-end="url(#arrow)"></path>
+              <path class="map-edge" d="M710 478 C410 535 250 430 170 356" marker-end="url(#arrow)"></path>
+              <path class="map-edge" d="M710 470 C600 460 560 420 520 372" marker-end="url(#arrow)"></path>
+              <path class="map-edge" d="M430 380 C415 415 470 420 492 380" marker-end="url(#arrow)"></path>
+            </g>
+
+            <text class="map-cardinality" x="245" y="112">1—N</text>
+            <text class="map-cardinality" x="580" y="112">1—N</text>
+            <text class="map-cardinality" x="270" y="188">N—N</text>
+            <text class="map-cardinality" x="605" y="188">N—N</text>
+            <text class="map-cardinality" x="215" y="310">1—N</text>
+            <text class="map-cardinality" x="590" y="332">1—0..N</text>
+            <text class="map-cardinality" x="470" y="414">1—0..3</text>
+            <text class="map-cardinality" x="840" y="330">1—N</text>
+
+            <a class="map-node" href="#entity-hub" data-entity="hub" aria-label="Hub entity card">
+              <g>
+                <rect x="380" y="18" width="150" height="56" rx="2"></rect>
+                <text class="node-kicker" x="394" y="35">PROCESS / STATE</text>
+                <text class="node-name" x="394" y="56">Hub</text>
+              </g>
+            </a>
+            <a class="map-node" href="#entity-room" data-entity="room" aria-label="Room entity card">
+              <g>
+                <rect x="30" y="150" width="140" height="56" rx="2"></rect>
+                <text class="node-kicker" x="44" y="168">SCOPE / AUDIENCE</text>
+                <text class="node-name" x="44" y="189">Room</text>
+              </g>
+            </a>
+            <a class="map-node" href="#entity-agent" data-entity="agent" aria-label="Agent entity card">
+              <g>
+                <rect x="360" y="170" width="150" height="56" rx="2"></rect>
+                <text class="node-kicker" x="374" y="188">DEFINITION + RUNTIME</text>
+                <text class="node-name" x="374" y="209">Agent</text>
+              </g>
+            </a>
+            <a class="map-node" href="#entity-team" data-entity="team" aria-label="Team entity card">
+              <g>
+                <rect x="730" y="150" width="140" height="56" rx="2"></rect>
+                <text class="node-kicker" x="744" y="168">REUSABLE GROUP</text>
+                <text class="node-name" x="744" y="189">Team</text>
+              </g>
+            </a>
+            <a class="map-node" href="#entity-node" data-entity="node" aria-label="Node label card">
+              <g>
+                <rect x="160" y="60" width="150" height="44" rx="2" stroke-dasharray="4 4"></rect>
+                <text class="node-kicker" x="174" y="77">LABEL, NOT RECORD</text>
+                <text class="node-name node-name--sm" x="174" y="95">nodeId</text>
+              </g>
+            </a>
+            <a class="map-node" href="#entity-message" data-entity="message" aria-label="Message entity card">
+              <g>
+                <rect x="30" y="300" width="150" height="56" rx="2"></rect>
+                <text class="node-kicker" x="44" y="318">TRANSCRIPT</text>
+                <text class="node-name" x="44" y="339">Message</text>
+              </g>
+            </a>
+            <a class="map-node" href="#entity-execution" data-entity="execution" aria-label="Execution entity card">
+              <g>
+                <rect x="350" y="320" width="170" height="60" rx="2"></rect>
+                <text class="node-kicker" x="364" y="338">ONE AGENT TURN</text>
+                <text class="node-name" x="364" y="360">Execution</text>
+              </g>
+            </a>
+            <a class="map-node" href="#entity-approval" data-entity="approval" aria-label="Approval entity card">
+              <g>
+                <rect x="730" y="320" width="140" height="56" rx="2"></rect>
+                <text class="node-kicker" x="744" y="338">DECISION</text>
+                <text class="node-name" x="744" y="359">Approval</text>
+              </g>
+            </a>
+            <a class="map-node" href="#entity-attachment" data-entity="attachment" aria-label="Attachment entity card">
+              <g>
+                <rect x="30" y="450" width="160" height="56" rx="2"></rect>
+                <text class="node-kicker" x="44" y="468">STORED FILE</text>
+                <text class="node-name" x="44" y="489">Attachment</text>
+              </g>
+            </a>
+            <a class="map-node" href="#entity-task" data-entity="task" aria-label="Task entity card">
+              <g>
+                <rect x="710" y="450" width="160" height="56" rx="2"></rect>
+                <text class="node-kicker" x="724" y="468">COORDINATION</text>
+                <text class="node-name" x="724" y="489">Task</text>
+              </g>
+            </a>
+
+            <rect class="map-cluster map-cluster--future" x="540" y="582" width="346" height="84"></rect>
+            <text class="map-cluster-label" x="552" y="602">PLANNED OVERLAY · NO SCHEMA</text>
+            <a class="map-node" href="#entity-workflow" data-entity="workflow" aria-label="Workflow planned card">
+              <g>
+                <rect x="552" y="612" width="92" height="38" rx="2" stroke-dasharray="4 4"></rect>
+                <text class="node-kicker" x="562" y="627">PLANNED</text>
+                <text class="node-name node-name--xs" x="562" y="644">Workflow</text>
+              </g>
+            </a>
+            <a class="map-node" href="#entity-workflow" data-entity="workflow" aria-label="Run planned card">
+              <g>
+                <rect x="662" y="612" width="76" height="38" rx="2" stroke-dasharray="4 4"></rect>
+                <text class="node-kicker" x="672" y="627">PLANNED</text>
+                <text class="node-name node-name--xs" x="672" y="644">Run</text>
+              </g>
+            </a>
+            <a class="map-node" href="#entity-workflow" data-entity="workflow" aria-label="Step planned card">
+              <g>
+                <rect x="756" y="612" width="76" height="38" rx="2" stroke-dasharray="4 4"></rect>
+                <text class="node-kicker" x="766" y="627">PLANNED</text>
+                <text class="node-name node-name--xs" x="766" y="644">Step</text>
+              </g>
+            </a>
+            <text class="map-cardinality" x="648" y="634">→</text>
+            <text class="map-cardinality" x="742" y="634">→</text>
+          </svg>
+        </div>
+        <div class="map-readout" id="map-readout" aria-live="polite">
+          <span class="label">Selected node</span>
+          <span><strong id="map-readout-title">Hub</strong> — <span id="map-readout-body">the process and state owner. It hosts rooms, registers agents, manages teams, and schedules executions.</span></span>
+        </div>
+        <div class="map-legend" aria-label="Map legend">
+          <span>solid edge = implemented</span>
+          <span class="planned">dashed = conditional / planned</span>
+          <span>N—N = membership</span>
+          <span>nodeId = label only</span>
+        </div>
+      </div>
+
+      <details class="matrix-details">
+        <summary><span>Full relationship matrix</span><span>39 edges · cardinalities</span></summary>
+        <div class="table-wrap">
+          <table>
+            <caption class="visually-hidden">Full entity relationship matrix</caption>
+            <thead><tr><th>From</th><th>Relationship</th><th>To</th><th>Cardinality</th><th>Notes / evidence</th></tr></thead>
+            <tbody>
+              <tr><td>Hub</td><td>owns</td><td>State document</td><td>1—1</td><td>v9 JSON + attachment store</td></tr>
+              <tr><td>Hub</td><td>hosts</td><td>Room</td><td>1—N</td><td>Army always seeded</td></tr>
+              <tr><td>Hub</td><td>registers</td><td>Agent definition</td><td>1—N</td><td>Persistent registry</td></tr>
+              <tr><td>Hub</td><td>manages</td><td>Team</td><td>1—N</td><td>CRUD + validation</td></tr>
+              <tr><td>Hub</td><td>creates</td><td>Task</td><td>1—N</td><td>Only team-origin requests</td></tr>
+              <tr><td>Hub</td><td>stores</td><td>Message</td><td>1—N</td><td>Transcript</td></tr>
+              <tr><td>Hub</td><td>schedules</td><td>Execution</td><td>1—N</td><td>Per-agent queues</td></tr>
+              <tr><td>Hub</td><td>records</td><td>Approval</td><td>1—N</td><td>Bound to execution/session</td></tr>
+              <tr><td>Hub</td><td>stores</td><td>Attachment</td><td>1—N</td><td>Metadata + UUID bytes</td></tr>
+              <tr><td>Room</td><td>contains</td><td>Message</td><td>1—N</td><td>Deletion cascades</td></tr>
+              <tr><td>Room</td><td>contains</td><td>Execution</td><td>1—N</td><td>Each has roomId</td></tr>
+              <tr><td>Room</td><td>contains</td><td>Task</td><td>1—N</td><td>Per request</td></tr>
+              <tr><td>Room</td><td>members</td><td>Agent</td><td>N—N</td><td>Army implicit/enabled-only</td></tr>
+              <tr><td>Team</td><td>members</td><td>Agent</td><td>N—N</td><td>One lead must be a member</td></tr>
+              <tr><td>Team</td><td>leads</td><td>Agent</td><td>1—1</td><td>Removal clears + disables</td></tr>
+              <tr><td>Team</td><td>produces</td><td>Task</td><td>1—N</td><td>teamName snapshot</td></tr>
+              <tr><td>Agent</td><td>belongs to</td><td>Node label</td><td>N—1</td><td>nodeId; no node entity</td></tr>
+              <tr><td>Agent</td><td>owns</td><td>Session record</td><td>1—1</td><td>state.agents[]</td></tr>
+              <tr><td>Agent</td><td>executes</td><td>Execution</td><td>1—N</td><td>Root or child</td></tr>
+              <tr><td>Agent</td><td>authors</td><td>Message</td><td>1—N</td><td>Reply/error</td></tr>
+              <tr><td>Agent</td><td>requests</td><td>Approval</td><td>1—N</td><td>Permission/question</td></tr>
+              <tr><td>Message</td><td>originates</td><td>Execution</td><td>1—N</td><td>One per recipient</td></tr>
+              <tr><td>Message</td><td>carries</td><td>Attachment</td><td>1—0..4</td><td>Upload + generated</td></tr>
+              <tr><td>Execution</td><td>produces</td><td>Result Message</td><td>1—0..1</td><td>resultMessageId</td></tr>
+              <tr><td>Execution</td><td>records</td><td>Execution Event</td><td>1—N</td><td>≤100</td></tr>
+              <tr><td>Execution</td><td>requests</td><td>Approval</td><td>1—0..N</td><td>≤1 pending</td></tr>
+              <tr><td>Execution</td><td>delegates</td><td>Child Execution</td><td>1—0..3 per reply</td><td>Depth ≤2</td></tr>
+              <tr><td>Execution</td><td>retries</td><td>Execution</td><td>0..1</td><td>New attempt, same provenance</td></tr>
+              <tr><td>Task</td><td>originates from</td><td>Message</td><td>1—1</td><td>originId</td></tr>
+              <tr><td>Task</td><td>covers</td><td>Execution</td><td>1—N</td><td>Roots + taskId children</td></tr>
+              <tr><td>Task</td><td>synthesizes</td><td>Message</td><td>1—0..1</td><td>Exactly once</td></tr>
+              <tr><td>Approval</td><td>binds</td><td>Execution</td><td>N—1</td><td>executionId</td></tr>
+              <tr><td>Approval</td><td>binds</td><td>Session</td><td>N—1</td><td>Must match current</td></tr>
+              <tr><td>Attachment</td><td>bound to</td><td>Message</td><td>0..1</td><td>One message use</td></tr>
+              <tr><td>Attachment</td><td>generated by</td><td>Execution</td><td>0..1</td><td>Generated only</td></tr>
+              <tr><td>Receipt</td><td>dedupes</td><td>Message</td><td>1—1</td><td>roomId:clientMessageId</td></tr>
+              <tr><td>Workflow</td><td>runs</td><td>Run</td><td>1—N</td><td><b>Planned only</b></td></tr>
+              <tr><td>Run</td><td>contains</td><td>Step</td><td>1—N</td><td><b>Planned only</b></td></tr>
+              <tr><td>Step</td><td>executes</td><td>Execution</td><td>1—1</td><td><b>Planned only</b></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </section>
+
+    <section class="section" id="flows">
+      <div class="section-head">
+        <div>
+          <p class="section-kicker">06 / Flows</p>
+          <h2 class="section-title">How work<br><em>actually moves.</em></h2>
+          <p class="section-dek">Eight flows, from a leading mention to restart recovery. Each step names the actor, the state/event, and the effect. Flow H is planned only and does not borrow execution semantics.</p>
+        </div>
+        <p class="section-count"><strong>08</strong>flows<br>step-through</p>
+      </div>
+
+      <div class="flow-shell">
+        <div class="flow-tabs" id="flow-tabs" role="tablist" aria-label="System flows">
+          <button class="flow-tab" id="flow-tab-a" role="tab" aria-selected="true" aria-controls="flow-panel" data-flow="a"><span class="tab-letter">A</span><span>Mention → task</span></button>
+          <button class="flow-tab" id="flow-tab-b" role="tab" aria-selected="false" aria-controls="flow-panel" data-flow="b" tabindex="-1"><span class="tab-letter">B</span><span>Execution</span></button>
+          <button class="flow-tab" id="flow-tab-c" role="tab" aria-selected="false" aria-controls="flow-panel" data-flow="c" tabindex="-1"><span class="tab-letter">C</span><span>Task → synthesis</span></button>
+          <button class="flow-tab" id="flow-tab-d" role="tab" aria-selected="false" aria-controls="flow-panel" data-flow="d" tabindex="-1"><span class="tab-letter">D</span><span>Delegation</span></button>
+          <button class="flow-tab" id="flow-tab-e" role="tab" aria-selected="false" aria-controls="flow-panel" data-flow="e" tabindex="-1"><span class="tab-letter">E</span><span>Files</span></button>
+          <button class="flow-tab" id="flow-tab-f" role="tab" aria-selected="false" aria-controls="flow-panel" data-flow="f" tabindex="-1"><span class="tab-letter">F</span><span>Onboarding</span></button>
+          <button class="flow-tab" id="flow-tab-g" role="tab" aria-selected="false" aria-controls="flow-panel" data-flow="g" tabindex="-1"><span class="tab-letter">G</span><span>Restart</span></button>
+          <button class="flow-tab" id="flow-tab-h" role="tab" aria-selected="false" aria-controls="flow-panel" data-flow="h" tabindex="-1"><span class="tab-letter">H</span><span>Workflow</span></button>
+        </div>
+
+        <div class="flow-panel" id="flow-panel" role="tabpanel" aria-labelledby="flow-tab-a" tabindex="0">
+          <div class="flow-head">
+            <div>
+              <h3 class="flow-title" id="flow-title">Mention → recipients → executions → task</h3>
+              <p class="flow-sub" id="flow-sub">The spine of V1: a leading mention becomes one execution per recipient, and only a team mention creates a Task.</p>
+            </div>
+            <span id="flow-status"><span class="badge badge--implemented">Implemented</span></span>
+          </div>
+
+          <div class="flow-rail" id="flow-rail" aria-label="Flow stages"></div>
+
+          <div class="flow-controls">
+            <button class="btn btn--small" id="flow-prev" type="button">← Prev</button>
+            <progress id="flow-progress" value="1" max="10" aria-label="Flow progress"></progress>
+            <span class="flow-counter" id="flow-counter" aria-live="polite">1 / 10</span>
+            <button class="btn btn--small" id="flow-next" type="button">Next →</button>
+          </div>
+
+          <ol class="flow-steps" id="flow-steps"></ol>
+          <div class="guardrail" id="flow-guardrail"></div>
+          <noscript><p class="table-note">Flow interactions need JavaScript. The canonical steps also live in <code>docs/qenbet-ontology.md</code> §5.</p></noscript>
+        </div>
+      </div>
+
+      <div class="section-subhead">
+        <h3>Execution state machine</h3>
+        <p>Click a state to highlight its legal next states. Terminal states never transition; a retry creates a new execution.</p>
+      </div>
+      <div class="state-machine" id="state-machine">
+        <div class="state-buttons" role="group" aria-label="Execution states">
+          <button class="state-node state-queued" type="button" data-state="queued" aria-pressed="true">queued</button>
+          <button class="state-node state-running" type="button" data-state="running" aria-pressed="false">running</button>
+          <button class="state-node state-waiting" type="button" data-state="waiting" aria-pressed="false">waiting</button>
+          <button class="state-node state-completed" type="button" data-state="completed" aria-pressed="false">completed</button>
+          <button class="state-node state-failed" type="button" data-state="failed" aria-pressed="false">failed</button>
+          <button class="state-node state-interrupted" type="button" data-state="interrupted" aria-pressed="false">interrupted</button>
+          <button class="state-node state-unknown" type="button" data-state="unknown" aria-pressed="false">unknown</button>
+        </div>
+        <div class="state-detail" id="state-detail" aria-live="polite"></div>
+      </div>
+
+      <div class="section-subhead">
+        <h3>Task budget: 2/6 and 6/6</h3>
+        <p>Step through a small delegation and an exhausted chain. Roots are charged at task creation; accepted children are charged before dispatch; retry is free.</p>
+      </div>
+      <div class="budget-demo" id="budget-demo">
+        <div class="budget-tabs" role="group" aria-label="Budget examples">
+          <button class="chip" type="button" data-budget="2" aria-pressed="true">2/6 delegation</button>
+          <button class="chip" type="button" data-budget="6" aria-pressed="false">6/6 exhausted</button>
+        </div>
+        <div class="budget-meter" aria-hidden="true"><span id="budget-meter-fill"></span></div>
+        <p class="budget-label" id="budget-label">2 of 6 task turns used · 4 remaining</p>
+        <ol class="budget-tree" id="budget-tree"></ol>
+        <p class="table-note" id="budget-note">One root was charged when the team mention created the Task. One accepted delegated child consumed the second turn. A retry would create a new execution without charging another turn.</p>
+      </div>
+    </section>
+
+    <section class="section" id="ui-map">
+      <div class="section-head">
+        <div>
+          <p class="section-kicker">07 / UI evidence</p>
+          <h2 class="section-title">The interface,<br><em>as captured.</em></h2>
+          <p class="section-dek">Sixteen captures, each labelled with what it proves and its source. Where the source has a HEAD, the HEAD is shown; the unstamped M3 capture is called out. No mockups. Picker-era and M3-era screenshots are kept separate; the M3 demo predates the picker merge.</p>
+        </div>
+        <p class="section-count"><strong>16</strong>captures<br>desktop + phone</p>
+      </div>
+
+      <div class="gallery">
+        <article class="shot">
+          <button class="shot-button" type="button" data-lightbox="room-thread" data-src="ontology/assets/room-thread.png" data-title="Room thread" data-caption="Room header, transcript, composer, and execution inspector. Proves the baseline room/chat surface." data-source="artifacts/picker-f4104cb/ui-validation/desktop-room.png · HEAD f4104cb">
+            <img src="ontology/assets/room-thread.png" alt="Qenbet room thread with Army header, message composer, and execution inspector" loading="lazy">
+          </button>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="badge badge--implemented">f4104cb</span><span>desktop</span></div>
+            <h3>Room thread</h3>
+            <p>Room header, transcript, composer, and inspector. The baseline conversation surface.</p>
+            <p class="shot-source">source: <code>picker-f4104cb/ui-validation/desktop-room.png</code></p>
+          </div>
+        </article>
+
+        <article class="shot">
+          <button class="shot-button" type="button" data-lightbox="agent-dialog" data-src="ontology/assets/agent-dialog.png" data-title="Agent dialog + picker entry" data-caption="Agent create/edit dialog with node label, transport, and Browse entry for path fields. Proves the picker-era form, not the older M3 dialog." data-source="artifacts/picker-f4104cb/ui-validation/agent-dialog.png · HEAD f4104cb">
+            <img src="ontology/assets/agent-dialog.png" alt="Agent dialog with node ID, transport select, and workspace fields with Browse buttons" loading="lazy">
+          </button>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="badge badge--implemented">f4104cb</span><span>desktop</span></div>
+            <h3>Agent dialog</h3>
+            <p>Node label, transport, and transport-specific path fields with Browse.</p>
+            <p class="shot-source">source: <code>picker-f4104cb/ui-validation/agent-dialog.png</code></p>
+          </div>
+        </article>
+
+        <article class="shot">
+          <button class="shot-button" type="button" data-lightbox="directory-picker" data-src="ontology/assets/directory-picker.png" data-title="Directory picker" data-caption="Read-only directory picker with current path, directory list, Up/Go, and Use/Cancel. Proves the workspace picker interaction." data-source="artifacts/picker-f4104cb/ui-validation/directory-picker.png · HEAD f4104cb">
+            <img src="ontology/assets/directory-picker.png" alt="Read-only directory picker listing folders with Use and Cancel controls" loading="lazy">
+          </button>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="badge badge--implemented">f4104cb</span><span>desktop</span></div>
+            <h3>Directory picker</h3>
+            <p>Read-only, directories-only listing with typed path, Up, Use, and Cancel.</p>
+            <p class="shot-source">source: <code>picker-f4104cb/ui-validation/directory-picker.png</code></p>
+          </div>
+        </article>
+
+        <article class="shot shot--phone">
+          <button class="shot-button" type="button" data-lightbox="phone-picker" data-src="ontology/assets/phone-picker.png" data-title="Phone picker" data-caption="The same directory picker at 390×844. Proves no horizontal overflow and usable touch targets." data-source="artifacts/picker-f4104cb/ui-validation/mobile-directory-picker.png · HEAD f4104cb">
+            <img src="ontology/assets/phone-picker.png" alt="Directory picker at phone width with no horizontal overflow" loading="lazy">
+          </button>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="badge badge--implemented">f4104cb</span><span>390 px</span></div>
+            <h3>Phone picker</h3>
+            <p>Picker at 390 px. No horizontal overflow; controls remain reachable.</p>
+            <p class="shot-source">source: <code>picker-f4104cb/ui-validation/mobile-directory-picker.png</code></p>
+          </div>
+        </article>
+
+        <article class="shot">
+          <button class="shot-button" type="button" data-lightbox="attachment" data-src="ontology/assets/attachment.png" data-title="Uploaded attachment" data-caption="Upload chips, file metadata, download, and room lock. Proves upload-origin Attachment rendering." data-source="artifacts/picker-f4104cb/ui-validation/desktop-attachment.png · HEAD f4104cb">
+            <img src="ontology/assets/attachment.png" alt="Uploaded attachment chips with metadata and download" loading="lazy">
+          </button>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="badge badge--implemented">f4104cb</span><span>desktop</span></div>
+            <h3>Uploaded attachment</h3>
+            <p>Upload-origin attachment: chips, metadata, download, room lock.</p>
+            <p class="shot-source">source: <code>picker-f4104cb/ui-validation/desktop-attachment.png</code></p>
+          </div>
+        </article>
+
+        <article class="shot">
+          <button class="shot-button" type="button" data-lightbox="generated" data-src="ontology/assets/generated.png" data-title="Generated attachment" data-caption="Generated-file badge, thumbnail/preview, and download. Proves a returned outbox file becomes an Attachment, not a separate Artifact record." data-source="artifacts/picker-f4104cb/ui-validation/desktop-generated.png · HEAD f4104cb">
+            <img src="ontology/assets/generated.png" alt="Generated attachment card with badge, preview, and download" loading="lazy">
+          </button>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="badge badge--implemented">f4104cb</span><span>desktop</span></div>
+            <h3>Generated attachment</h3>
+            <p>Generated badge, preview, download. The only visible form of a returned file.</p>
+            <p class="shot-source">source: <code>picker-f4104cb/ui-validation/desktop-generated.png</code></p>
+          </div>
+        </article>
+
+        <article class="shot">
+          <button class="shot-button" type="button" data-lightbox="execution-detail" data-src="ontology/assets/execution-detail.png" data-title="Execution operation detail" data-caption="Completed operation detail with command, output, and node-tagged evidence. Copied from the M3 UI gate; that artifact does not stamp a HEAD, so no commit is claimed here." data-source="artifacts/ui-validation/desktop-progress-completed.png · unstamped M3 gate">
+            <img src="ontology/assets/execution-detail.png" alt="Execution operation detail with command, output, node tag, and inspector" loading="lazy">
+          </button>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="badge badge--partial">unstamped M3</span><span>desktop</span></div>
+            <h3>Execution detail</h3>
+            <p>Operation input/output and node-tagged evidence. HEAD is not stamped in the artifact.</p>
+            <p class="shot-source">source: <code>ui-validation/desktop-progress-completed.png</code></p>
+          </div>
+        </article>
+
+        <article class="shot">
+          <button class="shot-button" type="button" data-lightbox="approval" data-src="ontology/assets/approval.png" data-title="Permission approval" data-caption="Permission approval with command, operation, paths, diff, and Allow/Reject options. Captured for this guide against a disposable local-fake server at d26fa08; proves card layout, not a production stream." data-source="ontology capture · disposable local-fake · HEAD d26fa08">
+            <img src="ontology/assets/approval.png" alt="Permission approval card showing operation details and allow or reject options" loading="lazy">
+          </button>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="badge badge--implemented">d26fa08</span><span>ontology capture</span></div>
+            <h3>Permission approval</h3>
+            <p>Operation details, paths/diff, and decision controls. Same Approval record, kind <code>permission</code>.</p>
+            <p class="shot-source">source: ontology capture · local-fake · <code>d26fa08</code></p>
+          </div>
+        </article>
+
+        <article class="shot">
+          <button class="shot-button" type="button" data-lightbox="question" data-src="ontology/assets/question.png" data-title="Question approval" data-caption="Question form with package-manager choices, custom field, numeric/boolean fields, result channels, and Send/Decline/Cancel. Captured for this guide at d26fa08." data-source="ontology capture · disposable local-fake · HEAD d26fa08">
+            <img src="ontology/assets/question.png" alt="Question approval form with structured fields and send, decline, cancel controls" loading="lazy">
+          </button>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="badge badge--implemented">d26fa08</span><span>ontology capture</span></div>
+            <h3>Question approval</h3>
+            <p>Structured form, custom field, and accept/decline/cancel. Same record, kind <code>question</code>.</p>
+            <p class="shot-source">source: ontology capture · local-fake · <code>d26fa08</code></p>
+          </div>
+        </article>
+
+        <article class="shot">
+          <button class="shot-button" type="button" data-lightbox="team-dialog" data-src="ontology/assets/team-dialog.png" data-title="Team dialog" data-caption="Team create/edit dialog with name, purpose, lead, and member selection. Proves team configuration in the real UI." data-source="artifacts/m3-demo/01-team-dialog.png · HEAD 0c6cdc7">
+            <img src="ontology/assets/team-dialog.png" alt="Team create dialog with lead and member selection" loading="lazy">
+          </button>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="badge badge--implemented">0c6cdc7</span><span>M3 demo</span></div>
+            <h3>Team dialog</h3>
+            <p>Name, purpose, lead, and members. Team is a reusable addressable group.</p>
+            <p class="shot-source">source: <code>m3-demo/01-team-dialog.png</code></p>
+          </div>
+        </article>
+
+        <article class="shot">
+          <button class="shot-button" type="button" data-lightbox="team-list" data-src="ontology/assets/team-list.png" data-title="Teams surface" data-caption="Teams panel with created team rows and mention chips. Proves the team surface and address insertion." data-source="artifacts/m3-demo/02-team-list.png · HEAD 0c6cdc7">
+            <img src="ontology/assets/team-list.png" alt="Teams panel with team rows and mention chips" loading="lazy">
+          </button>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="badge badge--implemented">0c6cdc7</span><span>M3 demo</span></div>
+            <h3>Teams surface</h3>
+            <p>Team rows and mention chips. A team is not a room.</p>
+            <p class="shot-source">source: <code>m3-demo/02-team-list.png</code></p>
+          </div>
+        </article>
+
+        <article class="shot">
+          <button class="shot-button" type="button" data-lightbox="task-delegation" data-src="ontology/assets/task-delegation.png" data-title="Task with delegation — 2/6" data-caption="Task card with owner, root and nested child, reply links, one synthesis, and BUDGET 2/6. Proves task/execution-tree coordination." data-source="artifacts/m3-demo/03-task-2of6.png · HEAD 0c6cdc7">
+            <img src="ontology/assets/task-delegation.png" alt="Task card with owner, root and child executions, synthesis, and 2 of 6 budget" loading="lazy">
+          </button>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="badge badge--implemented">0c6cdc7</span><span>M3 demo</span></div>
+            <h3>Task with delegation</h3>
+            <p>Owner, root, nested child, reply links, one synthesis, <code>2/6</code> budget.</p>
+            <p class="shot-source">source: <code>m3-demo/03-task-2of6.png</code></p>
+          </div>
+        </article>
+
+        <article class="shot">
+          <button class="shot-button" type="button" data-lightbox="budget-warning" data-src="ontology/assets/budget-warning.png" data-title="Budget exhausted warning" data-caption="The seventh delegation is rejected with an actionable 6/6 warning. Proves the per-task turn budget, not the six-recipient request cap." data-source="artifacts/m3-demo/04-budget-warning.png · HEAD 0c6cdc7">
+            <img src="ontology/assets/budget-warning.png" alt="Delegation warning saying task turn limit of 6 reached with 6 of 6 turns used" loading="lazy">
+          </button>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="badge badge--implemented">0c6cdc7</span><span>M3 demo</span></div>
+            <h3>Budget warning</h3>
+            <p>Seventh turn rejected; 6/6 warning. This is the task budget, not the recipient cap.</p>
+            <p class="shot-source">source: <code>m3-demo/04-budget-warning.png</code></p>
+          </div>
+        </article>
+
+        <article class="shot">
+          <button class="shot-button" type="button" data-lightbox="task-budget" data-src="ontology/assets/task-budget.png" data-title="Forced chain — 6/6" data-caption="Six-row forced delegation chain at 6/6 with an exhausted task and one synthesis. Proves the full budget state." data-source="artifacts/m3-demo/05-forced-chain-6of6.png · HEAD 0c6cdc7">
+            <img src="ontology/assets/task-budget.png" alt="Task card with six execution rows and exhausted 6 of 6 budget" loading="lazy">
+          </button>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="badge badge--implemented">0c6cdc7</span><span>M3 demo</span></div>
+            <h3>Forced chain — 6/6</h3>
+            <p>Six rows, exhausted budget, one synthesis. The cap is per task.</p>
+            <p class="shot-source">source: <code>m3-demo/05-forced-chain-6of6.png</code></p>
+          </div>
+        </article>
+
+        <article class="shot shot--phone">
+          <button class="shot-button" type="button" data-lightbox="phone-task-2of6" data-src="ontology/assets/phone-task-2of6.png" data-title="Phone task — 2/6" data-caption="Task card at 390×844 with a nested child and 2/6 budget. Proves task readability on phone." data-source="artifacts/m3-demo/07-phone-task-2of6.png · HEAD 0c6cdc7">
+            <img src="ontology/assets/phone-task-2of6.png" alt="Phone-width task card with nested child and 2 of 6 budget" loading="lazy">
+          </button>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="badge badge--implemented">0c6cdc7</span><span>390 px</span></div>
+            <h3>Phone task — 2/6</h3>
+            <p>Nested child and budget remain legible at phone width.</p>
+            <p class="shot-source">source: <code>m3-demo/07-phone-task-2of6.png</code></p>
+          </div>
+        </article>
+
+        <article class="shot shot--phone">
+          <button class="shot-button" type="button" data-lightbox="phone-task" data-src="ontology/assets/phone-task.png" data-title="Phone task — 6/6" data-caption="Phone-width exhausted budget at 6/6. Proves the warning and meter fit without horizontal overflow." data-source="artifacts/m3-demo/08-phone-6of6.png · HEAD 0c6cdc7">
+            <img src="ontology/assets/phone-task.png" alt="Phone-width task card showing exhausted 6 of 6 budget" loading="lazy">
+          </button>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="badge badge--implemented">0c6cdc7</span><span>390 px</span></div>
+            <h3>Phone task — 6/6</h3>
+            <p>Exhausted state at phone width. No horizontal overflow.</p>
+            <p class="shot-source">source: <code>m3-demo/08-phone-6of6.png</code></p>
+          </div>
+        </article>
+      </div>
+
+      <p class="gallery-note"><b>Provenance caution:</b> <code>artifacts/m3-demo</code> is at <code>0c6cdc7</code>, before the picker merge. Its agent dialog is not used to prove the picker; picker proof is <code>picker-f4104cb</code>. The approval/question captures were made specifically for this guide at <code>d26fa08</code> and prove layout/controls only. <b>Privacy redaction:</b> absolute local paths and machine hostnames in captures were replaced with neutral relative values; UI labels and evidence are otherwise unchanged.</p>
+    </section>
+
+    <dialog class="lightbox" id="lightbox" aria-labelledby="lightbox-title">
+      <div class="lightbox-head">
+        <span id="lightbox-heading">Evidence capture</span>
+        <button class="lightbox-close" type="button" data-lightbox-close aria-label="Close image">×</button>
+      </div>
+      <div class="lightbox-body">
+        <div class="lightbox-image-wrap"><img class="lightbox-image" id="lightbox-img" alt=""></div>
+        <aside class="lightbox-side">
+          <h2 id="lightbox-title">Capture</h2>
+          <p id="lightbox-caption"></p>
+          <p id="lightbox-source"></p>
+          <div class="lightbox-nav">
+            <button class="btn btn--small" type="button" id="lightbox-prev">← Prev</button>
+            <button class="btn btn--small" type="button" id="lightbox-next">Next →</button>
+          </div>
+        </aside>
+      </div>
+    </dialog>
+    <section class="section" id="ambiguities">
+      <div class="section-head">
+        <div>
+          <p class="section-kicker">08 / Known ambiguities</p>
+          <h2 class="section-title">Where prose<br><em>outran the code.</em></h2>
+          <p class="section-dek">Eighteen conflicts between older documents, UI labels, and implementation. Current behavior is quoted beside the canonical wording this guide uses. Status-prose conflicts are kept so stale claims are not resurrected.</p>
+        </div>
+        <p class="section-count"><strong>18</strong>conflicts<br>current vs canonical</p>
+      </div>
+
+      <div class="controls">
+        <div class="filter-row" aria-label="Ambiguity table display">
+          <span class="filter-label">Show</span>
+          <button class="chip" type="button" data-ambiguity-mode="both" aria-pressed="true">Current + canonical</button>
+          <button class="chip" type="button" data-ambiguity-mode="canonical" aria-pressed="false">Canonical only</button>
+        </div>
+        <p class="controls-count">C1–C18 · all resolved in this edition</p>
+      </div>
+
+      <div class="table-wrap ambiguity-table" id="ambiguity-table">
+        <table>
+          <caption class="visually-hidden">Known conflicts and canonical wording</caption>
+          <thead><tr><th>#</th><th>Conflict / ambiguity</th><th class="amb-current">Current behavior / evidence</th><th>Canonical wording used here</th></tr></thead>
+          <tbody>
+            <tr><td>C1</td><td>PRD's “global budget across agents and machines” vs implementation.</td><td class="amb-current">Per-task budget bounds one delegation chain, not room activity. <code>docs/product-requirements.md:117</code>; <code>server/hub.mjs:15</code>, <code>:671-704</code>.</td><td>“Per-task turn budget (6) across roots and delegated children. Not a room-wide or machine-wide budget.”</td></tr>
+            <tr><td>C2</td><td>“Six-turn cap” is overloaded.</td><td class="amb-current"><code>MAX_TURNS_PER_REQUEST</code> is a six-<b>recipient</b> cap; <code>MAX_TASK_TURNS</code> is the six-<b>turn task budget</b>.</td><td>Always “six-recipient request cap” or “six-turn task budget”; never the bare phrase.</td></tr>
+            <tr><td>C3</td><td>Node described as topology but not an entity.</td><td class="amb-current">Only <code>agent.nodeId</code>; no node collection. <code>docs/architecture.md:17-42</code>.</td><td>“Node is an execution-location label on an agent; Qenbet stores no node record.”</td></tr>
+            <tr><td>C4</td><td>“Central workspace” vs “ACP workspace”.</td><td class="amb-current">Same <code>centralWorkspace</code> value in markup and runtime. <code>web/index.html:166-172</code>.</td><td>Use “ACP workspace” for <code>local-acp</code>; note “Central workspace” as stored/legacy label.</td></tr>
+            <tr><td>C5</td><td>“Workspace” means four paths.</td><td class="amb-current">Fake work dir, fake state dir, ACP/central workspace, remote node-local workspace.</td><td>Define by transport; never “workspace” alone in a cross-transport table.</td></tr>
+            <tr><td>C6</td><td>“Artifact” used colloquially but unmodelled.</td><td class="amb-current">No <code>artifact</code> state field; generated files are Attachments. <code>docs/file-02-design.md:189-195</code>.</td><td>“Generated attachment” for returned files; “workspace file” for unreturned; reserve “Artifact”.</td></tr>
+            <tr><td>C7</td><td>“Warning” means three things.</td><td class="amb-current">Delegation warning message; generated-file warning message/event; execution event kind <code>warning</code>.</td><td>Qualify every use: delegation warning, generated-file warning, warning event.</td></tr>
+            <tr><td>C8</td><td>Approval vs question.</td><td class="amb-current">Approval includes both kinds. <code>server/hub.mjs:1472</code>; <code>server/elicitation.mjs:69-89</code>.</td><td>“Approval is the umbrella; kinds are permission and question.”</td></tr>
+            <tr><td>C9</td><td>“Session” means ACP session/execution/task in prose.</td><td class="amb-current">Only <code>sessionId</code> is the durable ACP session.</td><td>Reserve “session” for <code>sessionId</code>; say execution/task otherwise.</td></tr>
+            <tr><td>C10</td><td>Matrix says no live M3 demo; artifact documents one.</td><td class="amb-current">Uncommitted demo at <code>0c6cdc7</code>; matrix still says none. <code>docs/requirements-matrix.md:159</code>.</td><td>“M3 acceptance rests on offline/UI/Linux evidence; the live demo is supplementary, not an acceptance gate.”</td></tr>
+            <tr><td>C11</td><td><code>poc-acceptance.md</code> still describes M2 closure.</td><td class="amb-current">Delegation described as pending; M3 complete. <code>docs/poc-acceptance.md:5</code>.</td><td>Checklist snapshot, not current ontology; use matrix/migration plan for status.</td></tr>
+            <tr><td>C12</td><td>Architecture gaps still read as open FILE-02 P3.</td><td class="amb-current">FILE-02 Done; P3 non-blocking. <code>docs/architecture.md:179</code>.</td><td>“FILE-02 is Done; P3 residuals are documented, non-blocking follow-ups.”</td></tr>
+            <tr><td>C13</td><td>PRD TEAM-04 says budget doesn't exist yet.</td><td class="amb-current">Budget now exists. <code>docs/product-requirements.md:117</code>.</td><td>Historical requirement evolution; current = per-task budget + separate recipient cap.</td></tr>
+            <tr><td>C14</td><td>Delegation reads team-only.</td><td class="amb-current">Code applies it to any agent reply. <code>server/hub.mjs:1924</code>.</td><td>General reply capability; Task/owner/synthesis only for team-origin requests.</td></tr>
+            <tr><td>C15</td><td>“Reply”/“message” used interchangeably.</td><td class="amb-current">Synthesis/warnings are messages too.</td><td>All are Messages; reply = agent-authored message linked to an execution; synthesis/warning = system-message roles.</td></tr>
+            <tr><td>C16</td><td>Evidence HEADs drift.</td><td class="amb-current">194 tests at <code>1204b14</code>/<code>bfd3722</code>; 197 at <code>f4104cb</code>; screenshots span three HEADs.</td><td>Stamp every claim with its HEAD; never mix counts or screenshots.</td></tr>
+            <tr><td>C17</td><td>“Agent” means registry row or live harness.</td><td class="amb-current">Definition vs transient runtime client.</td><td>“Agent definition” for the persisted row; “agent runtime/process” for the transient client.</td></tr>
+            <tr><td>C18</td><td>“Owner” can read as room owner.</td><td class="amb-current">No room owner; only <code>task.ownerAgentId</code>.</td><td>“Task owner” only; rooms have members, not owners.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="guardrail">
+        <b>Writing rule.</b> Never invent a <code>Node</code>, <code>Artifact</code>, <code>Workflow</code>, <code>Run</code>, or <code>Step</code> record. Always qualify warning, session, workspace, agent, owner, and six-turn. State implemented/partial/planned/unknown. Stamp evidence with its HEAD.
+      </div>
+    </section>
+    <section class="section" id="status">
+      <div class="section-head">
+        <div>
+          <p class="section-kicker">09 / Status + evidence</p>
+          <h2 class="section-title">What is proven,<br><em>and what is next.</em></h2>
+          <p class="section-dek">The anchor is d26fa08. Older HEADs and unstamped captures remain labelled; no test count or screenshot is silently promoted. Planned and unknown items are listed with the decision they still need.</p>
+        </div>
+        <p class="section-count"><strong>199</strong>tests<br>branch head</p>
+      </div>
+
+      <div class="status-grid">
+        <div>
+          <div class="table-wrap">
+            <table class="status-table">
+              <caption class="visually-hidden">Evidence by HEAD</caption>
+              <thead><tr><th>Evidence</th><th>HEAD</th><th>Claim</th></tr></thead>
+              <tbody>
+                <tr><td>Anchor <code>v1</code></td><td><code>d26fa08</code></td><td>M3 + picker merged; 197 offline tests; 44 checked JS files.</td></tr>
+                <tr><td>Picker acceptance</td><td><code>f4104cb</code></td><td>197/197 offline; picker UI and screenshots.</td></tr>
+                <tr><td>M3 live demo</td><td><code>0c6cdc7</code></td><td>Supplementary task/team/budget captures; not an acceptance gate.</td></tr>
+                <tr><td>M3 matrix rows</td><td><code>1204b14</code> / <code>bfd3722</code></td><td>194-test acceptance rows; historical, not mixed with 197.</td></tr>
+                <tr><td>M3 UI gate</td><td>unstamped</td><td>Baseline approval/question/generated/operation captures.</td></tr>
+                <tr><td>This branch</td><td><code>feat/ontology</code></td><td>Page + two static smoke tests; expected 199 tests / 46 checked files at branch head.</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="section-subhead">
+            <h3>Open questions for the owner / leader</h3>
+            <p>Fourteen decisions from the research report. The guide uses the default stated in the Markdown source; none changes code.</p>
+          </div>
+          <ol class="open-list">
+            <li><b>Budget semantics.</b> Describe the implemented per-task budget, or preserve the PRD's global language as a future goal? <span class="muted">Guide: per-task only; PRD wording is historical.</span></li>
+            <li><b>Node model.</b> Will Node become first-class for M4, or remain a declared label? <span class="muted">Guide: label for V1.</span></li>
+            <li><b>Node identity verification.</b> Does the connector verify its reported <code>nodeId</code>? <span class="muted">Unknown; label is declared, not verified.</span></li>
+            <li><b>Workflow scope.</b> Dashed future overlay or omit until M4 design? <span class="muted">Guide: dashed overlay only.</span></li>
+            <li><b>Artifact terminology.</b> Introduce a future entity, or use only “generated attachment” and “workspace file”? <span class="muted">Guide: no entity in V1.</span></li>
+            <li><b>Canonical workspace label.</b> “ACP workspace” vs “Central workspace”? <span class="muted">Guide: ACP workspace primary.</span></li>
+            <li><b>Team task vs ad-hoc delegation.</b> General reply capability or team feature? <span class="muted">Guide: general; Task only on team origin.</span></li>
+            <li><b>Retry rows in synthesis.</b> Should a retry add a synthesis row without consuming a turn? <span class="muted">Guide: known inference, not asserted as intended.</span></li>
+            <li><b>Evidence policy.</b> Which screenshot sets are approved, and must every caption carry a HEAD? <span class="muted">Guide: stamp where the source has one; label unstamped captures; no mixing.</span></li>
+            <li><b>Known gaps.</b> Document remote <code>cwd</code>, FILE-02 cleanup loss, <code>ps</code> dependency, and picker <code>DT_UNKNOWN</code>? <span class="muted">Guide: only material gaps, in §8/§11.</span></li>
+            <li><b>Historical transports.</b> Document retired <code>local-opencode</code> or omit? <span class="muted">Guide: document as history; refused for new agents.</span></li>
+            <li><b>Actor naming.</b> Is “Mo” canonical, or “owner/user”? <span class="muted">Guide: stored actor Mo; prose says user/owner when role matters.</span></li>
+            <li><b>Physical claims.</b> State that <code>demo-dell</code> is a simulation and physical/phone/non-DSH are future gates? <span class="muted">Guide: yes, explicitly.</span></li>
+            <li><b>Message taxonomy.</b> Expose derived roles or raw fields only? <span class="muted">Guide: derived roles, always labelled.</span></li>
+          </ol>
+
+          <div class="section-subhead">
+            <h3>Unknowns that cannot be closed from this repository</h3>
+          </div>
+          <ul class="open-list">
+            <li>Whether the remote connector verifies the declared <code>nodeId</code>.</li>
+            <li>Exact future Workflow/Run/Step schema, statuses, and UI.</li>
+            <li>Whether a global budget will ever exist beyond the per-task budget.</li>
+            <li>Whether an Artifact entity will be introduced.</li>
+            <li>Whether the uncommitted live M3 demo becomes committed acceptance evidence.</li>
+            <li>Real physical-node, phone-network, and non-DSH harness behavior.</li>
+          </ul>
+        </div>
+
+        <aside class="evidence">
+          <h3>Evidence index</h3>
+          <p>Actual commands at the branch head. Counts are only claims once the command output is recorded.</p>
+          <ul>
+            <li><code>npm run check</code> → 46 files</li>
+            <li><code>npm test</code> → 199 tests</li>
+            <li><code>npm run test:ui</code> → offline UI</li>
+            <li>docs/qenbet-ontology.md</li>
+            <li>tests/ontology.test.mjs</li>
+            <li><a href="#ui-map">16 screenshot captions</a></li>
+            <li><a href="#ambiguities">C1–C18</a></li>
+            <li><a href="#flows">Flows A–H</a></li>
+          </ul>
+          <p><b>Live path:</b> the running app at <code>127.0.0.1:7100</code> serves the main workspace, not this branch. <code>/ontology.html</code> becomes live only after merge. Static files are read per request, so the page itself does not require an app restart.</p>
+          <p><b>Not merged; not deployed.</b> No commit in this guide authorizes a merge or restart.</p>
+        </aside>
+      </div>
+    </section>
+
+    <footer class="page-footer">
+      <div>
+        <p class="mono">QENBET / FIELD GUIDE / V1</p>
+        <p>Canonical Markdown: <code>docs/qenbet-ontology.md</code> · Research anchor <code>d26fa08</code> · Edition 2026-12-04.</p>
+      </div>
+      <div>
+        <a href="#top">Back to top ↑</a>
+        <a href="ontology/ontology.css">Stylesheet</a>
+      </div>
+    </footer>
+  </main>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="ontology/ontology.js" defer></script>
+</body>
+</html>
