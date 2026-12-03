@@ -53,13 +53,13 @@ Owns:
 - Per-agent execution queues and persisted supervision records.
 - Durable, size-bounded tool and plan progress on each execution, with coalesced tool updates, sanitized operation input/output, and authoritative execution-node attribution.
 - Room-bound ACP permission requests and native form questions with explicit pending and terminal decision records; permission operation details are preserved, redacted, and rendered as text.
-- Direct mentions, room-scoped `@everyone`, idempotent user-post receipts, and a six-turn request limit.
+- Direct mentions, room-scoped `@everyone`, idempotent user-post receipts, a six-recipient request cap, and a separate persisted six-turn task budget.
 - Deliberate room-bound attachments with owner-only UUID storage, size/type checks, SHA-256 receipts, retry deduplication, verified downloads, and one-message use. Bytes remain outside JSON state; text and images travel as ACP content blocks, while binaries for custom-ACP agents are written into that agent's workspace. Each execution records the prepared delivery mode (workspace or inline) in its state for acceptance and status inspection.
 - Local generated-file return through a Hub-marked agent `outbox/`: a marker distinguishes managed directories from operator data (an unmarked non-empty outbox fails the turn untouched with a path-free message), manifest-optional names/types with a 64 KiB manifest cap, streamed SHA-256 and size, 4-file/8 MiB each/16 MiB total limits (re-checked after copy), sanitized inferred names, containment checks, non-blocking `O_NOFOLLOW` descriptor reads with size/identity checks and `nlink <= 1` (hardlinks rejected), bounded rejection warnings, delivered-source removal with separately labelled and path-redacted cleanup failures, managed-leftover quarantine with 7-day/100-entry UUID-only retention, state v8 provenance, a bounded text preview endpoint, and generated reply cards. Prepare → prompt → collect → cleanup is one per-agent queue critical section.
 - Live browser updates over server-sent events.
 - Host-independent agent addressing.
 
-FILE-02 Phase 2C acceptance is complete (M2 closed); reusable teams and team mentions (TEAM-01), persistent team tasks with exactly-once synthesis (TEAM-03), and controlled delegation (TEAM-02) are implemented, while the task budget remains.
+FILE-02 Phase 2C acceptance is complete (M2 closed). M3 is complete on offline/UI/Linux evidence: reusable teams and team mentions (TEAM-01), persistent team tasks with exactly-once synthesis (TEAM-03), controlled delegation (TEAM-02), and the persisted per-task turn budget (TEAM-04) are implemented. No live M3 demo is claimed.
 
 ### Execution-node connector
 
@@ -161,7 +161,8 @@ Implemented and tested:
 - Room-scoped `@everyone`, duplicate-post suppression, supervision, and restart recovery.
 - Reusable teams with a lead and explicit members, persistent state v9, team CRUD and collision validation, and longest-name team mentions that expand only to enabled members of the current room.
 - Persistent team tasks with one owner, status derived from all task executions, exactly one Hub-composed synthesis in the originating room (reply links or redacted failure text), restart recovery and idempotent startup synthesis, active-team deletion blocking, room-deletion cleanup, and a task card at desktop and 390 px.
-- Controlled delegation: line-start `@delegate @Agent: instruction` parsing with accepted-line stripping; queued children with parent/root/depth/delegatedBy/task/team provenance and instruction-only prompts (no root attachment re-delivery); depth/fan-out/task-turn/retarget/room-target policy with prompt-free rejection and one bounded warning per reply; nested child execution cards and indented task rows.
+- Controlled delegation: line-start `@delegate @Agent: instruction` parsing with accepted-line stripping; queued children with parent/root/depth/delegatedBy/task/team provenance and instruction-only prompts (no root attachment re-delivery); depth/fan-out/retarget/room-target policy with prompt-free rejection and one bounded warning per reply; nested child execution cards and indented task rows.
+- Persisted per-task turn budget (`turnsUsed`/`maxTurns: 6`) additive to state v9: roots charge at task creation, accepted children charge synchronously before the settle save and dispatch, over-budget directives reject with one bounded path-free warning and no model call or charged turn, restart and migration preserve the charge without duplicating executions, retry is not a new turn, and the task card shows `n/6 TURNS` plus an exhausted warning at 6/6. The top-level six-recipient `409` remains separate.
 - Deliberate attachment upload, integrity checks, retry-safe receipts, ACP delivery, verified downloads, mobile composition, and room-deletion cleanup.
 - DSH native file, text and model-confirmed image attachment, PDF workspace delivery with a hidden-marker read proof, completed tool-progress, replay-suppression, and post-restart session-recall acceptance (`npm run test:dsh`).
 - DSH native permission with enriched operation details, native `ask_user_question` form, active stop, `unknown` provider crash with reparented-descendant cleanup, and post-failure recovery acceptance (`npm run test:dsh-supervision`).
@@ -178,7 +179,6 @@ Known gaps (open):
 
 Not yet implemented:
 
-- The global anti-loop task budget (TEAM-04).
 - Physical Dell and MacBook enrollment.
 - Qoder as an optional second adapter (undocumented `--acp` flag, version-pinned CLI path); Hermes and Grok adapters.
 - Network user authentication and production hardening.

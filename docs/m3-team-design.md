@@ -1,6 +1,6 @@
 # M3 design — teams, tasks, delegation, and budget
 
-Status: **Slices 1–3 implemented:** TEAM-01 at `1204b14`, TEAM-03 at `eab2567`, and TEAM-02 at `d76d50f`. TEAM-04 (global budget) is designed here and remains planned. Slices 1–3 move to Done only when the offline, UI, and Linux evidence recorded in `docs/requirements-matrix.md` passes; Slice 4 remains unimplemented.
+Status: **Slices 1–4 implemented:** TEAM-01 at `1204b14`, TEAM-03 at `eab2567`, TEAM-02 at `d76d50f`, and TEAM-04 at `bfd3722`. Slices 1–4 are Done on the offline, UI, and Linux evidence recorded in `docs/requirements-matrix.md`; the M3 exit gate is demonstrated by a scripted two-agent team task, policy-bounded delegation, restart recovery, and a forced loop that stops at the task budget.
 
 ## Scope and M3 exit gate
 
@@ -38,6 +38,8 @@ State version **9** is additive from v8. Loading a v8 state yields safe defaults
       status: string,
       rootExecutionIds: string[],
       synthesisMessageId: string | null,
+      turnsUsed: number,               // charged roots plus accepted children
+      maxTurns: number,                // 6 for every task created in M3
       createdAt: string,
       updatedAt: string,
       completedAt: string | null
@@ -63,6 +65,7 @@ Migration rules:
 - Missing `teams` or `tasks` load as `[]`.
 - Loaded teams are normalized field by field (string name/id, array member IDs, `enabled !== false`).
 - A v8 execution without the new fields gets `rootOriginId = originId`, `parentExecutionId = null`, `depth = 0`, `delegatedBy = null`, `taskId = null`, `teamId = null`. Terminal status and history are unchanged.
+- A task without `turnsUsed` derives it once from its persisted non-retry executions (`taskId` or root ID); `maxTurns` defaults to 6. Later loads preserve the stored values, so restart never re-charges a turn.
 - New top-level executions record `rootOriginId = originId`, `depth = 0`, and null parent/delegator/task. `teamId` is set when the mention resolved through a team.
 - No attachment, room, receipt, approval, or session schema changes.
 
@@ -172,17 +175,21 @@ An agent reply may carry explicit line-start directives:
 - Child execution links are shown nested on the parent execution and in the task card, with depth and reply/parent jumps.
 - Restart preserves parent/root/task links; unfinished children recover `unknown`, task status re-derives, and synthesis stays exactly once.
 
-## Global budget and anti-loop (TEAM-04, Slice 4)
+## Global budget and anti-loop (TEAM-04, Slice 4, implemented)
 
-- Budget is per task and persisted: `turnsUsed`, `maxTurns = 6`. It is charged deterministically when an execution is created, before dispatch.
-- A delegation that would exceed the remaining budget is rejected without a model call and records one warning; the chain stops.
+- Budget is per task and persisted: `turnsUsed`, `maxTurns = 6`.
+- Every top-level root is charged when the task is created, before the message, task, and executions are saved and before any dispatch. A request that would exceed the request cap is still rejected by the existing six-recipient `409` before a task exists.
+- Every accepted delegated child is charged synchronously when it is created, before the settle save and child dispatch. A directive that would exceed the remaining budget is rejected without a model call, consumes no turn, and records one bounded warning; valid directives in the same reply still run, and that chain stops.
+- Warning text reports the used and total turns, for example `task turn limit of 6 reached (6/6 turns used)`, with no workspace paths.
 - The existing `@everyone` six-recipient `409` behavior is preserved. The task budget is separate from, and never widens, that request cap.
-- Restart preserves `turnsUsed`; no duplicate execution is created for a turn already charged.
-- The forced-loop acceptance creates a scripted self-perpetuating chain and asserts exactly six turns, one warning, and no seventh prompt.
+- A safe retry re-runs an already-charged turn and does not consume a new turn; retry eligibility rules are unchanged.
+- Restart preserves `turnsUsed`; a task without the field derives it once from its persisted non-retry executions. No duplicate execution is created for a turn already charged.
+- The forced-loop acceptance creates a scripted self-perpetuating chain and asserts exactly six turns, one warning, six fake-harness prompts, and no seventh prompt. Boundary coverage proves the last remaining turn accepts one child and the next is rejected without charge; restart coverage proves the remaining budget survives a mid-task load.
 
 ## Restart and idempotency
 
 - Teams and tasks are ordinary persisted state; startup recovery does not rerun terminal work.
+- `turnsUsed` is persisted with the task. Recovery neither re-charges a turn nor creates a replacement execution for one already charged.
 - Recovery marks unfinished child executions `unknown` as it does today, and task derivation then reflects that outcome.
 - Synthesis and task status updates are idempotent on restart via persisted IDs and the room-scoped receipt/save queue.
 - No delegation directive is replayed after restart unless it produced a persisted queued child.
@@ -194,9 +201,9 @@ An agent reply may carry explicit line-start directives:
 | 1 | TEAM-01 | State v9 foundation, teams model/CRUD, name and mention validation, team expansion, team chips and management UI, review hardening (`@everyone`-prefixed/disabled names, retry provenance, control characters, row address) | Offline team CRUD/validation/mention/limits/retry tests; UI desktop and 390 px; Linux `node:22` suite; check |
 | 2 | TEAM-03 | Task creation on team mention, owner, derived status, deterministic synthesis, restart safety, task card | Scripted two-agent team task completes with one synthesis; restart preserves task state |
 | 3 | TEAM-02 | Directive parser/stripping, child executions, policy limits, warnings, parent/child UI | Scripted delegation within policy; over-policy stops before a model call |
-| 4 | TEAM-04 | Persisted per-task budget, charge-before-dispatch, forced-loop stop, existing `@everyone` behavior | Forced chain stops at exactly six turns with one warning |
+| 4 | TEAM-04 | Persisted per-task budget, charge-before-dispatch, forced-loop stop, boundary/restart coverage, existing `@everyone` behavior | Forced chain stops at exactly six turns with one warning and six prompts; task card shows 6/6 exhausted |
 
-Slices 1–3 are implemented; slice 4 is planned.
+Slices 1–4 are implemented; all four TEAM requirements are Done.
 
 ## Tests
 
@@ -249,13 +256,27 @@ Slice 3 UI:
 - Delegated child executions render nested on the parent and as indented task-card rows with parent/reply jumps.
 - The delegation warning renders as a system message; task totals include children; desktop and 390 px fit without overflow.
 
+Slice 4 offline:
+
+- A team request of N members charges N turns at creation and persists `turnsUsed`/`maxTurns` in state.
+- A scripted self-perpetuating delegation tree stops at exactly six executions and six fake-harness prompts; the seventh delegation attempt produces one bounded warning, creates no child, and consumes no turn.
+- With five roots already charged, a delegation at the last remaining turn creates one child (6/6); every later attempt is rejected without a charge.
+- Restart preserves `turnsUsed` and remaining budget, does not duplicate or re-charge executions, and still synthesizes once.
+- A v9 task without a stored budget derives it once from non-retry executions; a retry is not charged again.
+- The top-level seven-recipient `409` still creates no task, message, execution, or prompt.
+
+Slice 4 UI:
+
+- The task card shows `turnsUsed/maxTurns` turns and switches to a visible exhausted state at the limit.
+- A six-root request renders `6/6 TURNS` with the exhausted warning; desktop and 390 px fit with no overflow or runtime exceptions.
+
 ## Open decisions
 
 1. ~~Should a team mention with zero enabled room members post a warning, or stay silent?~~ Decided: silent, and no task is created because the team contributes no recipient.
 2. ~~Should deleting a team be blocked while a task from that team is active?~~ Decided: block while any execution of the task is active; allow after terminal and keep the task/teamName snapshot.
 3. Should synthesis include raw child reply text in the card, or only a link and a short status? Implemented: reply ID in the synthesis plus a reply jump in the card, with redacted failure text when no reply exists.
 4. ~~Should delegation directive names use exact agent names only, or allow team names to delegate to a team?~~ Decided for Slice 3: exact enabled agent names only; team-target delegation is not implemented.
-5. Should the task budget count user-initiated top-level turns or only delegated turns? The design charges every task turn, including the top-level ones, so the six-turn cap is absolute.
+5. ~~Should the task budget count user-initiated top-level turns or only delegated turns?~~ Decided for Slice 4: the design charges every task turn, including the top-level ones, so the six-turn cap is absolute; a safe retry of an already-charged turn is not a new turn.
 6. Should a safe retry of a failed root or delegated child reopen or extend its task? Not implemented; the task and its posted synthesis remain historical.
 
 ## Non-goals
