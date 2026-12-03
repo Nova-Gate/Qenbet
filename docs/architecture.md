@@ -143,7 +143,7 @@ Attachment transfer is deliberate: the Hub enforces type and size limits, stores
 
 - The web server listens on `127.0.0.1` by default and accepts only loopback Host headers.
 - Browser JSON mutations require a same-origin `Origin` when supplied, reject cross-site fetch metadata, and require `application/json` for request bodies. Raw attachment upload instead uses `application/octet-stream` on its dedicated route with the same origin protections and explicit filename/media-type/receipt headers. Non-browser CLI requests without an Origin remain supported on loopback.
-- `GET /api/fs/dirs?path=` is the read-only local directory listing used by the agent path picker. Relative paths resolve against the repository root, `~` expands to the home directory, and absolute paths are allowed. It realpaths the target, requires an existing directory, returns directories only (case-insensitive sorted, 500-entry limit with `truncated`), plus the real path and parent, and rejects NUL/malformed paths (400), missing targets (404), unreadable directories (403), and non-directories (400). It never reads file contents or writes, and inherits the loopback-only Host, same-origin `Origin`, cross-site fetch-metadata, and GET-only constraints; no CORS is enabled.
+- `GET /api/fs/dirs?path=` is the read-only local directory listing used by the agent path picker. Relative paths resolve against the repository root, `~` expands to the home directory, and absolute paths are allowed. It realpaths the target, requires an existing directory, returns directories only (case-insensitive sorted, 500-entry limit with `truncated`), plus the real path and parent, and rejects NUL/malformed paths (400), missing targets (404), unreadable directories (403), and non-directories (400). It never reads file contents or writes. The boundary is the default loopback binding plus the Host allowlist, same-origin `Origin`, cross-site fetch-metadata, and GET-only constraints; no CORS is enabled. On some SMB/NFS/FUSE mounts that report `DT_UNKNOWN` for entries, directories can be silently omitted because listing filters `readdir` entry types without a bounded follow-up stat.
 - Connector credentials are generated locally, stored with owner-only permissions, and excluded from Git.
 - Tailscale provides reachability, not application authorization. Secure phone access still needs an authenticated access design before binding the web server to a non-loopback interface.
 - No vendor hosted server is required.
@@ -155,7 +155,7 @@ Implemented and tested:
 
 - Account-free responsive Army and project rooms, including complete project-room lifecycle controls.
 - Persistent agent lifecycle management with history-preserving removal.
-- Editable agent path fields with a loopback-only local folder picker for workspace, session-state, and ACP workspace; the picker stacks over the agent dialog and fits desktop and 390 px.
+- Editable agent path fields with a loopback-bound-by-default local folder picker for workspace, session-state, and ACP workspace; the picker stacks over the agent dialog and fits desktop and 390 px.
 - Local and remote-ACP fake agents plus DeepSeek Harness as the reference real adapter through the generic custom-ACP transport.
 - Durable native/demo sessions and state.
 - Node-tagged replies and execution evidence.

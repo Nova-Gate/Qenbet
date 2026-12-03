@@ -770,6 +770,7 @@ let directoryTargetId = null;
 let directorySelectedPath = null;
 let directoryParentPath = null;
 let directoryLoadSerial = 0;
+let directoryOpenSerial = 0;
 
 function setDirectoryStatus(text, tone = "info") {
   const status = document.querySelector("#directory-status");
@@ -833,7 +834,7 @@ async function loadDirectory(pathValue, { quiet = false } = {}) {
   setDirectoryStatus("Loading folders…");
   try {
     const data = await api(`/api/fs/dirs?path=${encodeURIComponent(pathValue)}`);
-    if (token !== directoryLoadSerial) return false;
+    if (token !== directoryLoadSerial) return "superseded";
     const pathInput = document.querySelector("#directory-path");
     pathInput.value = data.path;
     pathInput.setSelectionRange(0, 0);
@@ -843,12 +844,12 @@ async function loadDirectory(pathValue, { quiet = false } = {}) {
     directorySelectedPath = data.path;
     use.disabled = false;
     renderDirectory(data);
-    return true;
+    return "loaded";
   } catch (error) {
-    if (token !== directoryLoadSerial) return false;
+    if (token !== directoryLoadSerial) return "superseded";
     use.disabled = true;
     if (!quiet) setDirectoryStatus(error.message, "error");
-    return false;
+    return "failed";
   }
 }
 
@@ -856,6 +857,7 @@ async function openDirectoryPicker(targetId) {
   const target = document.querySelector(`#${targetId}`);
   const dialog = document.querySelector("#directory-dialog");
   if (!target || !dialog) return;
+  const openToken = ++directoryOpenSerial;
   directoryTargetId = targetId;
   const pathInput = document.querySelector("#directory-path");
   pathInput.value = target.value;
@@ -864,9 +866,12 @@ async function openDirectoryPicker(targetId) {
   pathInput.setSelectionRange(0, 0);
   const requested = target.value.trim();
   const loaded = await loadDirectory(requested, { quiet: Boolean(requested) });
-  if (loaded || !requested || !dialog.open) return;
+  // A newer open, a later navigation, or a close supersedes this fallback.
+  if (openToken !== directoryOpenSerial || !dialog.open) return;
+  if (loaded !== "failed" || !requested) return;
   const fallback = await loadDirectory("");
-  if (fallback && dialog.open) setDirectoryStatus("Saved folder is unavailable; showing the repo root.", "notice");
+  if (fallback !== "loaded" || openToken !== directoryOpenSerial || !dialog.open) return;
+  setDirectoryStatus("Saved folder is unavailable; showing the repo root.", "notice");
 }
 
 function goDirectory() {

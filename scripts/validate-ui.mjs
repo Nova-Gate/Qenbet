@@ -385,7 +385,48 @@ try {
   await cdp.evaluate(`document.querySelector('#directory-use').click()`);
   await cdp.wait(`!document.querySelector('#directory-dialog').open`);
   const pickerTypedGo = await cdp.evaluate(`document.querySelector('#agent-workspace').value === ${JSON.stringify(pickerBases.workspace)}`);
-  const directoryPicker = { lists: pickerLists, focus: pickerFocus, selected: pickerSelectedAll, cancelPreserved: pickerCancel, typedGo: pickerTypedGo };
+
+  // Regression: a delayed listing from a cancelled picker must not fall back
+  // into a newer picker opened for another field.
+  await cdp.evaluate(`(() => {
+    const originalFetch = window.fetch;
+    let delayed = false;
+    window.__pickerDelayHit = false;
+    window.fetch = (input, init) => {
+      const url = typeof input === 'string' ? input : input?.url ?? '';
+      if (!delayed && url.includes('/api/fs/dirs')) {
+        delayed = true;
+        window.__pickerDelayHit = true;
+        return new Promise((resolveRequest, rejectRequest) => {
+          setTimeout(() => originalFetch.call(window, input, init).then(resolveRequest, rejectRequest), 2500);
+        });
+      }
+      return originalFetch.call(window, input, init);
+    };
+    window.__restorePickerFetch = () => { window.fetch = originalFetch; };
+  })()`);
+  await cdp.evaluate(`document.querySelector('#agent-workspace').value = ${JSON.stringify(pickerBases.workspace)}`);
+  await cdp.evaluate(`document.querySelector('[data-directory-target="agent-workspace"]').click()`);
+  await cdp.wait(`document.querySelector('#directory-dialog').open && window.__pickerDelayHit === true`);
+  await cdp.evaluate(`document.querySelector('[data-directory-cancel]:not(.icon-button)').click()`);
+  await cdp.wait(`!document.querySelector('#directory-dialog').open`);
+  await cdp.evaluate(`document.querySelector('#agent-state').value = ${JSON.stringify(pickerBases.state)}`);
+  await cdp.evaluate(`document.querySelector('[data-directory-target="agent-state"]').click()`);
+  await cdp.wait(`document.querySelector('#directory-dialog').open && document.querySelector('#directory-path').value === ${JSON.stringify(pickerBases.state)} && [...document.querySelectorAll('#directory-list .directory-entry')].some((entry) => entry.querySelector('.directory-entry-name')?.textContent === 'child')`);
+  await cdp.evaluate(`[...document.querySelectorAll('#directory-list .directory-entry')].find((entry) => entry.querySelector('.directory-entry-name').textContent === 'child').click()`);
+  await new Promise((resolveWait) => setTimeout(resolveWait, 3000));
+  const pickerRace = await cdp.evaluate(`({
+    open: document.querySelector('#directory-dialog').open,
+    pathIntact: document.querySelector('#directory-path').value === ${JSON.stringify(pickerBases.state)},
+    childSelected: [...document.querySelectorAll('#directory-list .directory-entry')].some((entry) => entry.querySelector('.directory-entry-name')?.textContent === 'child' && entry.getAttribute('aria-pressed') === 'true'),
+    useEnabled: !document.querySelector('#directory-use').disabled
+  })`);
+  await cdp.evaluate(`document.querySelector('#directory-use').click()`);
+  await cdp.wait(`!document.querySelector('#directory-dialog').open`);
+  const pickerRaceApplied = await cdp.evaluate(`document.querySelector('#agent-state').value === ${JSON.stringify(pickerSelected.state)}`);
+  await cdp.evaluate(`window.__restorePickerFetch()`);
+  const pickerRaceSurvived = pickerRace.open && pickerRace.pathIntact && pickerRace.childSelected && pickerRace.useEnabled && pickerRaceApplied;
+  const directoryPicker = { lists: pickerLists, focus: pickerFocus, selected: pickerSelectedAll, cancelPreserved: pickerCancel, typedGo: pickerTypedGo, staleResponse: pickerRaceSurvived };
 
   await cdp.evaluate(`(() => {
     document.querySelector('#agent-name-input').value = 'Browser Helper';
