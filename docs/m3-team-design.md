@@ -1,6 +1,6 @@
 # M3 design — teams, tasks, delegation, and budget
 
-Status: **Slices 1–3 implemented:** TEAM-01 on `feat/m3-teams`, TEAM-03 on `feat/m3-tasks`, and TEAM-02 on `feat/m3-delegation` at `3aab02c`. TEAM-04 (global budget) is designed here and remains planned. Slices 1–3 move to Done only when the offline, UI, and Linux evidence recorded in `docs/requirements-matrix.md` passes; Slice 4 remains unimplemented.
+Status: **Slices 1–3 implemented:** TEAM-01 at `1204b14`, TEAM-03 at `eab2567`, and TEAM-02 at `d76d50f`. TEAM-04 (global budget) is designed here and remains planned. Slices 1–3 move to Done only when the offline, UI, and Linux evidence recorded in `docs/requirements-matrix.md` passes; Slice 4 remains unimplemented.
 
 ## Scope and M3 exit gate
 
@@ -72,8 +72,8 @@ A team is a reusable named group with one lead and explicit members.
 
 ### Validation
 
-- `name` is required, trimmed, at most 60 characters, single-line, and case-insensitively unique among teams.
-- A team name cannot equal any agent name (case-insensitive) and cannot be the reserved mention `everyone`. Agent creation and rename apply the same collision rule in reverse, so the two namespaces never collide.
+- `name` is required, trimmed, at most 60 characters, single-line (no interior CR/control characters), and case-insensitively unique among teams.
+- A team name cannot equal any agent name (case-insensitive) and cannot be the exact reserved mention `everyone`. A longer name such as `Everyone Crew` is allowed and resolves by longest match. Agent creation and rename apply the same collision rule in reverse, so the two namespaces never collide. Agent identity names and node IDs also reject interior CR/control characters.
 - `leadAgentId` is required, must be a known agent, and must be in `memberIds`.
 - `memberIds` is required on create, must contain known agent IDs, is deduplicated in order, and cannot be empty.
 - `purpose` is optional, at most 240 characters, and defaults to `""`.
@@ -83,12 +83,14 @@ A team is a reusable named group with one lead and explicit members.
 
 ### Mention resolution
 
-Team mentions use the same start-of-message grammar as agent mentions. The resolver builds one candidate list from enabled teams and enabled room members, then repeatedly takes the longest matching name that ends at a word boundary, consumes it, and skips punctuation/whitespace before the next `@`.
+Team mentions use the same start-of-message grammar as agent mentions. The resolver builds one consumption candidate list from all known team names (enabled and disabled) and all known agent names, but expands only enabled members of the current room. It repeatedly takes the longest matching name that ends at a word boundary, consumes it, and skips punctuation/whitespace before the next `@`.
 
-- A team expands to the intersection of its members, enabled agents, and the current room's members. Disabled teams are not mentionable.
+- The longest team/agent candidate is evaluated before the `@everyone` keyword; only a standalone word-boundary `@everyone` whose length is not extended by a team/agent name selects the whole room. `@Everyone Crew` therefore addresses the team, while `@everyone` and `@everyone status` remain the keyword.
+- A matched target that is disabled or outside the room consumes the token, contributes zero recipients, and never falls through to the keyword or a shorter name. This includes disabled `Everyone Crew` and `Everyone Bot` names.
+- An enabled team expands to the intersection of its members, enabled agents, and the current room's members.
 - Explicit agent mentions and team expansions are deduplicated while preserving first-selected order.
 - A team with zero enabled room members is still consumed but contributes no recipients; the message posts without execution.
-- `@everyone` keeps its existing room-member meaning and consumes no team.
+- `@everyone` keeps its existing room-member meaning and consumes no team. A bare keyword still wins over an exact same-length candidate such as an agent named `Everyone`.
 - The existing six-recipient cap applies after expansion and deduplication; exceeding it returns the existing actionable `409` and starts no work.
 - Team `teamId` is recorded on executions created by that request. If multiple teams are mentioned, the first mentioned team that contains an agent annotates that agent's execution.
 
@@ -189,7 +191,7 @@ An agent reply may carry explicit line-start directives:
 
 | Slice | Requirements | Contents | Exit evidence |
 |---|---|---|---|
-| 1 | TEAM-01 | State v9 foundation, teams model/CRUD, name and mention validation, team expansion, team chips and management UI | Offline team CRUD/validation/mention/limits tests; UI desktop and 390 px; Linux `node:22` suite; check |
+| 1 | TEAM-01 | State v9 foundation, teams model/CRUD, name and mention validation, team expansion, team chips and management UI, review hardening (`@everyone`-prefixed/disabled names, retry provenance, control characters, row address) | Offline team CRUD/validation/mention/limits/retry tests; UI desktop and 390 px; Linux `node:22` suite; check |
 | 2 | TEAM-03 | Task creation on team mention, owner, derived status, deterministic synthesis, restart safety, task card | Scripted two-agent team task completes with one synthesis; restart preserves task state |
 | 3 | TEAM-02 | Directive parser/stripping, child executions, policy limits, warnings, parent/child UI | Scripted delegation within policy; over-policy stops before a model call |
 | 4 | TEAM-04 | Persisted per-task budget, charge-before-dispatch, forced-loop stop, existing `@everyone` behavior | Forced chain stops at exactly six turns with one warning |
@@ -204,14 +206,17 @@ Slice 1 offline:
 - Team create/list/update/delete; unknown IDs, empty members, absent lead, lead-not-member, overlong fields, and reserved `everyone` are rejected.
 - Case-insensitive duplicate team names and agent/team name collisions in both directions (create, rename agent, rename team).
 - Longest-name mention wins between overlapping team and agent names; team expansion is room-filtered, enabled-only, deduplicated with explicit mentions, and consumes punctuation correctly.
-- A team with zero enabled room members yields no recipients; a disabled team is not mentionable.
-- Executions started by a team mention carry `teamId`, `rootOriginId`, and `depth: 0`.
+- A team with zero enabled room members yields no recipients; disabled/out-of-room known names consume with zero recipients and never fall through to `@everyone`.
+- `@everyone`-prefixed team names resolve by longest match; disabled `Everyone Crew`/`Everyone Bot` consume without broadcasting.
+- Interior CR/control characters are rejected in team names and agent name/node identity.
+- Executions started by a team mention carry `teamId`, `rootOriginId`, and `depth: 0`; retry preserves root/parent/depth/delegator/task/team/prompt provenance.
 - A team expansion over six recipients returns `409` and creates no message or execution.
 - Removing a team lead disables the team; team state survives restart.
 
 Slice 1 UI:
 
 - Team chip appears only with an enabled room member, inserts the mention, and survives edit.
+- The team-row address control inserts the mention without throwing.
 - Team dialog create/edit/delete, lead/member checkboxes, viewport fit at desktop and 390 px.
 - No browser runtime exceptions or horizontal overflow.
 
