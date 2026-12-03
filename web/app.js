@@ -766,6 +766,149 @@ const DSH_PRESET = {
   env: { ELECTRON_RUN_AS_NODE: "1" },
 };
 
+let directoryTargetId = null;
+let directorySelectedPath = null;
+let directoryParentPath = null;
+let directoryLoadSerial = 0;
+
+function setDirectoryStatus(text, tone = "info") {
+  const status = document.querySelector("#directory-status");
+  status.textContent = text;
+  status.dataset.tone = tone;
+}
+
+function closeDirectoryPicker() {
+  const dialog = document.querySelector("#directory-dialog");
+  if (dialog.open) dialog.close();
+}
+
+function selectDirectoryEntry(button, path) {
+  directorySelectedPath = path;
+  for (const row of document.querySelectorAll("#directory-list .directory-entry")) {
+    row.setAttribute("aria-pressed", String(row === button));
+  }
+  setDirectoryStatus(`Selected ${button.querySelector(".directory-entry-name").textContent}.`);
+}
+
+function renderDirectory(data) {
+  const list = document.querySelector("#directory-list");
+  list.replaceChildren();
+  if (data.entries.length === 0) {
+    list.append(element("li", "directory-empty", "No subfolders here."));
+  } else {
+    for (const entry of data.entries) {
+      const item = element("li");
+      const button = element("button", "directory-entry");
+      button.type = "button";
+      button.dataset.path = entry.path;
+      button.setAttribute("aria-pressed", "false");
+      button.append(element("span", "directory-entry-mark", "DIR"));
+      button.append(element("span", "directory-entry-name", entry.name));
+      if (entry.symlink) button.append(element("span", "directory-entry-link", "LINK"));
+      button.addEventListener("click", () => selectDirectoryEntry(button, entry.path));
+      button.addEventListener("dblclick", () => { void loadDirectory(entry.path); });
+      button.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter") return;
+        event.preventDefault();
+        void loadDirectory(entry.path);
+      });
+      item.append(button);
+      list.append(item);
+    }
+  }
+  const count = data.entries.length;
+  setDirectoryStatus(data.truncated ? `Showing the first ${count} folders; more are available.` : `${count} folder${count === 1 ? "" : "s"}.`);
+}
+
+async function loadDirectory(pathValue, { quiet = false } = {}) {
+  const token = ++directoryLoadSerial;
+  const list = document.querySelector("#directory-list");
+  const use = document.querySelector("#directory-use");
+  const up = document.querySelector("#directory-up");
+  directorySelectedPath = null;
+  directoryParentPath = null;
+  use.disabled = true;
+  up.disabled = true;
+  list.replaceChildren();
+  setDirectoryStatus("Loading folders…");
+  try {
+    const data = await api(`/api/fs/dirs?path=${encodeURIComponent(pathValue)}`);
+    if (token !== directoryLoadSerial) return false;
+    const pathInput = document.querySelector("#directory-path");
+    pathInput.value = data.path;
+    pathInput.setSelectionRange(0, 0);
+    pathInput.scrollLeft = 0;
+    directoryParentPath = data.parent;
+    up.disabled = !data.parent;
+    directorySelectedPath = data.path;
+    use.disabled = false;
+    renderDirectory(data);
+    return true;
+  } catch (error) {
+    if (token !== directoryLoadSerial) return false;
+    use.disabled = true;
+    if (!quiet) setDirectoryStatus(error.message, "error");
+    return false;
+  }
+}
+
+async function openDirectoryPicker(targetId) {
+  const target = document.querySelector(`#${targetId}`);
+  const dialog = document.querySelector("#directory-dialog");
+  if (!target || !dialog) return;
+  directoryTargetId = targetId;
+  const pathInput = document.querySelector("#directory-path");
+  pathInput.value = target.value;
+  dialog.showModal();
+  pathInput.focus();
+  pathInput.setSelectionRange(0, 0);
+  const requested = target.value.trim();
+  const loaded = await loadDirectory(requested, { quiet: Boolean(requested) });
+  if (loaded || !requested || !dialog.open) return;
+  const fallback = await loadDirectory("");
+  if (fallback && dialog.open) setDirectoryStatus("Saved folder is unavailable; showing the repo root.", "notice");
+}
+
+function goDirectory() {
+  void loadDirectory(document.querySelector("#directory-path").value);
+}
+
+document.querySelectorAll("[data-directory-target]").forEach((button) => {
+  button.addEventListener("click", () => { void openDirectoryPicker(button.dataset.directoryTarget); });
+});
+document.querySelectorAll("[data-directory-cancel]").forEach((button) => {
+  button.addEventListener("click", closeDirectoryPicker);
+});
+document.querySelector("#directory-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  goDirectory();
+});
+document.querySelector("#directory-go").addEventListener("click", goDirectory);
+document.querySelector("#directory-up").addEventListener("click", () => {
+  if (directoryParentPath) void loadDirectory(directoryParentPath);
+});
+document.querySelectorAll("[data-directory-shortcut]").forEach((button) => {
+  const shortcuts = { repo: "", home: "~", runtime: "runtime" };
+  button.addEventListener("click", () => { void loadDirectory(shortcuts[button.dataset.directoryShortcut]); });
+});
+document.querySelector("#directory-use").addEventListener("click", () => {
+  if (!directoryTargetId || !directorySelectedPath) return;
+  const target = document.querySelector(`#${directoryTargetId}`);
+  target.value = directorySelectedPath;
+  closeDirectoryPicker();
+});
+document.querySelector("#directory-dialog").addEventListener("close", () => {
+  const dialog = document.querySelector("#directory-dialog");
+  // A close event can land after the picker is reopened; keep the new target.
+  if (dialog.open) return;
+  directoryLoadSerial += 1;
+  const target = directoryTargetId ? document.querySelector(`#${directoryTargetId}`) : null;
+  directoryTargetId = null;
+  directorySelectedPath = null;
+  directoryParentPath = null;
+  if (target) target.focus();
+});
+
 function openAgentDialog(agent = null) {
   const dialog = document.querySelector("#agent-dialog");
   const form = document.querySelector("#agent-form");

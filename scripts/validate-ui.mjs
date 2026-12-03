@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -13,6 +13,17 @@ await mkdir(validationState, { recursive: true });
 const attachmentFixture = join(validationState, "browser attachment.txt");
 const attachmentContent = "Browser attachment proof: bytes arrived separately from the prompt.\n";
 await writeFile(attachmentFixture, attachmentContent);
+const pickerBases = {
+  workspace: join(validationState, "picker-workspace"),
+  state: join(validationState, "picker-state"),
+  central: join(validationState, "picker-central"),
+};
+const pickerSelected = {};
+for (const [key, base] of Object.entries(pickerBases)) {
+  await mkdir(join(base, "child"), { recursive: true });
+  pickerSelected[key] = await realpath(join(base, "child"));
+  pickerBases[key] = await realpath(base);
+}
 const profile = await mkdtemp(join(tmpdir(), "qenbet-chrome-"));
 let dev;
 let chrome;
@@ -326,6 +337,56 @@ try {
 
   await cdp.evaluate(`document.querySelector('#add-agent-button').click()`);
   await cdp.wait(`document.querySelector('#agent-dialog').open`);
+
+  const pickerFields = [
+    ["agent-workspace", "workspace"],
+    ["agent-state", "state"],
+    ["agent-central-workspace", "central"],
+  ];
+  let pickerLists = true;
+  let pickerFocus = true;
+  let pickerSelectedAll = true;
+  for (const [fieldId, key] of pickerFields) {
+    await cdp.evaluate(`document.querySelector(${JSON.stringify(`#${fieldId}`)}).value = ${JSON.stringify(pickerBases[key])}`);
+    await cdp.evaluate(`document.querySelector(${JSON.stringify(`[data-directory-target="${fieldId}"]`)}).click()`);
+    await cdp.wait(`document.querySelector('#directory-dialog').open && document.querySelector('#directory-path').value === ${JSON.stringify(pickerBases[key])} && [...document.querySelectorAll('#directory-list .directory-entry')].some((entry) => entry.querySelector('.directory-entry-name')?.textContent === 'child')`);
+    const opened = await cdp.evaluate(`({
+      path: document.querySelector('#directory-path').value,
+      child: [...document.querySelectorAll('#directory-list .directory-entry')].some((entry) => entry.querySelector('.directory-entry-name')?.textContent === 'child'),
+      focused: document.querySelector('#directory-dialog').contains(document.activeElement),
+      fits: document.querySelector('#directory-dialog').getBoundingClientRect().right <= innerWidth && document.querySelector('#directory-dialog').getBoundingClientRect().left >= 0,
+      horizontalOverflow: document.documentElement.scrollWidth > innerWidth
+    })`);
+    if (!opened.path || !opened.child || !opened.fits || opened.horizontalOverflow) pickerLists = false;
+    if (!opened.focused) pickerFocus = false;
+    if (key === "workspace") await cdp.screenshot("directory-picker");
+    await cdp.evaluate(`[...document.querySelectorAll('#directory-list .directory-entry')].find((entry) => entry.querySelector('.directory-entry-name').textContent === 'child').click()`);
+    await cdp.evaluate(`document.querySelector('#directory-use').click()`);
+    await cdp.wait(`!document.querySelector('#directory-dialog').open`);
+    const selectedValue = await cdp.evaluate(`document.querySelector(${JSON.stringify(`#${fieldId}`)}).value`);
+    if (selectedValue !== pickerSelected[key]) pickerSelectedAll = false;
+  }
+
+  const sentinel = join(validationState, "picker-cancel-sentinel");
+  await cdp.evaluate(`document.querySelector('#agent-workspace').value = ${JSON.stringify(sentinel)}`);
+  await cdp.evaluate(`document.querySelector('[data-directory-target="agent-workspace"]').click()`);
+  await cdp.wait(`document.querySelector('#directory-dialog').open`);
+  await cdp.evaluate(`document.querySelector('[data-directory-cancel]:not(.icon-button)').click()`);
+  await cdp.wait(`!document.querySelector('#directory-dialog').open`);
+  const pickerCancel = await cdp.evaluate(`document.querySelector('#agent-workspace').value === ${JSON.stringify(sentinel)}`);
+
+  await cdp.evaluate(`document.querySelector('[data-directory-target="agent-workspace"]').click()`);
+  await cdp.wait(`document.querySelector('#directory-dialog').open`);
+  await cdp.evaluate(`(() => {
+    document.querySelector('#directory-path').value = ${JSON.stringify(pickerBases.workspace)};
+    document.querySelector('#directory-go').click();
+  })()`);
+  await cdp.wait(`document.querySelector('#directory-path').value === ${JSON.stringify(pickerBases.workspace)} && [...document.querySelectorAll('#directory-list .directory-entry')].some((entry) => entry.querySelector('.directory-entry-name')?.textContent === 'child')`);
+  await cdp.evaluate(`document.querySelector('#directory-use').click()`);
+  await cdp.wait(`!document.querySelector('#directory-dialog').open`);
+  const pickerTypedGo = await cdp.evaluate(`document.querySelector('#agent-workspace').value === ${JSON.stringify(pickerBases.workspace)}`);
+  const directoryPicker = { lists: pickerLists, focus: pickerFocus, selected: pickerSelectedAll, cancelPreserved: pickerCancel, typedGo: pickerTypedGo };
+
   await cdp.evaluate(`(() => {
     document.querySelector('#agent-name-input').value = 'Browser Helper';
     document.querySelector('#agent-node-input').value = 'mac-mini';
@@ -699,6 +760,19 @@ try {
   await cdp.evaluate(`document.querySelector('#agents-button').click(); document.querySelector('#add-agent-button').click()`);
   await cdp.wait(`document.querySelector('#agent-dialog').open`);
   const mobileLocalFields = await cdp.evaluate(`!document.querySelector('#local-agent-fields').hidden`);
+  await cdp.evaluate(`document.querySelector('#agent-central-workspace').value = ${JSON.stringify(pickerBases.central)}; document.querySelector('[data-directory-target="agent-central-workspace"]').click()`);
+  await cdp.wait(`document.querySelector('#directory-dialog').open && document.querySelector('#directory-path').value === ${JSON.stringify(pickerBases.central)}`);
+  const mobilePicker = await cdp.evaluate(`(() => {
+    const bounds = document.querySelector('#directory-dialog').getBoundingClientRect();
+    return {
+      fitsViewport: bounds.left >= 0 && bounds.right <= innerWidth,
+      listFits: document.querySelector('#directory-list').getBoundingClientRect().right <= innerWidth,
+      horizontalOverflow: document.documentElement.scrollWidth > innerWidth
+    };
+  })()`);
+  await cdp.screenshot("mobile-directory-picker");
+  await cdp.evaluate(`document.querySelector('[data-directory-cancel]:not(.icon-button)').click()`);
+  await cdp.wait(`!document.querySelector('#directory-dialog').open`);
   await cdp.evaluate(`(() => {
     document.querySelector('#agent-transport').value = 'local-acp';
     document.querySelector('#agent-transport').dispatchEvent(new Event('change'));
@@ -717,13 +791,14 @@ try {
     composer: parseFloat(getComputedStyle(document.querySelector('#message-input')).fontSize),
     field: parseFloat(getComputedStyle(document.querySelector('#agent-name-input')).fontSize)
   })`);
-  const report = { url, desktop, attachmentUi, generated, supervision, registered, disabled, removed, customAgent, roomScoped, roomReply, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, taskUi, budgetUi, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTask, mobileTeam, mobileForm, inputFont, runtimeExceptions: failures };
+  const report = { url, desktop, attachmentUi, generated, supervision, directoryPicker, registered, disabled, removed, customAgent, roomScoped, roomReply, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, taskUi, budgetUi, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTask, mobileTeam, mobileForm, mobilePicker, inputFont, runtimeExceptions: failures };
   await writeFile(join(artifacts, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
   console.log(JSON.stringify(report, null, 2));
   if (desktop.rooms !== 1 || desktop.agents !== 2 || !desktop.railVisible || !desktop.inspectorVisible || desktop.horizontalOverflow || !desktop.replyVisible) throw new Error("Desktop acceptance failed");
   if (!Object.values(attachmentUi).every(Boolean)) throw new Error("Browser attachment acceptance failed");
   if (!Object.values(supervision).every(Boolean)) throw new Error("Browser supervision acceptance failed");
   if (!registered || !disabled || !removed || !customAgent) throw new Error("Agent management acceptance failed");
+  if (!Object.values(directoryPicker).every(Boolean)) throw new Error(`Directory picker acceptance failed: ${JSON.stringify(directoryPicker)}`);
   if (roomScoped.rooms !== 2 || !roomScoped.mini || !roomScoped.dellExcluded || !roomReply || !Object.values(roomLifecycle).every(Boolean)) throw new Error("Room management acceptance failed");
   if (!Object.values(teamCreated).every(Boolean) || !teamAddressed || !teamRowAddressed || !Object.values(teamEdited).every(Boolean)) throw new Error("Team management acceptance failed");
   if (!Object.values(taskUi).every(Boolean)) throw new Error("Task card acceptance failed");
@@ -734,6 +809,7 @@ try {
   if (!mobileTask.fits || !mobileTask.rows || !mobileTask.child || !mobileTask.synthesis || !mobileTask.budget || !mobileTask.exhaustedBudget || mobileTask.horizontalOverflow) throw new Error("Mobile task acceptance failed");
   if (!mobileTeam.fitsViewport || !mobileTeam.optionsFit || !mobileTeam.chip || mobileTeam.horizontalOverflow) throw new Error("Mobile team acceptance failed");
   if (!mobileForm.fitsViewport || !mobileForm.singleColumn || !mobileForm.localFieldsVisible || !mobileForm.customFieldsVisible || !mobileForm.customFits) throw new Error("Mobile form acceptance failed");
+  if (!mobilePicker.fitsViewport || !mobilePicker.listFits || mobilePicker.horizontalOverflow) throw new Error("Mobile directory picker acceptance failed");
   if (inputFont.composer < 16 || inputFont.field < 16) throw new Error("Form controls must use at least 16px text");
   if (failures.length) throw new Error("Browser runtime exceptions occurred");
 } finally {

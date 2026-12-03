@@ -1,6 +1,7 @@
 import http from "node:http";
-import { readFile } from "node:fs/promises";
-import { dirname, extname, resolve } from "node:path";
+import { readdir, readFile, realpath, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Hub } from "./hub.mjs";
 import { processSnapshotStatus, readProcessSnapshot } from "./acp-client.mjs";
@@ -77,6 +78,73 @@ const body = async (request) => {
   return JSON.parse(text || "{}");
 };
 
+const DIRECTORY_LIST_LIMIT = 500;
+const directoryProblem = (message, status) => Object.assign(new Error(message), { status });
+const directoryFailure = (error) => {
+  switch (error?.code) {
+    case "ENOENT": return directoryProblem("Directory not found.", 404);
+    case "EACCES":
+    case "EPERM": return directoryProblem("Directory is not readable.", 403);
+    case "ENOTDIR": return directoryProblem("Path is not a directory.", 400);
+    case "ENAMETOOLONG":
+    case "ELOOP":
+    case "EINVAL": return directoryProblem("Directory path is invalid.", 400);
+    default: return directoryProblem("Directory could not be listed.", 500);
+  }
+};
+
+// Read-only local directory browsing for the agent path picker. Relative paths
+// resolve against the repository root; absolute paths are allowed. The caller
+// already enforces loopback-only Host/Origin/sec-fetch-site protections.
+async function listDirectories(input) {
+  if (typeof input !== "string") throw directoryProblem("Directory path is invalid.", 400);
+  if (input.includes("\0") || input.length > 4_096) throw directoryProblem("Directory path is invalid.", 400);
+  const expanded = input === "~" || input.startsWith("~/") ? `${homedir()}${input.slice(1)}` : input;
+  let target;
+  try {
+    target = await realpath(resolve(root, expanded));
+  } catch (error) {
+    throw directoryFailure(error);
+  }
+  let info;
+  try {
+    info = await stat(target);
+  } catch (error) {
+    throw directoryFailure(error);
+  }
+  if (!info.isDirectory()) throw directoryProblem("Path is not a directory.", 400);
+  let dirents;
+  try {
+    dirents = await readdir(target, { withFileTypes: true });
+  } catch (error) {
+    throw directoryFailure(error);
+  }
+  const candidates = dirents
+    .filter((dirent) => dirent.isDirectory() || dirent.isSymbolicLink())
+    .sort((left, right) => left.name.toLowerCase().localeCompare(right.name.toLowerCase()) || left.name.localeCompare(right.name));
+  const entries = [];
+  let truncated = false;
+  for (const dirent of candidates) {
+    let isDirectory = dirent.isDirectory();
+    const symlink = dirent.isSymbolicLink();
+    if (symlink) {
+      try {
+        isDirectory = (await stat(join(target, dirent.name))).isDirectory();
+      } catch {
+        isDirectory = false;
+      }
+    }
+    if (!isDirectory) continue;
+    if (entries.length >= DIRECTORY_LIST_LIMIT) {
+      truncated = true;
+      break;
+    }
+    entries.push({ name: dirent.name, path: join(target, dirent.name), ...(symlink ? { symlink: true } : {}) });
+  }
+  const parent = dirname(target);
+  return { path: target, parent: parent === target ? null : parent, entries, truncated };
+}
+
 const server = http.createServer(async (request, response) => {
   try {
     if (!request.headers.host) throw Object.assign(new Error("Host header is required."), { status: 403 });
@@ -97,6 +165,9 @@ const server = http.createServer(async (request, response) => {
     if (url.pathname === "/api/state" && request.method === "GET") return json(response, 200, hub.snapshot());
     if (url.pathname === "/api/health" && request.method === "GET") {
       return json(response, 200, { ok: true, product: "Qenbet", accounts: false, externalAnalytics: false, descendantCleanup: processSnapshotStatus() });
+    }
+    if (url.pathname === "/api/fs/dirs" && request.method === "GET") {
+      return json(response, 200, await listDirectories(url.searchParams.get("path") ?? ""));
     }
     const roomAttachmentMatch = url.pathname.match(/^\/api\/rooms\/([^/]+)\/attachments$/);
     if (roomAttachmentMatch && request.method === "POST") {
