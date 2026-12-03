@@ -1,6 +1,6 @@
 # M3 design — teams, tasks, delegation, and budget
 
-Status: **Slice 1 (TEAM-01) and Slice 2 (TEAM-03) implemented on `feat/m3-teams` and `feat/m3-tasks`.** TEAM-02 (delegation) and TEAM-04 (global budget) are designed here and remain planned. Slice 1 and Slice 2 move to Done only when the offline, UI, and Linux evidence recorded in `docs/requirements-matrix.md` passes; Slice 3–4 remain unimplemented.
+Status: **Slice 1 (TEAM-01, final at `1204b14`) and Slice 2 (TEAM-03 at `eab2567`) implemented.** TEAM-02 (delegation) and TEAM-04 (global budget) are designed here and remain planned. Slice 1 and Slice 2 move to Done only when the offline, UI, and Linux evidence recorded in `docs/requirements-matrix.md` passes; Slice 3–4 remain unimplemented.
 
 ## Scope and M3 exit gate
 
