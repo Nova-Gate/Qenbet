@@ -128,6 +128,11 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .task-badge { font-family: var(--mono); font-size: 8px; font-weight: 750; letter-spacing: .08em; background: var(--lavender); border: 1px solid var(--navy); padding: 2px 6px; }
 .task-team { font-size: 14px; font-weight: 750; }
 .task-meta { margin-top: 6px; color: var(--muted); font-family: var(--mono); font-size: 9px; line-height: 1.5; overflow-wrap: anywhere; }
+.task-budget { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-top: 7px; min-width: 0; font-family: var(--mono); font-size: 9px; line-height: 1.5; overflow-wrap: anywhere; }
+.task-budget-label { color: var(--muted); font-weight: 750; letter-spacing: .08em; }
+.task-budget-usage { padding: 2px 6px; border: 1px solid var(--navy); background: var(--light-yellow); }
+.task-budget-exhausted .task-budget-usage { background: var(--pink); }
+.task-budget-warning { font-weight: 700; }
 .task-roots { list-style: none; display: grid; gap: 6px; margin: 10px 0 0; padding: 0; }
 .task-root { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; border-top: 1px solid var(--line); padding-top: 7px; min-width: 0; }
 .task-root-child { margin-left: 16px; padding-left: 10px; border-left: 2px solid var(--lavender); }

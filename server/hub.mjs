@@ -214,22 +214,32 @@ export class Hub {
         memberIds: Array.isArray(team.memberIds) ? [...new Set(team.memberIds.filter((id) => typeof id === "string"))] : [],
         enabled: team.enabled !== false,
       }));
+    const savedExecutions = Array.isArray(saved?.executions) ? saved.executions : [];
     const tasks = (Array.isArray(saved?.tasks) ? saved.tasks : [])
       .filter((task) => task && typeof task === "object" && typeof task.id === "string")
-      .map((task) => ({
-        id: task.id,
-        roomId: typeof task.roomId === "string" ? task.roomId : "army",
-        originId: typeof task.originId === "string" ? task.originId : null,
-        teamId: typeof task.teamId === "string" ? task.teamId : null,
-        teamName: typeof task.teamName === "string" ? task.teamName : "",
-        ownerAgentId: typeof task.ownerAgentId === "string" ? task.ownerAgentId : null,
-        status: typeof task.status === "string" ? task.status : "queued",
-        rootExecutionIds: Array.isArray(task.rootExecutionIds) ? task.rootExecutionIds.filter((id) => typeof id === "string") : [],
-        synthesisMessageId: typeof task.synthesisMessageId === "string" ? task.synthesisMessageId : null,
-        createdAt: task.createdAt ?? null,
-        updatedAt: task.updatedAt ?? null,
-        completedAt: task.completedAt ?? null,
-      }));
+      .map((task) => {
+        const rootExecutionIds = Array.isArray(task.rootExecutionIds) ? task.rootExecutionIds.filter((id) => typeof id === "string") : [];
+        // State v9 gained a per-task turn budget. Older tasks derive the charge
+        // from their persisted executions once; later loads preserve it, so a
+        // restart never re-charges an already-counted turn.
+        const derivedTurns = savedExecutions.filter((execution) => execution && (execution.taskId === task.id || rootExecutionIds.includes(execution.id)) && !execution.retryOf).length;
+        return {
+          id: task.id,
+          roomId: typeof task.roomId === "string" ? task.roomId : "army",
+          originId: typeof task.originId === "string" ? task.originId : null,
+          teamId: typeof task.teamId === "string" ? task.teamId : null,
+          teamName: typeof task.teamName === "string" ? task.teamName : "",
+          ownerAgentId: typeof task.ownerAgentId === "string" ? task.ownerAgentId : null,
+          status: typeof task.status === "string" ? task.status : "queued",
+          rootExecutionIds,
+          synthesisMessageId: typeof task.synthesisMessageId === "string" ? task.synthesisMessageId : null,
+          turnsUsed: Number.isInteger(task.turnsUsed) && task.turnsUsed >= 0 ? task.turnsUsed : derivedTurns,
+          maxTurns: Number.isInteger(task.maxTurns) && task.maxTurns > 0 ? task.maxTurns : MAX_TASK_TURNS,
+          createdAt: task.createdAt ?? null,
+          updatedAt: task.updatedAt ?? null,
+          completedAt: task.completedAt ?? null,
+        };
+      });
     const recoveredAt = new Date().toISOString();
     const executions = (saved?.executions ?? []).map((execution) => {
       // State v9 adds optional delegation/team provenance. Older executions
@@ -635,6 +645,8 @@ export class Hub {
 
   refreshTask(task, { synthesize = true } = {}) {
     const at = new Date().toISOString();
+    task.turnsUsed = this.taskTurnsUsed(task);
+    task.maxTurns = this.taskTurnLimit(task);
     task.status = this.deriveTaskStatus(task);
     task.updatedAt = at;
     if (this.allTaskExecutionsTerminal(task)) {
@@ -681,6 +693,8 @@ export class Hub {
       status: "queued",
       rootExecutionIds: executions.map((execution) => execution.id),
       synthesisMessageId: null,
+      turnsUsed: executions.length,
+      maxTurns: MAX_TASK_TURNS,
       createdAt: at,
       updatedAt: at,
       completedAt: null,
@@ -695,6 +709,21 @@ export class Hub {
       if (direct) return direct;
     }
     return (this.state.tasks ?? []).find((task) => (task.rootExecutionIds ?? []).includes(execution.id)) ?? null;
+  }
+
+  taskTurnLimit(task) {
+    return Number.isInteger(task.maxTurns) && task.maxTurns > 0 ? task.maxTurns : MAX_TASK_TURNS;
+  }
+
+  taskTurnsUsed(task) {
+    if (Number.isInteger(task.turnsUsed) && task.turnsUsed >= 0) return task.turnsUsed;
+    // Migration fallback for a task created before the budget was persisted:
+    // a retry re-runs an already-charged turn and is not a new turn.
+    return this.taskExecutions(task).filter((execution) => !execution.retryOf).length;
+  }
+
+  taskRemainingTurns(task) {
+    return Math.max(0, this.taskTurnLimit(task) - this.taskTurnsUsed(task));
   }
 
   delegationChain(execution) {
@@ -747,6 +776,8 @@ export class Hub {
     const acceptedTargets = new Set();
     const task = this.taskForExecution(execution);
     if (task && !execution.taskId) execution.taskId = task.id;
+    let turnsUsed = task ? this.taskTurnsUsed(task) : this.delegationTurnCount(execution);
+    const turnLimit = task ? this.taskTurnLimit(task) : MAX_TASK_TURNS;
     const room = (this.state.rooms ?? []).find((candidate) => candidate.id === execution.roomId) ?? null;
     for (const [index, line] of lines.entries()) {
       const match = DELEGATION_DIRECTIVE.exec(line);
@@ -771,8 +802,8 @@ export class Hub {
         reject(`fan-out limit of ${MAX_DELEGATION_FANOUT} children reached`);
         continue;
       }
-      if (this.delegationTurnCount(execution) >= MAX_TASK_TURNS) {
-        reject(`task turn limit of ${MAX_TASK_TURNS} reached`);
+      if (turnsUsed >= turnLimit) {
+        reject(`task turn limit of ${turnLimit} reached (${turnsUsed}/${turnLimit} turns used)`);
         continue;
       }
       const target = this.resolveDelegationTarget(targetName, room);
@@ -816,6 +847,8 @@ export class Hub {
         history: [{ from: null, to: "queued", at }],
       };
       this.state.executions.push(child);
+      if (task) task.turnsUsed = turnsUsed + 1;
+      turnsUsed += 1;
       accepted.push(child);
       acceptedTargets.add(target.agent.id);
       acceptedLines.add(index);

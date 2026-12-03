@@ -529,6 +529,7 @@ try {
     }),
   });
   if (!helperResponse.ok) throw new Error(`Helper agent creation failed: ${helperResponse.status}`);
+  const helper = await helperResponse.json();
   await cdp.wait(`document.querySelector('#agent-list').textContent.includes('Helper Fake')`);
 
   await cdp.evaluate(`(() => {
@@ -550,10 +551,64 @@ try {
       warning: [...document.querySelectorAll('.message-system')].some((node) => node.textContent.includes('Delegation warnings') && node.textContent.includes('@Ghost')),
       nestedExecution: Boolean(document.querySelector('.execution-children .execution-card')),
       synthesis: card.querySelector('.task-synthesis-text')?.textContent.includes('Mini Fake: completed') && card.querySelector('.task-synthesis-text')?.textContent.includes('↳ Helper Fake: completed'),
+      budget: card.querySelector('.task-budget-usage')?.textContent === '2/6 TURNS',
+      budgetReady: card.dataset.budgetExhausted === 'false' && !card.querySelector('.task-budget-warning'),
       fitsViewport: card.getBoundingClientRect().right <= innerWidth && card.getBoundingClientRect().left >= 0
     };
   })()`);
   await cdp.screenshot("desktop-task");
+
+  const budgetMembers = ["mini-fake", "dell-fake", helper.id];
+  for (const [name, id] of [["Dev", "dev"], ["Echo", "echo"], ["Foxtrot", "foxtrot"]]) {
+    const created = await fetch(new URL('/api/agents', url), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: `${name} Fake`,
+        nodeId: 'mac-mini',
+        transport: 'local-fake',
+        workspace: `runtime/ui-validation/${id}-workspace`,
+        state: `runtime/ui-validation/${id}-state`,
+        centralWorkspace: `runtime/ui-validation/${id}-central`,
+        color: 'yellow',
+        enabled: true,
+      }),
+    });
+    if (!created.ok) throw new Error(`Budget agent creation failed: ${created.status}`);
+    budgetMembers.push((await created.json()).id);
+  }
+  const budgetTeamResponse = await fetch(new URL('/api/teams', url), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Budget Squad',
+      purpose: 'Six-turn budget acceptance',
+      leadAgentId: 'mini-fake',
+      memberIds: budgetMembers,
+    }),
+  });
+  if (!budgetTeamResponse.ok) throw new Error(`Budget team creation failed: ${budgetTeamResponse.status}`);
+  await cdp.wait(`document.querySelector('#mention-row').textContent.includes('@Budget Squad')`);
+  await cdp.evaluate(`(() => {
+    document.querySelector('#message-input').value = '@Budget Squad six turn budget proof';
+    document.querySelector('#composer').requestSubmit();
+  })()`);
+  await cdp.wait(`document.querySelector('.task-card[data-budget-exhausted="true"] .task-synthesis-text')`);
+  const budgetUi = await cdp.evaluate(`(() => {
+    const card = document.querySelector('.task-card[data-budget-exhausted="true"]');
+    const bounds = card.getBoundingClientRect();
+    return {
+      usage: card.querySelector('.task-budget-usage')?.textContent === '6/6 TURNS',
+      exhausted: card.dataset.turnsUsed === '6' && card.dataset.maxTurns === '6',
+      warning: card.querySelector('.task-budget-warning')?.textContent.includes('BUDGET EXHAUSTED'),
+      rows: card.querySelectorAll('.task-root').length === 6,
+      synthesis: card.querySelector('.task-synthesis-text')?.textContent.includes('Task synthesis'),
+      fitsViewport: bounds.left >= 0 && bounds.right <= innerWidth,
+      horizontalOverflow: document.documentElement.scrollWidth > innerWidth
+    };
+  })()`);
+  await cdp.evaluate(`document.querySelector('.task-card[data-budget-exhausted="true"]').scrollIntoView({ block: 'center' })`);
+  await cdp.screenshot("desktop-budget");
 
   await cdp.evaluate(`(() => {
     document.querySelector('#message-input').value = '@Mini Fake approval mobile decision';
@@ -615,15 +670,21 @@ try {
     const card = document.querySelector('.task-card');
     card.scrollIntoView({ block: 'center' });
     const bounds = card.getBoundingClientRect();
+    const exhausted = document.querySelector('.task-card[data-budget-exhausted="true"]');
+    const exhaustedBounds = exhausted.getBoundingClientRect();
     return {
       fits: bounds.left >= 0 && bounds.right <= innerWidth,
       rows: card.querySelectorAll('.task-root').length === 2,
       child: Boolean(card.querySelector('.task-root[data-depth="1"]')),
       synthesis: card.querySelector('.task-synthesis-text')?.textContent.includes('↳ Helper Fake: completed'),
+      budget: card.querySelector('.task-budget-usage')?.textContent === '2/6 TURNS',
+      exhaustedBudget: exhaustedBounds.left >= 0 && exhaustedBounds.right <= innerWidth && exhausted.querySelector('.task-budget-usage')?.textContent === '6/6 TURNS' && exhausted.querySelector('.task-budget-warning')?.textContent.includes('BUDGET EXHAUSTED'),
       horizontalOverflow: document.documentElement.scrollWidth > innerWidth
     };
   })()`);
   await cdp.screenshot("mobile-task");
+  await cdp.evaluate(`document.querySelector('.task-card[data-budget-exhausted="true"]').scrollIntoView({ block: 'center' })`);
+  await cdp.screenshot("mobile-budget");
   await cdp.evaluate(`[...document.querySelectorAll('.mention-chip')].find((button) => button.textContent === '@Dell Fake').click()`);
   const mobile = await cdp.evaluate(`({
     width: innerWidth,
@@ -656,7 +717,7 @@ try {
     composer: parseFloat(getComputedStyle(document.querySelector('#message-input')).fontSize),
     field: parseFloat(getComputedStyle(document.querySelector('#agent-name-input')).fontSize)
   })`);
-  const report = { url, desktop, attachmentUi, generated, supervision, registered, disabled, removed, customAgent, roomScoped, roomReply, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, taskUi, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTask, mobileTeam, mobileForm, inputFont, runtimeExceptions: failures };
+  const report = { url, desktop, attachmentUi, generated, supervision, registered, disabled, removed, customAgent, roomScoped, roomReply, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, taskUi, budgetUi, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTask, mobileTeam, mobileForm, inputFont, runtimeExceptions: failures };
   await writeFile(join(artifacts, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
   console.log(JSON.stringify(report, null, 2));
   if (desktop.rooms !== 1 || desktop.agents !== 2 || !desktop.railVisible || !desktop.inspectorVisible || desktop.horizontalOverflow || !desktop.replyVisible) throw new Error("Desktop acceptance failed");
@@ -666,10 +727,11 @@ try {
   if (roomScoped.rooms !== 2 || !roomScoped.mini || !roomScoped.dellExcluded || !roomReply || !Object.values(roomLifecycle).every(Boolean)) throw new Error("Room management acceptance failed");
   if (!Object.values(teamCreated).every(Boolean) || !teamAddressed || !teamRowAddressed || !Object.values(teamEdited).every(Boolean)) throw new Error("Team management acceptance failed");
   if (!Object.values(taskUi).every(Boolean)) throw new Error("Task card acceptance failed");
+  if (!budgetUi.usage || !budgetUi.exhausted || !budgetUi.warning || !budgetUi.rows || !budgetUi.synthesis || !budgetUi.fitsViewport || budgetUi.horizontalOverflow) throw new Error("Task budget acceptance failed");
   if (!drawer.inspectorOpen || !drawer.backdropVisible || drawer.horizontalOverflow) throw new Error("Mobile drawer acceptance failed");
   if (!mobile.railHidden || !mobile.inspectorClosed || !mobile.armySelected || !mobile.addressed || mobile.horizontalOverflow) throw new Error("Mobile acceptance failed");
   if (!mobileApproval || !mobileQuestion || !mobileProgress || !mobileAttachment || !mobileGenerated) throw new Error("Mobile interaction acceptance failed");
-  if (!mobileTask.fits || !mobileTask.rows || !mobileTask.child || !mobileTask.synthesis || mobileTask.horizontalOverflow) throw new Error("Mobile task acceptance failed");
+  if (!mobileTask.fits || !mobileTask.rows || !mobileTask.child || !mobileTask.synthesis || !mobileTask.budget || !mobileTask.exhaustedBudget || mobileTask.horizontalOverflow) throw new Error("Mobile task acceptance failed");
   if (!mobileTeam.fitsViewport || !mobileTeam.optionsFit || !mobileTeam.chip || mobileTeam.horizontalOverflow) throw new Error("Mobile team acceptance failed");
   if (!mobileForm.fitsViewport || !mobileForm.singleColumn || !mobileForm.localFieldsVisible || !mobileForm.customFieldsVisible || !mobileForm.customFits) throw new Error("Mobile form acceptance failed");
   if (inputFont.composer < 16 || inputFont.field < 16) throw new Error("Form controls must use at least 16px text");

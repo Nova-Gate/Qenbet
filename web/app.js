@@ -630,6 +630,20 @@ function taskCard(task) {
     .sort((left, right) => (left.depth ?? 0) - (right.depth ?? 0) || (left.createdAt ?? "").localeCompare(right.createdAt ?? ""));
   const count = executions.length;
   card.append(element("div", "task-meta", `OWNER ${owner?.name ?? task.ownerAgentId ?? "UNASSIGNED"} · ${count} EXECUTION${count === 1 ? "" : "S"}`));
+  const turnsUsed = Number.isInteger(task.turnsUsed) ? task.turnsUsed : count;
+  const maxTurns = Number.isInteger(task.maxTurns) && task.maxTurns > 0 ? task.maxTurns : 6;
+  const exhausted = turnsUsed >= maxTurns;
+  card.dataset.turnsUsed = String(turnsUsed);
+  card.dataset.maxTurns = String(maxTurns);
+  card.dataset.budgetExhausted = String(exhausted);
+  const budget = element("div", `task-budget${exhausted ? " task-budget-exhausted" : ""}`);
+  budget.setAttribute("aria-label", `Task budget ${turnsUsed} of ${maxTurns} turns used${exhausted ? ", exhausted" : ""}`);
+  budget.append(
+    element("span", "task-budget-label", "BUDGET"),
+    element("span", "task-budget-usage", `${turnsUsed}/${maxTurns} TURNS`),
+  );
+  if (exhausted) budget.append(element("span", "task-budget-warning", "BUDGET EXHAUSTED · further delegation is blocked"));
+  card.append(budget);
   const roots = element("ul", "task-roots");
   for (const execution of executions) roots.append(taskExecutionRow(execution.id));
   card.append(roots);
