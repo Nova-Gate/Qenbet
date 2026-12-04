@@ -19,6 +19,8 @@ let toastTimer;
 let firstRender = true;
 let selectedAttachments = [];
 let sending = false;
+const roomDrafts = new Map();
+const questionDrafts = new Map();
 
 function showToast(text) {
   toast.textContent = text;
@@ -188,6 +190,29 @@ function initials(name) {
   return name.split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase();
 }
 
+function saveComposerDraft() {
+  if (input.value) roomDrafts.set(currentRoomId, input.value);
+  else roomDrafts.delete(currentRoomId);
+}
+
+function restoreComposerDraft() {
+  input.value = roomDrafts.get(currentRoomId) ?? "";
+  input.style.height = "auto";
+  if (input.value) input.style.height = `${Math.min(input.scrollHeight, 140)}px`;
+}
+
+function switchRoom(roomId) {
+  if (roomId !== currentRoomId) {
+    saveComposerDraft();
+    currentRoomId = roomId;
+    try { localStorage.setItem("qenbet.room", roomId); } catch {}
+    restoreComposerDraft();
+  }
+  firstRender = true;
+  renderAll();
+  closeDrawers();
+}
+
 function renderRooms() {
   document.querySelector("#room-count").textContent = String(state.rooms.length).padStart(2, "0");
   roomList.replaceChildren();
@@ -206,13 +231,7 @@ function renderRooms() {
       row.append(element("span", "room-badge", String(pending)));
       row.setAttribute("aria-label", `Open ${room.name} room, ${pending} pending decision${pending === 1 ? "" : "s"}`);
     }
-    row.addEventListener("click", () => {
-      currentRoomId = room.id;
-      try { localStorage.setItem("qenbet.room", room.id); } catch {}
-      firstRender = true;
-      renderAll();
-      closeDrawers();
-    });
+    row.addEventListener("click", () => switchRoom(room.id));
     roomList.append(row);
   }
 }
@@ -656,8 +675,62 @@ function taskCard(task) {
   return card;
 }
 
+function harvestQuestionDrafts() {
+  for (const card of messagesElement.querySelectorAll('.approval-card[data-kind="question"][data-status="pending"]')) {
+    const form = card.querySelector(".approval-question");
+    if (!form) continue;
+    const draft = { values: {}, focus: null, selectionStart: null, selectionEnd: null };
+    for (const control of form.querySelectorAll("[data-question-field]")) {
+      const key = control.dataset.questionField;
+      if (!key) continue;
+      if (control.multiple) draft.values[key] = [...control.selectedOptions].map((option) => option.value);
+      else if (control.type === "checkbox") draft.values[key] = control.checked;
+      else draft.values[key] = control.value;
+      if (document.activeElement === control) {
+        draft.focus = key;
+        if (typeof control.selectionStart === "number") {
+          draft.selectionStart = control.selectionStart;
+          draft.selectionEnd = control.selectionEnd;
+        }
+      }
+    }
+    questionDrafts.set(card.dataset.approvalId, draft);
+  }
+  const pending = new Set(state.approvals
+    .filter((approval) => approval.status === "pending" && approval.kind === "question")
+    .map((approval) => approval.id));
+  for (const id of questionDrafts.keys()) if (!pending.has(id)) questionDrafts.delete(id);
+}
+
+function restoreQuestionDrafts() {
+  let focusTarget = null;
+  for (const card of messagesElement.querySelectorAll('.approval-card[data-kind="question"][data-status="pending"]')) {
+    const draft = questionDrafts.get(card.dataset.approvalId);
+    const form = card.querySelector(".approval-question");
+    if (!draft || !form) continue;
+    for (const control of form.querySelectorAll("[data-question-field]")) {
+      const key = control.dataset.questionField;
+      if (!Object.hasOwn(draft.values, key)) continue;
+      const value = draft.values[key];
+      if (control.multiple) {
+        const selected = new Set(Array.isArray(value) ? value : []);
+        for (const option of control.options) option.selected = selected.has(option.value);
+      } else if (control.type === "checkbox") control.checked = Boolean(value);
+      else control.value = value;
+      if (draft.focus === key) focusTarget = { control, start: draft.selectionStart, end: draft.selectionEnd };
+    }
+  }
+  if (focusTarget) {
+    focusTarget.control.focus({ preventScroll: true });
+    if (focusTarget.start !== null) {
+      try { focusTarget.control.setSelectionRange(focusTarget.start, focusTarget.end); } catch {}
+    }
+  }
+}
+
 function renderMessages() {
   const nearBottom = messagesElement.scrollHeight - messagesElement.scrollTop - messagesElement.clientHeight < 160;
+  harvestQuestionDrafts();
   revokeGeneratedObjectUrls();
   messagesElement.replaceChildren();
   const visible = state.messages.filter((message) => message.roomId === currentRoomId);
@@ -701,6 +774,7 @@ function renderMessages() {
     row.append(content);
     messagesElement.append(row);
   }
+  restoreQuestionDrafts();
   if (firstRender || nearBottom) messagesElement.scrollTop = messagesElement.scrollHeight;
   firstRender = false;
 }
@@ -929,7 +1003,7 @@ function openAgentDialog(agent = null) {
   document.querySelector("#agent-command").value = agent?.command ?? "";
   document.querySelector("#agent-acp-args").value = formatArguments(agent?.args ?? []);
   renderEnvironment(agent?.env ?? {});
-  document.querySelector("#agent-central-workspace").value = agent?.centralWorkspace ?? "runtime/hub/central";
+  document.querySelector("#agent-central-workspace").value = agent?.centralWorkspace ?? "";
   document.querySelector("#agent-color").value = agent?.color ?? "yellow";
   document.querySelector("#agent-enabled").checked = agent?.enabled ?? true;
   document.querySelector("#remove-agent-button").hidden = !agent;
@@ -1083,7 +1157,12 @@ function updateCountdowns() {
     const remaining = new Date(node.dataset.expiresAt).getTime() - Date.now();
     if (!Number.isFinite(remaining)) continue;
     if (remaining <= 0) {
-      node.textContent = "DECISION DEADLINE PASSED";
+      node.textContent = "DECISION DEADLINE PASSED · AWAITING HUB";
+      const card = node.closest(".approval-card");
+      if (card) {
+        card.dataset.deadline = "passed";
+        for (const control of card.querySelectorAll(".approval-question [data-question-field], .approval-options button")) control.disabled = true;
+      }
       continue;
     }
     const minutes = Math.floor(remaining / 60_000);
@@ -1096,9 +1175,12 @@ setInterval(updateCountdowns, 1_000);
 async function refresh() {
   try {
     state = await api("/api/state");
+    const roomIds = new Set(state.rooms.map((room) => room.id));
+    for (const id of roomDrafts.keys()) if (!roomIds.has(id)) roomDrafts.delete(id);
     if (!state.rooms.some((room) => room.id === currentRoomId)) {
       currentRoomId = state.rooms[0]?.id ?? "army";
       selectedAttachments = [];
+      restoreComposerDraft();
     }
     renderAll();
     updateCountdowns();
@@ -1115,6 +1197,7 @@ composer.addEventListener("submit", async (event) => {
     showToast("Wait for every attachment to upload successfully, or remove the failed file.");
     return;
   }
+  const roomId = currentRoomId;
   sending = true;
   updateComposerState();
   try {
@@ -1123,13 +1206,16 @@ composer.addEventListener("submit", async (event) => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         text,
-        roomId: currentRoomId,
+        roomId,
         clientMessageId: crypto.randomUUID(),
         attachmentIds: selectedAttachments.map((attachment) => attachment.attachment.id),
       }),
     });
-    input.value = "";
-    input.style.height = "auto";
+    roomDrafts.delete(roomId);
+    if (currentRoomId === roomId) {
+      input.value = "";
+      input.style.height = "auto";
+    }
     selectedAttachments = [];
     await refresh();
     if (result.recipients.length === 0) showToast("Message posted. Mention an enabled room member or @everyone to start execution.");
@@ -1229,8 +1315,10 @@ document.querySelector("#room-form").addEventListener("submit", async (event) =>
       body: JSON.stringify(payload),
     });
     document.querySelector("#room-dialog").close();
+    saveComposerDraft();
     currentRoomId = updated.id;
     try { localStorage.setItem("qenbet.room", updated.id); } catch {}
+    restoreComposerDraft();
     firstRender = true;
     await refresh();
     showToast(id ? "Room updated." : "Room created.");
@@ -1245,8 +1333,10 @@ document.querySelector("#delete-room-button").addEventListener("click", async ()
   try {
     await api(`/api/rooms/${encodeURIComponent(id)}?confirm=delete-history`, { method: "DELETE" });
     document.querySelector("#room-dialog").close();
+    roomDrafts.delete(id);
     currentRoomId = "army";
     try { localStorage.setItem("qenbet.room", "army"); } catch {}
+    restoreComposerDraft();
     firstRender = true;
     await refresh();
     showToast("Room and its history deleted.");
@@ -1301,6 +1391,7 @@ function updateTransportFields() {
   const local = transport === "local-fake";
   const acp = transport === "local-acp";
   const remote = transport === "remote-acp";
+  const acpWorkspace = acp || remote;
   const command = acp;
   document.querySelector("#local-agent-fields").hidden = !local;
   document.querySelector("#harness-command-fields").hidden = !command;
@@ -1311,18 +1402,34 @@ function updateTransportFields() {
   document.querySelector("#agent-workspace").required = local;
   document.querySelector("#agent-state").required = local;
   document.querySelector("#agent-command").required = command;
-  document.querySelector("#agent-central-workspace").required = acp;
   document.querySelector("#agent-config").required = remote;
+  document.querySelector("#central-workspace-fields").hidden = !acpWorkspace;
+  document.querySelector("#agent-central-workspace").required = acpWorkspace;
   document.querySelector("#command-label").textContent = "Command";
   document.querySelector("#agent-command").placeholder = "/path/to/harness or name on PATH";
-  document.querySelector("#central-workspace-label").textContent = acp ? "ACP workspace" : "Central workspace";
+  document.querySelector("#central-workspace-label").textContent = acpWorkspace ? "ACP workspace" : "Central workspace";
+  document.querySelector('#central-workspace-fields [data-directory-target="agent-central-workspace"]')
+    .setAttribute("aria-label", acpWorkspace ? "Browse for ACP workspace" : "Browse for central workspace");
   if (!document.querySelector("#agent-id").value && local && !document.querySelector("#agent-workspace").value) {
     const suffix = crypto.randomUUID().slice(0, 8);
     document.querySelector("#agent-workspace").value = `runtime/hub/agents/${suffix}-workspace`;
     document.querySelector("#agent-state").value = `runtime/hub/agents/${suffix}-state`;
-    document.querySelector("#agent-central-workspace").value = `runtime/hub/agents/${suffix}-central`;
   }
   updateArgumentsPreview();
+}
+function generatedAcpWorkspace() {
+  const slug = document.querySelector("#agent-name-input").value.trim().toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "agent";
+  const id = document.querySelector("#agent-id").value;
+  const used = new Set((state.agents ?? [])
+    .filter((agent) => agent.id !== id)
+    .map((agent) => typeof agent.centralWorkspace === "string" ? agent.centralWorkspace.trim() : "")
+    .filter(Boolean));
+  let candidate = `runtime/hub/agents/${slug}-acp`;
+  for (let suffix = 2; used.has(candidate); suffix += 1) {
+    candidate = `runtime/hub/agents/${slug}-${suffix}-acp`;
+  }
+  return candidate;
 }
 function applyDshPreset() {
   document.querySelector("#agent-transport").value = "local-acp";
@@ -1339,15 +1446,12 @@ function applyDshPreset() {
   }
   if (!document.querySelector("#agent-name-input").value.trim()) document.querySelector("#agent-name-input").value = "DeepSeek Harness";
   if (!document.querySelector("#agent-node-input").value.trim()) document.querySelector("#agent-node-input").value = "mac-mini";
+  if (!document.querySelector("#agent-central-workspace").value.trim()) {
+    document.querySelector("#agent-central-workspace").value = generatedAcpWorkspace();
+  }
   updateArgumentsPreview();
 }
-document.querySelector("#agent-transport").addEventListener("change", () => {
-  const transport = document.querySelector("#agent-transport").value;
-  if (!document.querySelector("#agent-id").value && transport === "local-acp") {
-    document.querySelector("#agent-central-workspace").value = "";
-  }
-  updateTransportFields();
-});
+document.querySelector("#agent-transport").addEventListener("change", () => updateTransportFields());
 function updateArgumentsPreview() {
   const field = document.querySelector("#agent-acp-args");
   const preview = document.querySelector("#acp-args-preview");

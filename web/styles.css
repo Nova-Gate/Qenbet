@@ -43,6 +43,8 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .control-list div { display: flex; justify-content: space-between; gap: 8px; }
 .control-list dt { color: var(--muted); }
 .control-list dd { margin: 0; text-align: right; }
+.rail-guide { display: block; margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); font-family: var(--mono); font-size: 10px; font-weight: 650; letter-spacing: .04em; color: var(--navy); text-decoration: none; }
+.rail-guide:hover { text-decoration: underline; text-decoration-color: var(--pink); text-decoration-thickness: 3px; }
 .rail-foot { margin-top: auto; padding-top: 24px; display: flex; align-items: center; gap: 8px; }
 .status-dot { display: inline-block; flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; background: var(--yellow); border: 1px solid var(--navy); }
 .conversation { display: flex; flex-direction: column; min-width: 0; min-height: 0; }

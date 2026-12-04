@@ -167,6 +167,19 @@ ol, ul { padding: 0; }
   text-transform: uppercase;
 }
 .nav-copy:hover { background: var(--yellow); }
+.back-to-app {
+  flex: 0 0 auto;
+  align-self: center;
+  padding: 7px 9px;
+  border: 1px solid var(--navy);
+  color: var(--navy);
+  font: 600 9px/1 var(--mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.back-to-app:hover { background: var(--yellow); }
 
 /* Layout */
 main { display: block; }

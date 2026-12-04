@@ -30,6 +30,7 @@
         <div><dt>Account</dt><dd>Not required</dd></div>
         <div><dt>Telemetry</dt><dd>None</dd></div>
       </dl>
+      <a class="rail-guide" href="/ontology.html">Read the field guide →</a>
       <div class="rail-foot">
         <span class="status-dot"></span>
         <span>PRIVATE BY CONSTRUCTION</span>
@@ -163,11 +164,11 @@
           <small class="field-hint">Non-secret only. Credentials stay in the harness profile.</small>
         </div>
         <label class="field field-wide" id="remote-agent-fields" hidden><span>Connector config path</span><input id="agent-config" placeholder="config/agent.demo.json"></label>
-        <div class="field field-wide">
-          <label for="agent-central-workspace" id="central-workspace-label">Central workspace</label>
+        <div class="field field-wide" id="central-workspace-fields">
+          <label for="agent-central-workspace" id="central-workspace-label">ACP workspace</label>
           <div class="path-row">
             <input id="agent-central-workspace" placeholder="runtime/hub/central">
-            <button class="button-secondary browse-button" type="button" data-directory-target="agent-central-workspace" aria-label="Browse for central workspace">Browse…</button>
+            <button class="button-secondary browse-button" type="button" data-directory-target="agent-central-workspace" aria-label="Browse for ACP workspace">Browse…</button>
           </div>
         </div>
         <div class="field field-wide"><small class="field-hint">Generated files: agents can return files by writing them under <code>outbox/</code> in their workspace; Qenbet attaches them to the reply. No prompt is rewritten automatically.</small></div>

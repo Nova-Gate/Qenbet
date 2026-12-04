@@ -125,6 +125,7 @@ try {
     "--metrics-recording-only",
     "--disable-gpu",
     "--hide-scrollbars",
+    "--mute-audio",
     "about:blank",
   ], { stdio: ["ignore", "ignore", "pipe"] });
   const debugging = await waitOutput(chrome, "stderr", /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//);
@@ -133,6 +134,18 @@ try {
   await cdp.open();
   await cdp.send("Page.enable");
   await cdp.send("Runtime.enable");
+  // Never let an automated run make the machine audible.
+  await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
+    class StubAudioContext {
+      constructor() { this.state = "suspended"; this.destination = {}; }
+      resume() { return Promise.resolve(); }
+      close() { return Promise.resolve(); }
+      createOscillator() { return { connect() {}, start() {}, stop() {} }; }
+      createGain() { return { connect() {}, gain: { value: 0 } }; }
+    }
+    Object.defineProperty(window, "AudioContext", { value: StubAudioContext });
+    Object.defineProperty(window, "webkitAudioContext", { value: StubAudioContext });
+  })();` });
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 960, deviceScaleFactor: 1, mobile: false });
   await cdp.send("Page.navigate", { url });
   await cdp.wait(`document.querySelectorAll('#agent-list .agent-row').length === 2`);
@@ -154,6 +167,21 @@ try {
     replyVisible: document.querySelector('#messages').textContent.includes('Received: @Mini Fake browser acceptance')
   })`);
   await cdp.screenshot("desktop");
+  const railGuideVisible = await cdp.evaluate(`(() => {
+    const link = document.querySelector('.rail-guide');
+    return Boolean(link) && link.getAttribute('href') === '/ontology.html' && !link.hasAttribute('target') && getComputedStyle(link).display !== 'none';
+  })()`);
+  const appResponse = await fetch(new URL('/', url));
+  const guideResponse = await fetch(new URL('/ontology.html', url));
+  const [appHtml, guideHtml] = await Promise.all([appResponse.text(), guideResponse.text()]);
+  const links = {
+    railVisible: railGuideVisible,
+    appStatus: appResponse.status === 200,
+    guideStatus: guideResponse.status === 200,
+    appLink: appHtml.includes('class="rail-guide" href="/ontology.html"'),
+    guideLink: guideHtml.includes('class="back-to-app" href="/"') && guideHtml.includes('Back to Qenbet'),
+    sameTab: !/class="rail-guide"[^>]*target=/.test(appHtml) && !/class="back-to-app"[^>]*target=/.test(guideHtml),
+  };
 
   await cdp.send("DOM.enable");
   const browserDocument = await cdp.send("DOM.getDocument", { depth: 0 });
@@ -320,6 +348,34 @@ try {
     card.querySelector('[name="verbose"]').checked = true;
     for (const option of card.querySelector('[name="channels"]').options) option.selected = true;
   })()`);
+  const questionBeforeRefresh = await cdp.evaluate(`(() => {
+    const card = document.querySelector('.approval-card[data-kind="question"][data-status="pending"]');
+    const custom = card.querySelector('[name="pm_custom"]');
+    custom.focus();
+    custom.setSelectionRange(1, 4);
+    return { approvalId: card.dataset.approvalId };
+  })()`);
+  const draftProbeResponse = await fetch(new URL('/api/messages', url), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text: 'SSE refresh probe for question drafts', roomId: 'army', clientMessageId: crypto.randomUUID(), attachmentIds: [] }),
+  });
+  if (!draftProbeResponse.ok) throw new Error(`Question draft probe failed: ${draftProbeResponse.status}`);
+  await cdp.wait(`document.querySelector('#messages').textContent.includes('SSE refresh probe for question drafts')`);
+  const questionDraftSurvived = await cdp.evaluate(`(() => {
+    const card = document.querySelector('.approval-card[data-kind="question"][data-status="pending"]');
+    if (!card || card.dataset.approvalId !== ${JSON.stringify(questionBeforeRefresh.approvalId)}) return false;
+    const custom = card.querySelector('[name="pm_custom"]');
+    const channels = [...card.querySelector('[name="channels"]').selectedOptions].map((option) => option.value);
+    return card.querySelector('[name="pm"]').value === 'npm' &&
+      custom.value === 'pnpm' &&
+      card.querySelector('[name="count"]').value === '3' &&
+      card.querySelector('[name="ratio"]').value === '0.5' &&
+      card.querySelector('[name="verbose"]').checked === true &&
+      channels.includes('chat') && channels.includes('email') &&
+      document.activeElement === custom &&
+      custom.selectionStart === 1 && custom.selectionEnd === 4;
+  })()`);
   const decimalForm = await cdp.evaluate(`(() => {
     const ratio = document.querySelector('.approval-question [name="ratio"]');
     return { step: ratio.step, valid: ratio.form.reportValidity(), stepMismatch: ratio.validity.stepMismatch };
@@ -332,6 +388,59 @@ try {
     return card.textContent.includes('"pm": "npm"') && card.textContent.includes('"pm_custom": "pnpm"') && card.textContent.includes('"count": 3') && card.textContent.includes('"ratio": 0.5') && document.querySelector('#messages').textContent.includes('\\"pm\\":\\"npm\\"');
   })()`);
   const decimalSubmission = decimalForm.step === 'any' && decimalForm.valid && !decimalForm.stepMismatch && questionUi;
+
+  const terminalProbeResponse = await fetch(new URL('/api/messages', url), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text: 'SSE refresh probe after terminal question', roomId: 'army', clientMessageId: crypto.randomUUID(), attachmentIds: [] }),
+  });
+  if (!terminalProbeResponse.ok) throw new Error(`Terminal question probe failed: ${terminalProbeResponse.status}`);
+  await cdp.wait(`document.querySelector('#messages').textContent.includes('SSE refresh probe after terminal question')`);
+  const questionTerminalCleared = await cdp.evaluate(`(() => {
+    const card = document.querySelector('.approval-card[data-kind="question"][data-status="answered"]');
+    return Boolean(card) && !card.querySelector('.approval-question') && !card.querySelector('[data-question-field]') && !document.querySelector('.approval-card[data-kind="question"][data-status="pending"]');
+  })()`);
+
+  await cdp.evaluate(`(() => {
+    document.querySelector('#message-input').value = '@Mini Fake question deadline acceptance';
+    document.querySelector('#composer').requestSubmit();
+  })()`);
+  await cdp.wait(`document.querySelector('.approval-card[data-kind="question"][data-status="pending"] .question-submit')`);
+  const deadlineApprovalId = await cdp.evaluate(`(() => {
+    const card = document.querySelector('.approval-card[data-kind="question"][data-status="pending"]');
+    card.querySelector('[name="pm_custom"]').value = 'deadline draft';
+    card.querySelector('.approval-countdown').dataset.expiresAt = new Date(Date.now() - 1000).toISOString();
+    return card.dataset.approvalId;
+  })()`);
+  await new Promise((resolveWait) => setTimeout(resolveWait, 1_500));
+  const deadlineUi = await cdp.evaluate(`(() => {
+    const card = document.querySelector('.approval-card[data-kind="question"][data-status="pending"]');
+    if (!card) return false;
+    const countdown = card.querySelector('.approval-countdown');
+    const buttons = [...card.querySelectorAll('.approval-options button')];
+    const fields = [...card.querySelectorAll('[data-question-field]')];
+    return countdown.textContent.includes('DECISION DEADLINE PASSED') &&
+      countdown.textContent.includes('AWAITING HUB') &&
+      buttons.length > 0 && buttons.every((button) => button.disabled) &&
+      fields.length > 0 && fields.every((field) => field.disabled) &&
+      card.dataset.status === 'pending';
+  })()`);
+  const deadlineState = await (await fetch(new URL('/api/state', url))).json();
+  const deadlineServerPending = deadlineState.approvals.find((approval) => approval.id === deadlineApprovalId)?.status === 'pending';
+  const deadlineSettle = await fetch(new URL(`/api/approvals/${encodeURIComponent(deadlineApprovalId)}`, url), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'decline' }),
+  });
+  if (!deadlineSettle.ok) throw new Error(`Deadline cleanup failed: ${deadlineSettle.status}`);
+  await cdp.wait(`document.querySelector('.approval-card[data-kind="question"][data-status="declined"]') && !document.querySelector('.approval-card[data-kind="question"][data-status="pending"]')`);
+  const approvalDrafts = {
+    survived: questionDraftSurvived,
+    terminalCleared: questionTerminalCleared,
+    deadlineAwaitingHub: deadlineUi,
+    deadlineServerPending,
+    deadlineSettled: true,
+  };
 
   const supervision = { executionVisible, connectivity, failureUi, retryUi, progressUi, stoppedUi, approvalUi, approvalDetails, approvalCountdown, pendingBadge, questionUi, decimalSubmission };
 
@@ -450,6 +559,47 @@ try {
   if (!dshPreset.commandVisible || !dshPreset.presetVisible || !dshPreset.commandRequired || !dshPreset.workspaceRequired || !dshPreset.commandLabel || !dshPreset.workspaceLabel || dshPreset.command !== expectedCommand || dshPreset.preview !== '3 arguments' || dshPreset.envRows.length !== 1 || dshPreset.envRows[0][0] !== 'ELECTRON_RUN_AS_NODE' || dshPreset.envRows[0][1] !== '1') {
     throw new Error(`DSH preset agent form acceptance failed: ${JSON.stringify(dshPreset)}`);
   }
+  const acpWorkspace = await cdp.evaluate(`(() => {
+    const fields = document.querySelector('#central-workspace-fields');
+    const browse = fields.querySelector('[data-directory-target="agent-central-workspace"]');
+    return {
+      visible: !fields.hidden,
+      required: document.querySelector('#agent-central-workspace').required,
+      label: document.querySelector('#central-workspace-label').textContent === 'ACP workspace',
+      browseLabel: browse.getAttribute('aria-label') === 'Browse for ACP workspace',
+      explicitPickerPreserved: document.querySelector('#agent-central-workspace').value === ${JSON.stringify(pickerSelected.central)},
+    };
+  })()`);
+  await cdp.evaluate(`document.querySelector('#agent-central-workspace').value = ''`);
+  await cdp.evaluate(`document.querySelector('#dsh-preset-button').click()`);
+  const generatedCentral = await cdp.evaluate(`document.querySelector('#agent-central-workspace').value`);
+  await cdp.evaluate(`document.querySelector('#agent-central-workspace').value = ''`);
+  await cdp.evaluate(`document.querySelector('#dsh-preset-button').click()`);
+  const regeneratedCentral = await cdp.evaluate(`document.querySelector('#agent-central-workspace').value`);
+  const centralState = await (await fetch(new URL('/api/state', url))).json();
+  acpWorkspace.generated = /^runtime\/hub\/agents\/[a-z0-9-]+-acp$/.test(generatedCentral);
+  acpWorkspace.deterministic = regeneratedCentral === generatedCentral;
+  acpWorkspace.unique = !centralState.agents.some((agent) => agent.centralWorkspace === generatedCentral);
+  acpWorkspace.saveReady = await cdp.evaluate(`document.querySelector('#agent-form').checkValidity() && !document.querySelector('#save-agent-button').disabled`);
+  const explicitWorkspace = 'runtime/ui-validation/explicit-acp-workspace';
+  await cdp.evaluate(`document.querySelector('#agent-central-workspace').value = ${JSON.stringify(explicitWorkspace)}`);
+  await cdp.evaluate(`document.querySelector('#dsh-preset-button').click()`);
+  acpWorkspace.explicitPreserved = await cdp.evaluate(`document.querySelector('#agent-central-workspace').value === ${JSON.stringify(explicitWorkspace)}`);
+  await cdp.evaluate(`(() => {
+    document.querySelector('#agent-transport').value = 'local-fake';
+    document.querySelector('#agent-transport').dispatchEvent(new Event('change'));
+  })()`);
+  acpWorkspace.hiddenForLocalFake = await cdp.evaluate(`document.querySelector('#central-workspace-fields').hidden && getComputedStyle(document.querySelector('#central-workspace-fields')).display === 'none' && !document.querySelector('#agent-central-workspace').required`);
+  await cdp.evaluate(`(() => {
+    document.querySelector('#agent-transport').value = 'remote-acp';
+    document.querySelector('#agent-transport').dispatchEvent(new Event('change'));
+  })()`);
+  acpWorkspace.remoteVisible = await cdp.evaluate(`!document.querySelector('#central-workspace-fields').hidden && document.querySelector('#agent-central-workspace').required && document.querySelector('#central-workspace-label').textContent === 'ACP workspace' && document.querySelector('#agent-config').required`);
+  await cdp.evaluate(`(() => {
+    document.querySelector('#agent-transport').value = 'local-acp';
+    document.querySelector('#agent-transport').dispatchEvent(new Event('change'));
+  })()`);
+  acpWorkspace.acpVisibleAfterToggle = await cdp.evaluate(`!document.querySelector('#central-workspace-fields').hidden && document.querySelector('#agent-central-workspace').required && document.querySelector('#agent-central-workspace').value === ${JSON.stringify(explicitWorkspace)}`);
   await cdp.evaluate(`(() => {
     document.querySelector('#agent-acp-args').value = '"quoted value" --flag';
     document.querySelector('#agent-acp-args').dispatchEvent(new Event('input'));
@@ -553,6 +703,56 @@ try {
   const roomReply = await cdp.evaluate(`document.querySelector('#messages').textContent.includes('MAC-MINI') && !document.querySelector('#messages').textContent.includes('DEMO-DELL')`);
   await cdp.screenshot("desktop-room");
 
+  const opsDraftText = "Ops draft line one\nline two\nline three\nline four";
+  const opsDraft = await cdp.evaluate(`(() => {
+    const input = document.querySelector('#message-input');
+    input.value = ${JSON.stringify(opsDraftText)};
+    input.dispatchEvent(new Event('input'));
+    return { value: input.value, height: input.style.height };
+  })()`);
+  await cdp.evaluate(`[...document.querySelectorAll('#room-list .room-row')].find((row) => row.textContent.includes('Army')).click()`);
+  await cdp.wait(`document.querySelector('#room-name').textContent === 'Army'`);
+  const armyDraftIsolated = await cdp.evaluate(`document.querySelector('#message-input').value === '' && !document.querySelector('#messages').textContent.includes('Ops draft line one')`);
+  await cdp.evaluate(`(() => {
+    const input = document.querySelector('#message-input');
+    input.value = 'Army draft only';
+    input.dispatchEvent(new Event('input'));
+  })()`);
+  await cdp.evaluate(`[...document.querySelectorAll('#room-list .room-row')].find((row) => row.textContent.includes('Browser Ops')).click()`);
+  await cdp.wait(`document.querySelector('#room-name').textContent === 'Browser Ops'`);
+  const opsDraftRestored = await cdp.evaluate(`(() => {
+    const input = document.querySelector('#message-input');
+    return input.value === ${JSON.stringify(opsDraftText)} && input.style.height === ${JSON.stringify(opsDraft.height)};
+  })()`);
+  await cdp.evaluate(`[...document.querySelectorAll('#room-list .room-row')].find((row) => row.textContent.includes('Army')).click()`);
+  await cdp.wait(`document.querySelector('#room-name').textContent === 'Army'`);
+  const armyDraftRestored = await cdp.evaluate(`document.querySelector('#message-input').value === 'Army draft only'`);
+  await cdp.evaluate(`[...document.querySelectorAll('#room-list .room-row')].find((row) => row.textContent.includes('Browser Ops')).click()`);
+  await cdp.wait(`document.querySelector('#room-name').textContent === 'Browser Ops'`);
+  const opsDraftStillThere = await cdp.evaluate(`document.querySelector('#message-input').value === ${JSON.stringify(opsDraftText)}`);
+  await cdp.evaluate(`document.querySelector('#composer').requestSubmit()`);
+  await cdp.wait(`document.querySelector('#messages').textContent.includes('Ops draft line one')`);
+  const sentDraftCleared = await cdp.evaluate(`document.querySelector('#message-input').value === ''`);
+  await cdp.evaluate(`[...document.querySelectorAll('#room-list .room-row')].find((row) => row.textContent.includes('Army')).click()`);
+  await cdp.wait(`document.querySelector('#room-name').textContent === 'Army'`);
+  const noCrossRoomSend = await cdp.evaluate(`document.querySelector('#message-input').value === 'Army draft only' && !document.querySelector('#messages').textContent.includes('Ops draft line one')`);
+  await cdp.evaluate(`[...document.querySelectorAll('#room-list .room-row')].find((row) => row.textContent.includes('Browser Ops')).click()`);
+  await cdp.wait(`document.querySelector('#room-name').textContent === 'Browser Ops'`);
+  await cdp.evaluate(`(() => {
+    const input = document.querySelector('#message-input');
+    input.value = 'Ops doomed draft';
+    input.dispatchEvent(new Event('input'));
+  })()`);
+  const roomDrafts = {
+    isolated: armyDraftIsolated,
+    opsRestored: opsDraftRestored,
+    armyRestored: armyDraftRestored,
+    opsStillThere: opsDraftStillThere,
+    clearedAfterSend: sentDraftCleared,
+    noCrossRoomSend,
+    deletedRestored: false,
+  };
+
   await cdp.evaluate(`document.querySelector('#edit-room-button').click()`);
   await cdp.wait(`document.querySelector('#room-dialog').open`);
   await cdp.evaluate(`(() => {
@@ -568,6 +768,7 @@ try {
   await cdp.evaluate(`document.querySelector('#delete-room-button').click()`);
   await cdp.wait(`document.querySelector('#room-name').textContent === 'Army' && document.querySelectorAll('#room-list .room-row').length === 1 && !document.querySelector('#room-dialog').open`);
   const roomDeleted = await cdp.evaluate(`document.querySelectorAll('#room-list .room-row').length === 1 && document.querySelector('#room-name').textContent === 'Army'`);
+  roomDrafts.deletedRestored = await cdp.evaluate(`document.querySelector('#message-input').value === 'Army draft only'`);
   await cdp.evaluate(`document.querySelector('#edit-room-button').click()`);
   await cdp.wait(`document.querySelector('#room-dialog').open`);
   const armyProtected = await cdp.evaluate(`document.querySelector('#room-name-input').disabled && document.querySelector('#delete-room-button').hidden && [...document.querySelectorAll('#room-member-options input')].every((input) => input.disabled)`);
@@ -832,15 +1033,18 @@ try {
     composer: parseFloat(getComputedStyle(document.querySelector('#message-input')).fontSize),
     field: parseFloat(getComputedStyle(document.querySelector('#agent-name-input')).fontSize)
   })`);
-  const report = { url, desktop, attachmentUi, generated, supervision, directoryPicker, registered, disabled, removed, customAgent, roomScoped, roomReply, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, taskUi, budgetUi, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTask, mobileTeam, mobileForm, mobilePicker, inputFont, runtimeExceptions: failures };
+  const report = { url, desktop, attachmentUi, generated, supervision, directoryPicker, acpWorkspace, approvalDrafts, registered, disabled, removed, customAgent, roomScoped, roomReply, roomDrafts, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, taskUi, budgetUi, links, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTask, mobileTeam, mobileForm, mobilePicker, inputFont, runtimeExceptions: failures };
   await writeFile(join(artifacts, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
   console.log(JSON.stringify(report, null, 2));
   if (desktop.rooms !== 1 || desktop.agents !== 2 || !desktop.railVisible || !desktop.inspectorVisible || desktop.horizontalOverflow || !desktop.replyVisible) throw new Error("Desktop acceptance failed");
   if (!Object.values(attachmentUi).every(Boolean)) throw new Error("Browser attachment acceptance failed");
   if (!Object.values(supervision).every(Boolean)) throw new Error("Browser supervision acceptance failed");
+  if (!Object.values(acpWorkspace).every(Boolean)) throw new Error(`ACP workspace acceptance failed: ${JSON.stringify(acpWorkspace)}`);
+  if (!Object.values(approvalDrafts).every(Boolean)) throw new Error(`Approval draft acceptance failed: ${JSON.stringify(approvalDrafts)}`);
+  if (!Object.values(links).every(Boolean)) throw new Error(`Field guide link acceptance failed: ${JSON.stringify(links)}`);
   if (!registered || !disabled || !removed || !customAgent) throw new Error("Agent management acceptance failed");
   if (!Object.values(directoryPicker).every(Boolean)) throw new Error(`Directory picker acceptance failed: ${JSON.stringify(directoryPicker)}`);
-  if (roomScoped.rooms !== 2 || !roomScoped.mini || !roomScoped.dellExcluded || !roomReply || !Object.values(roomLifecycle).every(Boolean)) throw new Error("Room management acceptance failed");
+  if (roomScoped.rooms !== 2 || !roomScoped.mini || !roomScoped.dellExcluded || !roomReply || !Object.values(roomDrafts).every(Boolean) || !Object.values(roomLifecycle).every(Boolean)) throw new Error(`Room management acceptance failed: ${JSON.stringify({ roomScoped, roomReply, roomDrafts, roomLifecycle })}`);
   if (!Object.values(teamCreated).every(Boolean) || !teamAddressed || !teamRowAddressed || !Object.values(teamEdited).every(Boolean)) throw new Error("Team management acceptance failed");
   if (!Object.values(taskUi).every(Boolean)) throw new Error("Task card acceptance failed");
   if (!budgetUi.usage || !budgetUi.exhausted || !budgetUi.warning || !budgetUi.rows || !budgetUi.synthesis || !budgetUi.fitsViewport || budgetUi.horizontalOverflow) throw new Error("Task budget acceptance failed");
