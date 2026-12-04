@@ -56,6 +56,16 @@ async function stop(child) {
   await Promise.race([exited, new Promise((_, reject) => setTimeout(() => reject(new Error("Shutdown timed out")), 8_000))]);
 }
 
+async function stateUntil(url, predicate, timeout = 20_000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const snapshot = await (await fetch(new URL("/api/state", url))).json();
+    if (predicate(snapshot)) return snapshot;
+    await new Promise((wait) => setTimeout(wait, 120));
+  }
+  throw new Error("Timed out waiting for Hub state.");
+}
+
 class Cdp {
   constructor(url) {
     this.url = url;
@@ -1244,6 +1254,186 @@ try {
   })()`);
   await cdp.screenshot("desktop-task");
 
+  // Regression: task-row jumps must target execution cards (a task row is
+  // rendered first and previously matched the unscoped selector), every row
+  // needs its own Open control, and Copy trace must carry task and execution
+  // IDs plus the delegated instructions.
+  const observationState = await (await fetch(new URL('/api/state', url))).json();
+  const browserTask = observationState.tasks.find((task) => task.teamName === 'Browser Team Pro');
+  if (!browserTask) throw new Error('Browser task fixture is missing');
+  const browserExecutions = observationState.executions.filter((execution) => execution.taskId === browserTask.id);
+  const browserRoot = browserExecutions.find((execution) => !execution.parentExecutionId);
+  const browserChild = browserExecutions.find((execution) => execution.parentExecutionId === browserRoot?.id);
+  if (!browserRoot || !browserChild) throw new Error('Browser task executions are missing');
+  const taskNavigation = {};
+  const delegatedInstruction = {};
+  const executionHistory = {};
+  let patchedScroll = false;
+  let patchedClipboard = false;
+  try {
+    await cdp.evaluate(`(() => {
+      window.__qenbetScrollOriginal = Element.prototype.scrollIntoView;
+      window.__qenbetJumps = [];
+      Element.prototype.scrollIntoView = function(...args) {
+        window.__qenbetJumps.push({
+          className: typeof this.className === "string" ? this.className : "",
+          executionId: this.dataset?.executionId ?? null,
+          tag: this.tagName
+        });
+        return window.__qenbetScrollOriginal.apply(this, args);
+      };
+    })()`);
+    patchedScroll = true;
+    const clickAndReadJump = async (selector) => {
+      await cdp.evaluate(`document.querySelector(${JSON.stringify(selector)})?.click()`);
+      return cdp.evaluate(`window.__qenbetJumps.at(-1) ?? null`);
+    };
+    const parentJump = await clickAndReadJump(`.task-card[data-task-id="${browserTask.id}"] .task-root[data-execution-id="${browserChild.id}"] .task-parent-link`);
+    taskNavigation.parentScoped = Boolean(parentJump
+      && parentJump.className.includes('execution-card')
+      && parentJump.executionId === browserRoot.id);
+    taskNavigation.parentDiagnostic = parentJump;
+    const rootOpen = await clickAndReadJump(`.task-card[data-task-id="${browserTask.id}"] .task-root[data-execution-id="${browserRoot.id}"] .task-open-link`);
+    const childOpen = await clickAndReadJump(`.task-card[data-task-id="${browserTask.id}"] .task-root[data-execution-id="${browserChild.id}"] .task-open-link`);
+    taskNavigation.openControls = await cdp.evaluate(`document.querySelectorAll('.task-card[data-task-id="${browserTask.id}"] .task-open-link').length === 2`);
+    taskNavigation.rootOpen = Boolean(rootOpen && rootOpen.className.includes('execution-card') && rootOpen.executionId === browserRoot.id);
+    taskNavigation.childOpen = Boolean(childOpen && childOpen.className.includes('execution-card') && childOpen.executionId === browserChild.id);
+    taskNavigation.openDiagnostic = { rootOpen, childOpen };
+
+    await cdp.evaluate(`(() => {
+      window.__qenbetClipboardOriginal = Object.getOwnPropertyDescriptor(navigator, "clipboard") ?? null;
+      window.__qenbetClipboard = { mode: "ok", text: null };
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: async (text) => {
+            if (window.__qenbetClipboard.mode === "fail") throw new Error("clipboard permission denied");
+            window.__qenbetClipboard.text = text;
+          }
+        }
+      });
+    })()`);
+    patchedClipboard = true;
+    const copySelector = `.task-card[data-task-id="${browserTask.id}"] .task-copy`;
+    const copyControl = await cdp.evaluate(`Boolean(document.querySelector(${JSON.stringify(copySelector)}))`);
+    let copiedText = null;
+    if (copyControl) {
+      await cdp.evaluate(`document.querySelector(${JSON.stringify(copySelector)}).click()`);
+      await cdp.wait(`Boolean(window.__qenbetClipboard.text)`);
+      copiedText = await cdp.evaluate(`window.__qenbetClipboard.text`);
+    }
+    let copiedTrace = null;
+    try { copiedTrace = copiedText ? JSON.parse(copiedText) : null; } catch {}
+    const copiedIds = new Set((copiedTrace?.executions ?? []).map((execution) => execution.id));
+    taskNavigation.copyTrace = Boolean(copiedTrace
+      && copiedTrace.task?.id === browserTask.id
+      && copiedIds.has(browserRoot.id)
+      && copiedIds.has(browserChild.id)
+      && copiedTrace.executions.length === browserExecutions.length
+      && copiedTrace.executions.some((execution) => execution.id === browserChild.id && execution.promptText === 'delegated browser task'));
+    taskNavigation.copyDiagnostic = { copyControl, copied: Boolean(copiedText), parsed: Boolean(copiedTrace), task: copiedTrace?.task?.id ?? null, executions: copiedTrace?.executions?.length ?? 0 };
+    if (copyControl) {
+      await cdp.evaluate(`window.__qenbetClipboard.mode = "fail"; document.querySelector(${JSON.stringify(copySelector)}).click()`);
+      try {
+        await cdp.wait(`(() => {
+          const toast = document.querySelector('#toast');
+          return Boolean(toast) && !toast.hidden && toast.textContent.includes('Copy failed');
+        })()`);
+        taskNavigation.copyFailureToast = true;
+      } catch {
+        taskNavigation.copyFailureToast = false;
+      }
+    } else {
+      taskNavigation.copyFailureToast = false;
+    }
+
+    delegatedInstruction.shortShown = await cdp.evaluate(`(() => {
+      const card = [...document.querySelectorAll('.execution-card')].find((candidate) => candidate.dataset.executionId === ${JSON.stringify(browserChild.id)});
+      return Boolean(card?.querySelector('.execution-instruction-label')?.textContent === 'DELEGATED INSTRUCTION'
+        && card.querySelector('.execution-instruction-text')?.textContent === 'delegated browser task');
+    })()`);
+    const longInstruction = `bounded instruction ${'detail '.repeat(260)}`.trim();
+    await cdp.evaluate(`(() => {
+      document.querySelector('#message-input').value = ${JSON.stringify(`@Browser Team Pro QENBET_DELEGATE: @Helper Fake: ${longInstruction}`)};
+      document.querySelector('#composer').requestSubmit();
+    })()`);
+    const longState = await stateUntil(url, (snapshot) => snapshot.executions.some((execution) => execution.promptText === longInstruction && execution.status === 'completed'));
+    const longExecution = longState.executions.find((execution) => execution.promptText === longInstruction);
+    const longTask = longState.tasks.find((task) => task.id === longExecution.taskId);
+    if (!longTask) throw new Error('Long-instruction task is missing');
+    await cdp.wait(`document.querySelector('.task-card[data-task-id="${longTask.id}"]')`);
+    delegatedInstruction.longBounded = await cdp.evaluate(`(() => {
+      const element = [...document.querySelectorAll('.execution-instruction-text')].find((node) => node.textContent === ${JSON.stringify(longInstruction)});
+      if (!element) return false;
+      const card = element.closest('.execution-card');
+      const style = getComputedStyle(element);
+      return Boolean(card?.classList.contains('execution-child-card'))
+        && Boolean(element.closest('.execution-children'))
+        && parseFloat(style.maxHeight) > 0
+        && ['auto', 'scroll'].includes(style.overflowY)
+        && element.scrollHeight > element.clientHeight;
+    })()`);
+    delegatedInstruction.longDiagnostic = await cdp.evaluate(`(() => {
+      const element = [...document.querySelectorAll('.execution-instruction-text')].find((node) => node.textContent === ${JSON.stringify(longInstruction)});
+      if (!element) return { found: false, instructionCount: document.querySelectorAll('.execution-instruction-text').length };
+      const style = getComputedStyle(element);
+      return { found: true, maxHeight: style.maxHeight, overflowY: style.overflowY, scrollHeight: element.scrollHeight, clientHeight: element.clientHeight };
+    })()`);
+
+    const historyState = await (await fetch(new URL('/api/state', url))).json();
+    const retryExecution = [...historyState.executions].reverse().find((execution) => execution.retryOf && execution.status === 'completed');
+    const retryOrigin = retryExecution ? historyState.executions.find((execution) => execution.id === retryExecution.retryOf) : null;
+    if (!retryExecution || !retryOrigin) throw new Error('Retry fixture is missing');
+    const historyCard = await cdp.evaluate(`(() => {
+      const card = [...document.querySelectorAll('.execution-card')].find((candidate) => candidate.dataset.executionId === ${JSON.stringify(retryExecution.id)});
+      if (!card) return null;
+      const chain = card.querySelector('.execution-history');
+      return {
+        steps: [...(chain?.querySelectorAll('.execution-history-step') ?? [])].map((step) => step.textContent),
+        title: chain?.title ?? '',
+        visible: Boolean(chain) && getComputedStyle(chain).display !== 'none' && chain.offsetHeight > 0
+      };
+    })()`);
+    executionHistory.historyChain = Boolean(historyCard
+      && historyCard.visible
+      && historyCard.steps.join('|') === retryExecution.history.map((entry) => entry.to).join('|')
+      && retryExecution.history.every((entry) => historyCard.title.includes(entry.at)));
+    executionHistory.historyDiagnostic = historyCard;
+    executionHistory.retryProvenance = await cdp.evaluate(`(() => {
+      const retryCard = [...document.querySelectorAll('.execution-card')].find((candidate) => candidate.dataset.executionId === ${JSON.stringify(retryExecution.id)});
+      const originCard = [...document.querySelectorAll('.execution-card')].find((candidate) => candidate.dataset.executionId === ${JSON.stringify(retryOrigin.id)});
+      return Boolean(retryCard?.querySelector('.execution-retry-of')?.textContent.includes(${JSON.stringify(retryExecution.retryOf)})
+        && originCard?.querySelector('.execution-retried')?.textContent === 'RETRIED');
+    })()`);
+    executionHistory.retryAlreadyUsed = await cdp.evaluate(`(() => {
+      const card = [...document.querySelectorAll('.execution-card')].find((candidate) => candidate.dataset.executionId === ${JSON.stringify(retryOrigin.id)});
+      return Boolean(card?.querySelector('.execution-retry-unavailable')?.textContent === 'Retry already used' && !card.querySelector('.retry-execution'));
+    })()`);
+    await cdp.evaluate(`(() => {
+      document.querySelector('#message-input').value = '@Mini Fake garble observation probe';
+      document.querySelector('#composer').requestSubmit();
+    })()`);
+    const terminalState = await stateUntil(url, (snapshot) => snapshot.executions.some((execution) => execution.status === 'unknown' && execution.error?.includes('malformed JSON')));
+    const terminalExecution = terminalState.executions.find((execution) => execution.status === 'unknown' && execution.error?.includes('malformed JSON'));
+    await cdp.wait(`document.querySelector('.execution-card[data-execution-id="${terminalExecution.id}"]')`);
+    executionHistory.notRetryable = await cdp.evaluate(`(() => {
+      const card = [...document.querySelectorAll('.execution-card')].find((candidate) => candidate.dataset.executionId === ${JSON.stringify(terminalExecution.id)});
+      return Boolean(card?.querySelector('.execution-retry-unavailable')?.textContent === 'Not retryable'
+        && !card.querySelector('.retry-execution')
+        && card.querySelector('.execution-error')?.textContent.includes('malformed JSON'));
+    })()`);
+  } finally {
+    if (patchedScroll) {
+      await cdp.evaluate(`(() => { if (window.__qenbetScrollOriginal) Element.prototype.scrollIntoView = window.__qenbetScrollOriginal; })()`).catch(() => {});
+    }
+    if (patchedClipboard) {
+      await cdp.evaluate(`(() => {
+        if (!window.__qenbetClipboardOriginal) delete navigator.clipboard;
+        else Object.defineProperty(navigator, "clipboard", window.__qenbetClipboardOriginal);
+      })()`).catch(() => {});
+    }
+  }
+
   const budgetMembers = ["mini-fake", "dell-fake", helper.id];
   for (const [name, id] of [["Dev", "dev"], ["Echo", "echo"], ["Foxtrot", "foxtrot"]]) {
     const created = await fetch(new URL('/api/agents', url), {
@@ -1416,7 +1606,7 @@ try {
     composer: parseFloat(getComputedStyle(document.querySelector('#message-input')).fontSize),
     field: parseFloat(getComputedStyle(document.querySelector('#agent-name-input')).fontSize)
   })`);
-  const report = { url, desktop, attachmentUi, generated, supervision, directoryPicker, acpWorkspace, rootLookup, centralValidation, presetConversion, localFakeCentral, approvalDrafts, registered, disabled, removed, customAgent, roomScoped, roomReply, roomDrafts, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, taskUi, budgetUi, links, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTask, mobileTeam, mobileForm, mobilePicker, inputFont, runtimeExceptions: failures };
+  const report = { url, desktop, attachmentUi, generated, supervision, directoryPicker, acpWorkspace, rootLookup, centralValidation, presetConversion, localFakeCentral, approvalDrafts, registered, disabled, removed, customAgent, roomScoped, roomReply, roomDrafts, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, taskUi, taskNavigation, delegatedInstruction, executionHistory, budgetUi, links, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTask, mobileTeam, mobileForm, mobilePicker, inputFont, runtimeExceptions: failures };
   await writeFile(join(artifacts, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
   console.log(JSON.stringify(report, null, 2));
   if (desktop.rooms !== 1 || desktop.agents !== 2 || !desktop.railVisible || !desktop.inspectorVisible || desktop.horizontalOverflow || !desktop.replyVisible) throw new Error("Desktop acceptance failed");
@@ -1434,6 +1624,9 @@ try {
   if (roomScoped.rooms !== 2 || !roomScoped.mini || !roomScoped.dellExcluded || !roomReply || !Object.values(roomDrafts).every(Boolean) || !Object.values(roomLifecycle).every(Boolean)) throw new Error(`Room management acceptance failed: ${JSON.stringify({ roomScoped, roomReply, roomDrafts, roomLifecycle })}`);
   if (!Object.values(teamCreated).every(Boolean) || !teamAddressed || !teamRowAddressed || !Object.values(teamEdited).every(Boolean)) throw new Error("Team management acceptance failed");
   if (!Object.values(taskUi).every(Boolean)) throw new Error("Task card acceptance failed");
+  if (!Object.values(taskNavigation).every(Boolean)) throw new Error(`Task navigation acceptance failed: ${JSON.stringify(taskNavigation)}`);
+  if (!Object.values(delegatedInstruction).every(Boolean)) throw new Error(`Delegated instruction acceptance failed: ${JSON.stringify(delegatedInstruction)}`);
+  if (!Object.values(executionHistory).every(Boolean)) throw new Error(`Execution history acceptance failed: ${JSON.stringify(executionHistory)}`);
   if (!budgetUi.usage || !budgetUi.exhausted || !budgetUi.warning || !budgetUi.rows || !budgetUi.synthesis || !budgetUi.fitsViewport || budgetUi.horizontalOverflow) throw new Error("Task budget acceptance failed");
   if (!drawer.inspectorOpen || !drawer.backdropVisible || drawer.horizontalOverflow) throw new Error("Mobile drawer acceptance failed");
   if (!mobile.railHidden || !mobile.inspectorClosed || !mobile.armySelected || !mobile.addressed || mobile.horizontalOverflow) throw new Error("Mobile acceptance failed");

@@ -376,7 +376,8 @@ function executionCard(execution) {
   card.dataset.executionId = execution.id;
   card.dataset.status = execution.status;
   card.dataset.depth = String(execution.depth ?? 0);
-  card.title = (execution.history ?? []).map((entry) => `${entry.to} · ${entry.at}`).join("\n");
+  const history = Array.isArray(execution.history) ? execution.history : [];
+  card.title = history.map((entry) => `${entry.to} · ${entry.at}`).join("\n");
   const identity = element("div", "execution-identity");
   const parentAgent = execution.delegatedBy ? state.agents.find((candidate) => candidate.id === execution.delegatedBy) : null;
   const delegation = execution.parentExecutionId
@@ -414,8 +415,35 @@ function executionCard(execution) {
       } catch (error) { showToast(error.message); retry.disabled = false; }
     });
     controls.append(retry);
+  } else if (["failed", "interrupted", "unknown"].includes(execution.status)) {
+    controls.append(element("span", "execution-retry-unavailable", alreadyRetried ? "Retry already used" : "Not retryable"));
   }
   card.append(identity, status, controls);
+  if (execution.retryOf || alreadyRetried) {
+    const provenance = element("div", "execution-retry-meta");
+    if (execution.retryOf) provenance.append(element("span", "execution-retry-of", `retry of ${execution.retryOf}`));
+    if (alreadyRetried) provenance.append(element("span", "execution-retried", "RETRIED"));
+    card.append(provenance);
+  }
+  if (history.length) {
+    const chain = element("div", "execution-history");
+    chain.title = history
+      .map((entry) => `${entry.from ?? "new"} → ${entry.to} · ${entry.at}${entry.error ? ` · ${entry.error}` : ""}`)
+      .join("\n");
+    for (const [index, entry] of history.entries()) {
+      if (index) chain.append(element("span", "execution-history-arrow", "→"));
+      const step = element("span", "execution-history-step", entry.to);
+      step.title = `${entry.from ?? "new"} → ${entry.to} · ${entry.at}`;
+      chain.append(step);
+    }
+    card.append(chain);
+  }
+  if (execution.parentExecutionId && typeof execution.promptText === "string" && execution.promptText.trim()) {
+    const instruction = element("div", "execution-instruction");
+    instruction.append(element("span", "execution-instruction-label", "DELEGATED INSTRUCTION"));
+    instruction.append(element("blockquote", "execution-instruction-text", execution.promptText));
+    card.append(instruction);
+  }
   if (execution.error) card.append(element("div", "execution-error", execution.error));
   if (execution.events?.length) {
     const events = element("div", "execution-events");
@@ -595,6 +623,10 @@ function appendMessageAttachments(container, message) {
   container.append(list);
 }
 
+function executionCardElement(executionId) {
+  return [...messagesElement.querySelectorAll(".execution-card")].find((card) => card.dataset.executionId === executionId) ?? null;
+}
+
 function taskExecutionRow(executionId) {
   const execution = state.executions.find((candidate) => candidate.id === executionId);
   const agent = state.agents.find((candidate) => candidate.id === execution?.agentId);
@@ -606,13 +638,19 @@ function taskExecutionRow(executionId) {
   row.dataset.depth = String(depth);
   row.append(element("span", "task-root-agent", `${depth > 0 ? "↳ " : ""}${agent?.name ?? execution?.agentId ?? "Unknown agent"}`));
   row.append(element("span", `task-root-status status-${status}`, status.toUpperCase()));
+  const open = element("button", "task-open-link", "Open");
+  open.type = "button";
+  open.setAttribute("aria-label", `Open the execution for ${agent?.name ?? "agent"}`);
+  open.addEventListener("click", () => {
+    executionCardElement(executionId)?.scrollIntoView({ block: "center" });
+  });
+  row.append(open);
   if (execution?.parentExecutionId) {
     const parent = element("button", "task-parent-link", "Parent");
     parent.type = "button";
     parent.setAttribute("aria-label", `Jump to the parent execution of ${agent?.name ?? "agent"}`);
     parent.addEventListener("click", () => {
-      const target = messagesElement.querySelector(`[data-execution-id="${execution.parentExecutionId}"]`);
-      target?.scrollIntoView({ block: "center" });
+      executionCardElement(execution.parentExecutionId)?.scrollIntoView({ block: "center" });
     });
     row.append(parent);
   }
@@ -649,6 +687,18 @@ function taskCard(task) {
     .filter((execution) => execution.taskId === task.id || rootIds.has(execution.id))
     .sort((left, right) => (left.depth ?? 0) - (right.depth ?? 0) || (left.createdAt ?? "").localeCompare(right.createdAt ?? ""));
   const count = executions.length;
+  const copy = element("button", "task-copy", "Copy trace");
+  copy.type = "button";
+  copy.setAttribute("aria-label", `Copy the task trace and ${count} execution${count === 1 ? "" : "s"}`);
+  copy.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify({ task, executions }, null, 2));
+      showToast(`Copied the task trace with ${count} execution${count === 1 ? "" : "s"}.`);
+    } catch (error) {
+      showToast(`Copy failed: ${error?.message ?? "clipboard unavailable"}.`);
+    }
+  });
+  header.append(copy);
   card.append(element("div", "task-meta", `OWNER ${owner?.name ?? task.ownerAgentId ?? "UNASSIGNED"} · ${count} EXECUTION${count === 1 ? "" : "S"}`));
   const turnsUsed = Number.isInteger(task.turnsUsed) ? task.turnsUsed : count;
   const maxTurns = Number.isInteger(task.maxTurns) && task.maxTurns > 0 ? task.maxTurns : 6;
