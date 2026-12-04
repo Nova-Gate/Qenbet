@@ -2,10 +2,12 @@ import net from "node:net";
 import { spawn } from "node:child_process";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { readConfig, readToken, tokensEqual, jsonLine, validateNodeConfig, resolveNodeRoot, ensureContainedDir } from "./lib.mjs";
+import { readConfig, readToken, tokensEqual, jsonLine, validateNodeConfig, resolveNodeRoot, ensureContainedDir, isUnspecifiedBindHost } from "./lib.mjs";
 import { cleanupNodeOutbox, inspectNodeOutbox, prepareNodeOutbox, streamNodeSource } from "./outbox.mjs";
 
 const MAX_CONTROL_FRAME = 256 * 1024;
+const SHUTDOWN_GRACE_MS = 3_000;
+const SHUTDOWN_FORCE_WAIT_MS = 1_000;
 
 const args = process.argv.slice(2);
 const configIndex = args.indexOf("--config");
@@ -22,6 +24,8 @@ const stateRootBase = await resolveNodeRoot(config.fromRoot(config.stateRoot), "
 // open, but a node shutdown can land before the socket close event fires, so
 // track them to terminate on exit instead of orphaning a child process.
 const children = new Set();
+const sockets = new Set();
+let shuttingDown = false;
 
 function readHandshake(socket) {
   socket.setEncoding("utf8");
@@ -59,6 +63,10 @@ async function ensureAgentDirs(agentId) {
 }
 
 async function serveAcp(socket, handshake) {
+  if (shuttingDown) {
+    socket.destroy();
+    return;
+  }
   const agent = agents.get(handshake.agentId);
   if (!agent || !tokensEqual(handshake.token, token)) {
     jsonLine(socket, { type: "qenbet.error", message: "Unknown agent or invalid credential" });
@@ -84,6 +92,12 @@ async function serveAcp(socket, handshake) {
     if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
   };
   const startChild = (initial) => {
+    // A shutdown may land after the ready frame but before the first ACP byte.
+    // Never spawn a harness into a dying node.
+    if (shuttingDown) {
+      socket.destroy();
+      return;
+    }
     child = spawn(process.execPath, [config.fromRoot(agent.command)], {
       cwd: workspace,
       stdio: ["pipe", "pipe", "pipe"],
@@ -117,6 +131,10 @@ async function serveAcp(socket, handshake) {
   };
   socket.on("data", (chunk) => {
     socket.removeAllListeners("data");
+    if (shuttingDown) {
+      socket.destroy();
+      return;
+    }
     startChild(chunk);
   });
 }
@@ -133,6 +151,10 @@ function safeControlError(error) {
 }
 
 async function serveControl(socket, handshake, rest) {
+  if (shuttingDown) {
+    socket.destroy();
+    return;
+  }
   if (config.control === false) {
     jsonLine(socket, { type: "qenbet.error", message: "Control plane disabled" });
     socket.end();
@@ -236,6 +258,10 @@ async function serveControl(socket, handshake, rest) {
     return processing;
   };
   socket.on("data", (chunk) => {
+    if (shuttingDown) {
+      socket.destroy();
+      return;
+    }
     buffer += chunk;
     schedule();
   });
@@ -264,6 +290,8 @@ async function accept(socket) {
 }
 
 const server = net.createServer((socket) => {
+  sockets.add(socket);
+  socket.once("close", () => sockets.delete(socket));
   accept(socket).catch((error) => {
     process.stderr.write(`Qenbet node error: ${error.message}\n`);
     socket.destroy();
@@ -271,6 +299,14 @@ const server = net.createServer((socket) => {
 });
 server.listen(config.listenPort, config.listenHost, () => {
   const address = server.address();
+  const boundHost = typeof address === "object" && address ? address.address : config.listenHost;
+  // Defense in depth: the config validator already parses wildcard spellings,
+  // but a hostname that resolves to 0.0.0.0/:: is only visible after bind.
+  if (config.allowWildcardBind !== true && isUnspecifiedBindHost(boundHost)) {
+    process.stderr.write(`Qenbet node refused a wildcard bind on ${boundHost}; set allowWildcardBind: true to permit it.\n`);
+    server.close(() => process.exit(1));
+    return;
+  }
   process.stdout.write(`${JSON.stringify({
     type: "qenbet.listening",
     nodeId: config.nodeId,
@@ -278,11 +314,34 @@ server.listen(config.listenPort, config.listenHost, () => {
     port: typeof address === "object" && address ? address.port : config.listenPort,
   })}\n`);
 });
-for (const signal of ["SIGINT", "SIGTERM"]) {
-  process.once(signal, () => {
-    for (const child of children) {
-      if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+
+// Shutdown is bounded and covers every way a peer can keep the node alive:
+// idle accepted sockets are destroyed, late ACP frames cannot spawn a harness,
+// and a child that ignores SIGTERM is escalated to SIGKILL before exit.
+function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  if (server.listening) server.close();
+  for (const socket of sockets) socket.destroy();
+  const live = [...children].filter((child) => child.exitCode === null && child.signalCode === null);
+  const exited = Promise.all(live.map((child) => new Promise((resolveExit) => child.once("exit", resolveExit))));
+  let forced = false;
+  const escalate = setTimeout(() => {
+    forced = true;
+    for (const child of live) {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     }
-    server.close(() => process.exit(0));
+  }, SHUTDOWN_GRACE_MS);
+  // Last-resort deadline: an unkillable/wedged child must not hold the node.
+  const deadline = setTimeout(() => process.exit(1), SHUTDOWN_GRACE_MS + SHUTDOWN_FORCE_WAIT_MS);
+  for (const child of live) child.kill("SIGTERM");
+  exited.then(() => {
+    clearTimeout(escalate);
+    clearTimeout(deadline);
+    process.exit(forced ? 1 : 0);
   });
+}
+
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.once(signal, shutdown);
 }

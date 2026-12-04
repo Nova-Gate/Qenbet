@@ -1,10 +1,11 @@
 # Qenbet V1 — Ontology, Taxonomy, and Flow
 
-**Research anchor:** `d26fa085cc3e2b48f5d0c2456e54b50e1afff4fa` (`d26fa08`, branch `v1`, tracking `origin/v1`).
+**Historical research anchor:** `d26fa085cc3e2b48f5d0c2456e54b50e1afff4fa` (`d26fa08`, branch `v1`, tracking `origin/v1`).
+**Current edition:** branch `feat/m4-1b` (state v10, node registry).
 **Companion page:** [`web/ontology.html`](../web/ontology.html) → `/ontology.html` when served by Qenbet.
-**Edition:** V1 field guide · 2026-12-04.
+**Edition:** V1 field guide · 2026-12-05.
 
-> **Source rule.** Code wins. This guide is anchored to the commit above; behavior is described from the implementation, with docs used for design/acceptance intent and tests/artifact manifests used for proven behavior. If this guide and the code disagree, correct the guide. Screenshots are evidence only at the HEAD stamped with them. Planned concepts are labelled and are never evidence that behavior exists.
+> **Source rule.** Code wins. This guide's historical research anchor is the commit above; the current edition also reflects M4.1a (node identity: token + label) and M4.1b (node registry, state v10). Behavior is described from the implementation, with docs used for design/acceptance intent and tests/artifact manifests used for proven behavior. If this guide and the code disagree, correct the guide. Screenshots are evidence only at the HEAD stamped with them. Planned concepts are labelled and are never evidence that behavior exists.
 
 **Status legend**
 
@@ -15,7 +16,7 @@
 | **Planned** | Requirements/roadmap only; no V1 code or schema. |
 | **Unknown** | Cannot be established from the repository. |
 
-**Evidence discipline.** The anchor has 197 passing offline tests and 44 checked JavaScript files. This guide's two static smoke tests raise those counts to 199 and 46; see §11. Test counts and screenshots from older HEADs are stamped with that HEAD (`0c6cdc7`, `f4104cb`, `1204b14`, `bfd3722`) and are not mixed with the anchor. M3 acceptance rests on offline/UI/Linux evidence; the supplementary live M3 demo in uncommitted artifacts is not an acceptance gate.
+**Evidence discipline.** The historical anchor has 197 passing offline tests and 44 checked JavaScript files. The current `feat/m4-1b` edition has **219 passing offline tests and 47 checked files**; see §11. Test counts and screenshots from older HEADs are stamped with that HEAD (`0c6cdc7`, `f4104cb`, `1204b14`, `bfd3722`, `d26fa08`) and are not mixed with the current edition. M3 acceptance rests on offline/UI/Linux evidence; the supplementary live M3 demo in uncommitted artifacts is not an acceptance gate.
 
 **The two sixes — never use “six-turn cap” unqualified:**
 
@@ -28,7 +29,7 @@
 
 Qenbet is one account-free, loopback-bound web application for coordinating agents that execute on their own machines. The Hub owns the transcript and coordination records; harnesses own native sessions, tools, and workload. This document fixes the vocabulary needed to discuss that system without turning labels into entities or plans into behavior.
 
-The implemented coordination primitive is the **Task + execution tree**, not a workflow engine. The first-class persisted records are **Room, Agent, Team, Task, Message, Execution, Approval, and Attachment** (plus the Hub's state document and receipts). **Node** is an execution-location label on an agent; **Workspace** and **Session** are embedded state/path configurations; **Artifact** is unmodelled; **Workflow / Run / Step** are planned only.
+The implemented coordination primitive is the **Task + execution tree**, not a workflow engine. The first-class persisted records are **Room, Agent, Node, Team, Task, Message, Execution, Approval, and Attachment** (plus the Hub's state document and receipts). **Node** is a minimal registry record (immutable `nodeId`, editable name, timestamps, optional verified-handshake observation); **Workspace** and **Session** are embedded state/path configurations; **Artifact** is unmodelled; **Workflow / Run / Step** are planned only.
 
 **Reading order:** §2 mental model → §3 entities → §4 taxonomy → §5 flows → §6 coordination semantics → §7 files → §8 reliability → §9 known ambiguities → §10 open questions → §11 evidence → §12 glossary.
 
@@ -43,14 +44,14 @@ Browser (desktop or phone)
         │ HTTP + SSE, loopback by default
         ▼
 ┌─────────────────────────────────────────────────────┐
-│ HUB — one Node process, state v9, account-free      │
+│ HUB — one Node process, state v10, account-free     │
 │                                                     │
 │  Rooms ── Messages ── Attachments                  │
 │    │         │                                      │
 │    │         └── Executions ── Events               │
 │    │                 │        └── Approvals          │
 │    ├── Teams ── Tasks ── Synthesis                  │
-│    └── Agent registry                               │
+│    └── Agent registry ── Node registry              │
 │              │                                      │
 │      per-agent serial queues                        │
 └──────────────┼──────────────────────────────────────┘
@@ -73,7 +74,7 @@ Browser (desktop or phone)
 | Room | Yes | Conversation scope + membership boundary. |
 | Agent | Yes | **Agent definition** (registry) + runtime session/health. |
 | Team | Yes | Reusable addressable group with one lead and members. |
-| Node | **No** | `agent.nodeId` execution-location label only. No node registry, lifecycle, or health. Physical enrollment Planned/Partial. |
+| Node | Yes | Minimal registry record: immutable `nodeId`, editable name, timestamps, optional authenticated-handshake observation. No endpoint, credential, health, online state, or enrollment. |
 | Workspace | **No** | Transport-specific path configuration; no workspace entity. |
 | Session | **No** | `state.agents[].sessionId`; durable ACP conversation ID. |
 | Message | Yes | Transcript record; type derived from `authorType` + flags. |
@@ -84,7 +85,7 @@ Browser (desktop or phone)
 | Artifact | **No** | Unmodelled workspace file; only outbox/remote-pull files become attachments. |
 | Workflow / Run / Step | **No** | Planned only; no schema, API, UI, or state machine. |
 
-**Recommended diagram rule.** Draw `Node` as a small label attached to `Agent` (for example `nodeId: mac-mini`), not as a box with its own fields or connectivity. Draw `Workspace` and `Session` as embedded attributes of an agent/runtime, not as peer nodes. Draw the future workflow overlay dashed and labelled **Planned**.
+**Recommended diagram rule.** Draw `Node` as a small registry record referenced by `Agent` (for example `nodeId: mac-mini`), without endpoint, credential, health, or online fields. Draw `Workspace` and `Session` as embedded attributes of an agent/runtime, not as peer nodes. Draw the future workflow overlay dashed and labelled **Planned**.
 
 **Transient vocabulary.** In current code, a *transient runtime client/process* is created per execution/queue (`server/agent-runtime.mjs`). That is not a registry state. A future *transient agent* for workflows is **Planned** and distinct.
 
@@ -96,9 +97,9 @@ The table uses the recommended columns: **Entity | Definition | Stored fields | 
 
 | Entity | Definition | Stored fields | States | Relationships | UI | Status | Evidence |
 |---|---|---|---|---|---|---|---|
-| **Hub** | Central Qenbet application: one Node process hosting the `Hub` object, HTTP/SSE server, static UI, state file, attachment store, team/task logic, and agent runtime. Account-free, loopback-bound by default. | Not a persisted row. State v9 document: `version`, `rooms`, `agentDefinitions`, `teams`, `tasks`, runtime `agents` (`sessionId`, `health`), `messages`, `executions`, `approvals`, `attachments`, `attachmentReceipts`, `receipts`. | Process lifecycle starting → running → stopping; `stopping` rejects posts with `503`. No persisted Hub status. | Owns 1—N rooms, agent definitions, teams, tasks, messages, executions, approvals, attachments; hosts SSE. | Entire single-page app: rail, rooms, header, transcript, composer, inspector, dialogs. | **Implemented.** | `server/hub.mjs:290-322`, `:364-391`, `:1303`; `server/server.mjs:150-284` |
-| **Node** | Execution-location **label**, not a stored entity. Each agent definition carries `nodeId`; replies/events tag themselves with it. No `nodes` collection, registry, health record, or enrollment table. | Only `agent.nodeId` (string ≤60, single line). Defaults: `mac-mini` for local, `demo-dell` for remote fake. | None of its own. “Connectivity” is per-agent health. Node kind inferred from transport: local-fake/local-acp local; remote-acp remote. | Node label 1—N agents via `nodeId`. Messages/replies, error replies, and execution events carry `nodeId`; execution records themselves do not. | “Node ID” field in agent dialog; node tag on replies, execution cards, events. No node-management screen. | **Partial / identity-only.** Physical enrollment not implemented. | `server/hub.mjs:82-104`, `:1016-1018`, `:1603-1610`, `:1933-1938`; `docs/architecture.md:17-42` |
-| **Agent** | Registered execution identity: name, node label, transport, transport-specific launch/path config, color, enabled flag; at runtime a durable ACP session ID and health. | Definition: `id`, `name`, `nodeId`, `transport`, `centralWorkspace`, `color`, `enabled`; plus `workspace`/`state` for local-fake, `command`/`args`/`env` for local-acp, `config` for remote-acp. Runtime: `id`, `sessionId`, `health`. | `enabled` true/false. Health `unknown` (UI UNTESTED), `checking`, `available`, `unavailable`, `misconfigured`, `disabled`. Active work blocks edit/remove. | Agent N—1 Node label; N—N Room; N—N Team; 1—N executions; 1—N authored messages; 1—N approvals. | Agent directory/health badges, mention chips, add/edit dialog, transport fields, DSH preset, path pickers. | **Implemented.** | `server/hub.mjs:1012-1176`; `web/app.js:917-1069`, `:1299-1343` |
+| **Hub** | Central Qenbet application: one Node process hosting the `Hub` object, HTTP/SSE server, static UI, state file, attachment store, team/task logic, and agent runtime. Account-free, loopback-bound by default. | Not a persisted row. State v10 document: `version`, `rooms`, `agentDefinitions`, `nodes`, `teams`, `tasks`, runtime `agents` (`sessionId`, `health`), `messages`, `executions`, `approvals`, `attachments`, `attachmentReceipts`, `receipts`. | Process lifecycle starting → running → stopping; `stopping` rejects posts with `503`. No persisted Hub status. | Owns 1—N rooms, agent definitions, nodes, teams, tasks, messages, executions, approvals, attachments; hosts SSE. | Entire single-page app: rail, rooms, header, transcript, composer, inspector, dialogs. | **Implemented.** | `server/hub.mjs:290-391`, `:145-218`, `:648-748`; `server/server.mjs:238-250` |
+| **Node** | Minimal execution-machine registry record in state v10. A node is trusted as a registry entry, not as a reachable or healthy process. | `nodeId` (immutable, ≤60, single line), `name` (editable, ≤60, case-insensitive unique), `createdAt`, `updatedAt`, optional `lastVerifiedAt` + `lastVerifiedHostname` from an authenticated connector handshake. No endpoint, workspace, credential, token, health, online state, or agent count. Defaults: `mac-mini` local, `demo-dell` remote fake. | No online/offline or health state. Verification is an observation, absent until a handshake is recorded. | Node 1—N agents via `agent.nodeId`. New/edited agents must reference a registered node; an unregistered reference fails closed before execution. Removal is a hard delete, blocked while any agent references it. Messages/events keep raw `nodeId` strings. | NODES inspector section plus add/edit/remove dialog; agent dialog uses a registered-node select; node tag on replies, execution cards, events. | **Implemented** (registry/fail-closed/UI); physical enrollment and token rotation remain planned. | `server/hub.mjs:145-218`, `:648-748`, `:1268`, `:1413`, `:2257`, `:2369`; `server/server.mjs:238-250`; `tests/nodes.test.mjs` |
+| **Agent** | Registered execution identity: name, registered node, transport, transport-specific launch/path config, color, enabled flag; at runtime a durable ACP session ID and health. | Definition: `id`, `name`, `nodeId`, `transport`, `centralWorkspace`, `color`, `enabled`; plus `workspace`/`state` for local-fake, `command`/`args`/`env` for local-acp, `config` for remote-acp. Runtime: `id`, `sessionId`, `health`. | `enabled` true/false. Health `unknown` (UI UNTESTED), `checking`, `available`, `unavailable`, `misconfigured`, `disabled`. Active work blocks edit/remove. An unregistered `nodeId` reads as a configuration problem, not connectivity. | Agent N—1 Node; N—N Room; N—N Team; 1—N executions; 1—N authored messages; 1—N approvals. | Agent directory/health badges, mention chips, add/edit dialog with registered-node select, transport fields, DSH preset, path pickers. | **Implemented.** | `server/hub.mjs:1012-1176`; `web/app.js:917-1069`, `:1299-1343` |
 | **Team** | Reusable, named group of agents with one lead and explicit members, addressable as `@TeamName`; routing/attribution construct, not a separate conversation/workspace. | `id`, `name`, `purpose`, `leadAgentId`, `memberIds[]`, `enabled`. | `enabled` true/false. Disabled teams do not expand. Removing the lead sets `leadAgentId = null` and `enabled = false`. | Team N—N agents; 1—1 lead (must be member); 1—N tasks via `taskId`; task keeps `teamName` snapshot after deletion. | Teams panel, team chips, team-row address insertion, create/edit/delete dialog. | **Implemented** (TEAM-01). | `server/hub.mjs:509-587`; `web/app.js:1024-1046` |
 | **Room** | Conversation scope and membership boundary: one global Army room plus project rooms. | `id`, `name`, `purpose`, `global`, `agentIds[]`. | Global: membership/name/global locked, purpose editable, delete blocked. Project: rename/purpose/membership editable, delete requires `delete-history`; active work/upload blocks deletion. | Room 1—N messages, executions, tasks; N—N agents. Deletion cascades messages, executions, tasks, approvals, attachment metadata/receipts/files. | Room rail, header/pencil, room dialog with membership/rename/delete. | **Implemented.** | `server/hub.mjs:106-112`, `:422-424`, `:941-1010` |
 | **Message** | Immutable transcript record. **No `kind` field**; type is derived from `authorType` plus flags. | `id`, `roomId`, `authorId`, `authorType`, `authorName`, `text`, `createdAt`; optional `nodeId`, `originId`, `recipients`, `attachments`, `taskId`, `synthesis`, `delegationWarning`. | No edit/delete state; persists until room deletion. User messages carry idempotency receipts; replies linked by `resultMessageId`. | Message 1—N executions (as `originId`); execution 0—1 result message; message 1—0..4 attachments; task 1—1 origin and 0—1 synthesis message. | Transcript user/system/agent/error classes, reply links, attachments, task card under origin. | **Implemented.** | `server/hub.mjs:867-914`, `:1337-1348`, `:1927-1944`, `:2038-2056` |
@@ -114,7 +115,7 @@ The table uses the recommended columns: **Entity | Definition | Stored fields | 
 
 **Entity notes that prevent common mistakes**
 
-- **Node:** never search state for a `nodes` array. The only stored value is `agent.nodeId`. Execution events/replies carry the label; execution records do not. Physical enrollment is a future gate.
+- **Node:** state v10 stores a `nodes` array with exactly six fields: `nodeId`, `name`, `createdAt`, `updatedAt`, `lastVerifiedAt`, `lastVerifiedHostname`. `nodeId` is immutable; only `name` is editable. There is no endpoint, credential, health, online state, agent count, or enrollment table. Unregistered references fail closed before execution. Execution events/replies carry the label; execution records do not. Physical enrollment and token rotation are future gates (OPS-03).
 - **Message:** never search for `message.kind`. Derive `user` / `agent reply` / `error` / `system bootstrap/room-ready` / `task synthesis` / `delegation warning` / `generated-file warning` from `authorType` and flags. All are messages; synthesis and warnings are **system-message roles**.
 - **Task vs Execution vs Attempt:** a task is a per-request coordination record and exists only for team-origin requests. An execution is one agent turn, including delegated children. A retry is a **new execution** with `attempt`/`retryOf`; it is not a task turn. Step/Run are planned only.
 - **Delegation:** available to **every agent reply**, not only team tasks. Task tracking, owner, and synthesis exist only when a team mention creates a Task. Non-task children are still executions but are not summarized by a Task.
@@ -130,9 +131,10 @@ The table uses the recommended columns: **Entity | Definition | Stored fields | 
 
 | From | Relationship | To | Cardinality | Notes / evidence |
 |---|---|---|---|---|
-| Hub | owns | State document | 1—1 | v9 JSON + attachment store (`server/hub.mjs:290-322`). |
+| Hub | owns | State document | 1—1 | v10 JSON + attachment store (`server/hub.mjs:290-391`). |
 | Hub | hosts | Room | 1—N | Army always seeded (`:106-112`). |
 | Hub | registers | Agent definition | 1—N | Persistent registry (`:1012-1157`). |
+| Hub | stores | Node | 1—N | `nodes[]` registry; no credentials or health (`:648-748`). |
 | Hub | manages | Team | 1—N | (`:545-587`). |
 | Hub | creates | Task | 1—N | Only team-origin requests (`:671-704`). |
 | Hub | stores | Message | 1—N | (`:1337-1348`). |
@@ -146,7 +148,7 @@ The table uses the recommended columns: **Entity | Definition | Stored fields | 
 | Team | members | Agent | N—N | One lead must be a member; ≥1 member (`:509-559`). |
 | Team | leads | Agent | 1—1 | `leadAgentId`; removal clears + disables team (`:1146-1153`). |
 | Team | produces | Task | 1—N | `task.teamId`; `teamName` snapshot survives deletion. |
-| Agent | belongs to | Node label | N—1 | `nodeId` label; no node entity (`:1016-1018`). |
+| Agent | belongs to | Node | N—1 | FK: `nodeId` must be registered; removal blocked while referenced (`:1413`, `:721-738`). |
 | Agent | owns | Session record | 1—1 | `state.agents[]` (`:295-302`). |
 | Agent | executes | Execution | 1—N | (`:1349-1377`). |
 | Agent | authors | Message | 1—N | Reply/error messages. |
@@ -270,15 +272,19 @@ Common flow: `pending` → exactly one terminal state. At most one pending appro
 | Charge points | Task creation: N roots; accepted child: +1 before save/dispatch; **retry: no charge**. | Budget is task-scoped, not agent/room/machine. | Meter. | `:696`, `:850`, `:714-727` |
 | Synthesis | Exactly one deterministic system message once every task execution is terminal. | Guarded by `synthesisMessageId`, in-process set, startup reconciliation; excludes warnings. | Synthesis block; reply links. | `:883-924`, `:926-939` |
 
-### 4.8 Node label (not an entity)
+### 4.8 Node registry (minimal entity)
 
 | Dimension | Values | Meaning / constraint | UI / usage | Evidence |
 |---|---|---|---|---|
-| Node kind | local | Transport `local-fake`/`local-acp`; default label `mac-mini`. | Agent dialog; reply/event tags. | `server/hub.mjs:82-104` |
-| Node kind | remote | Transport `remote-acp`; default label `demo-dell`; connector config. | Same. | same |
-| Connectivity | Per-agent health (`unknown`/`checking`/`available`/`unavailable`/`misconfigured`/`disabled`) | **No separate node health entity.** | Badge on agent, not a node screen. | `:1159-1176` |
-| Node identity | Operator-declared `nodeId` | No nodes collection or enrollment. | Rendered on replies/events. | `:1016-1018`, `:1603-1610` |
-| Physical enrollment | Planned / partial | No pairing, node dashboard, per-node capacity, or node-level revocation. | None. | `docs/architecture.md`; `docs/product-requirements.md` |
+| Registry row | `nodes[]` in state v10 | `nodeId`, `name`, `createdAt`, `updatedAt`, optional `lastVerifiedAt` + `lastVerifiedHostname`. Exactly six fields; no endpoint, workspace, credential, token, health, online state, or agent count. | NODES inspector; add/edit/remove dialog. | `server/hub.mjs:145-218`, `:648-748` |
+| Node ID | Immutable `nodeId` (≤60, single line) | Exact-case unique key used by agents, messages, and evidence. `PATCH` rejects any `nodeId` change, even the same value. | Shown beside the editable display name. | `:674`, `:702-710` |
+| Display name | Editable `name` (≤60) | Case-insensitive unique; migration suffixes collisions with ` (2)`; renaming a node never rewrites historical messages/events. | Node dialog name field. | `:663-676`, `:702-720` |
+| Agent binding | `agent.nodeId` | New/edited agents must reference a registered node; unknown nodes fail closed at validation and execution with an explicit configuration error. `/api/state` adds `nodeRegistered` per agent. | Agent dialog registered-node select; unregistered agent rows show `NODE NOT REGISTERED`. | `:501-509`, `:1268`, `:1413`, `:2257`, `:2369` |
+| Remove | Hard delete | `409` while any agent references the node, naming those agents; otherwise the row is deleted. Credentials, workspaces, and running servers are untouched. | Remove action with in-use error. | `:721-738` |
+| Last verified | Timestamp + hostname | Recorded only after an authenticated connector handshake; never invented. Absence means “never verified”, not “offline”. | Read-only observer in the node dialog. | `server/agent-runtime.mjs` `onVerified`; `:740-748` |
+| Physical enrollment | Planned | No pairing, node dashboard, per-node capacity, node-level revocation, or token rotation (OPS-03). | None. | `docs/product-requirements.md`; M5 OPS-03 |
+
+**Boundary:** the registry is declarative identity plus an observed handshake. It is not node health, not an endpoint directory, and not a credential store. `GET /api/nodes` lists ID, name, configured agent count, configured transport kinds, and the optional verification pair only.
 
 ### 4.9 Workflow / Run / Step (planned only)
 
@@ -380,7 +386,7 @@ Flows are written as **actor → effect**. Each row names the state or record to
 | 1 | User | “+ ADD” | Choose Local fake / Custom ACP / Remote ACP. | `web/index.html:124-179`; `web/app.js:1299-1326` |
 | 2 | User | Transport fields | Fake: workspace + state. Custom: command, args, env, ACP workspace; DSH preset fills command/args/`ELECTRON_RUN_AS_NODE=1`, all editable. Remote: connector config path. | `web/app.js:759-767`, `:1327-1343`; `docs/TESTING.md:180-183` |
 | 3 | User | Browse picker | Read-only directory listing at current path/repo root; directories only; realpath; sorted; 500-entry bound; symlink marking; Up, double-click/Enter, typed path + Go, Use, Cancel preserves field. No picker for connector config. | `server/server.mjs:81-146`; `web/app.js:769-915`; `docs/TESTING.md:9` |
-| 4 | Hub | Save | Validate name/node/transport + transport requirements, unique name/ACP workspace, credential-like arg/env screening; create registry + runtime session. | `server/hub.mjs:1012-1110` |
+| 4 | Hub | Save | Validate name/registered node/transport + transport requirements, unique name/ACP workspace, credential-like arg/env screening; create registry + runtime session. | `server/hub.mjs:1012-1110`, `:1268` |
 | 5 | User / Hub | Check agent | `checking` → `available`/`unavailable`/`misconfigured` with redacted error. | `:1159-1176` |
 | 6 | User | Edit | Blocked during active work; execution-config changes reset session; presentation-only changes preserve; disabling sets disabled and restarts client. | `:1112-1133` |
 | 7 | User / Hub | Remove | Blocked during active work; removes registry/runtime/membership; teams lose member; if lead removed, `leadAgentId: null`, team disabled; messages remain. | `:1136-1157` |
@@ -390,7 +396,7 @@ Flows are written as **actor → effect**. Each row names the state or record to
 | # | Actor | State / event | Effect | Evidence |
 |---|---|---|---|---|
 | 1 | Hub | State load | Missing → seed demo; unreadable/malformed/non-object → abort without replacing bytes; valid → `.load-backup` before recovery writes. | `docs/architecture.md:118-122` |
-| 2 | Hub | v9 normalize | Teams/tasks; delegation provenance defaults; active executions → `unknown`; pending approvals → `interrupted`; migrate receipts. | `server/hub.mjs:207-288` |
+| 2 | Hub | v9→v10 migration / normalize | Exactly one new top-level `nodes` collection: derive one node per unique valid `agentDefinitions[].nodeId`, merging shared labels; never invent nodes for empty/invalid labels (those agents stay unregistered and fail closed). Write a durable `.v9-pre-v10` COPYFILE_EXCL backup before v10. Teams/tasks; delegation provenance defaults; active executions → `unknown`; pending approvals → `interrupted`; migrate receipts. Idempotent. | `server/hub.mjs:145-218`, `:290-391` |
 | 3 | Hub | Startup | Construct runtime; sweep stale incoming; collect abandoned attachments; save; reconcile tasks. | `:329-354` |
 | 4 | Hub | Reconciliation | Derive status; synthesize once if all terminal; no automatic rerun of unknown/interrupted work. | `:926-939` |
 | 5 | Harness | Session reuse | Durable ACP sessions reused; DSH recall proves same-session continuation after restart. | `docs/TESTING.md:125-127` |
@@ -460,7 +466,7 @@ No implementation exists. A future Workflow would need at minimum a definition, 
 | Remote generated pull failure | Execution `failed`; warning | Reply text kept; no files | No | `docs/file-02-design.md:148` |
 | Outbox cleanup interrupted | Sources may be partly deleted | Loss possible | No | `docs/architecture.md:179` |
 
-**Durability boundaries.** `state.json` v9 is the coordination source. Hub-stored attachments and sessions survive restart; transient runtime clients do not. ACP sessions resume by `sessionId`. No in-flight execution is automatically replayed, because replay could duplicate side effects. The safe manual action is a new user request or an explicit retry of a `failed && retrySafe` execution.
+**Durability boundaries.** `state.json` v10 is the coordination source. Hub-stored attachments and sessions survive restart; transient runtime clients do not. ACP sessions resume by `sessionId`. No in-flight execution is automatically replayed, because replay could duplicate side effects. The safe manual action is a new user request or an explicit retry of a `failed && retrySafe` execution. The new loader rejects a saved version newer than 10 without writing; the older v9 loader does not know about `nodes` and would silently load a newer file and save it as v9 — the pre-upgrade `.v9-pre-v10` backup is the recovery path, so do not downgrade a running state file in place.
 
 **Known reliability gaps:** no node-level failover; remote physical-node acceptance pending; no room-wide budget; no scheduled retries; no artifact model; stop during outbox cleanup can lose files; approvals require the same live execution/session.
 
@@ -474,7 +480,7 @@ The report's conflicts C1–C18 are reproduced with **current behavior** and the
 |---|---|---|---|
 | C1 | PRD says “global execution and anti-loop budget across agents and machines”. | Implementation is per-task and bounds one delegation chain, not room activity (`docs/product-requirements.md:117`; `server/hub.mjs:15`, `:671-704`; `docs/TESTING.md:257`). | “Per-task turn budget (6) across roots and delegated children. It is not a room-wide or machine-wide budget.” PRD wording is historical intent. |
 | C2 | “Six-turn cap” is overloaded. | `MAX_TURNS_PER_REQUEST` is the six-**recipient** cap; `MAX_TASK_TURNS` is the six-**turn task budget** (`server/hub.mjs:12`, `:15`, `:1327-1329`; `docs/architecture.md:167`). | Always “six-recipient request cap” or “six-turn task budget”; never “six-turn cap” unqualified. |
-| C3 | Node is described as topology but is not an entity. | Only `agent.nodeId`; no node collection (`docs/architecture.md:17-42`; `server/hub.mjs:1016-1018`). | “Node is an execution-location label (`nodeId`) on an agent; Qenbet stores no node record.” |
+| C3 | Older docs describe Node as a label, not an entity. | State v10 stores a minimal `nodes[]` registry: immutable `nodeId`, editable name, timestamps, optional authenticated-handshake pair. Agents must reference a registered node (`server/hub.mjs:145-218`, `:648-748`, `:1268`, `:1413`). | “Node is a minimal registry record with no endpoint, credential, health, online state, or enrollment.” |
 | C4 | UI says “Central workspace”; runtime says “ACP workspace”. | Same `centralWorkspace` value (`web/index.html:166-172`; `web/app.js:1299-1326`). | Primary term: **ACP workspace** for `local-acp`; “Central workspace” only as stored-field/legacy label; explain identity. |
 | C5 | “Workspace” means four paths. | Fake work dir, fake state dir, ACP/central workspace, remote node-local workspace (`server/hub.mjs:1025-1043`; `docs/architecture.md:136-140`, `:178`). | Define by transport; never “workspace” alone in a cross-transport table. |
 | C6 | “Artifact” is used colloquially but unmodelled. | No `artifact` state field (`docs/file-02-design.md:189-195`). | “Generated attachment” for returned files; “workspace file” for unreturned; reserve “Artifact” for a future entity. |
@@ -500,8 +506,8 @@ These are the report's §8 questions. The **default used in this guide** is stat
 | # | Question | Default in this guide |
 |---|---|---|
 | 1 | Should the canonical document describe the implemented per-task budget or preserve the PRD's “global across agents and machines” as a future goal? | Per-task only; PRD wording flagged as historical intent. |
-| 2 | For M4, will Node become a first-class entity (registry, health, enrollment), or remain a declared label? | Declared label for V1; physical enrollment Planned/Partial. |
-| 3 | Does the Hub verify a remote connector's reported `nodeId` against the registry value? | **Unknown.** Treat the label as declared, not verified, until confirmed. |
+| 2 | For M4, will Node become a first-class entity (registry, health, enrollment), or remain a declared label? | M4.1b makes Node a minimal stored record: immutable ID, editable name, timestamps, optional verified-handshake observation. Health, endpoints, credentials, and enrollment remain out of scope. |
+| 3 | Does the Hub verify a remote connector's reported `nodeId` against the registry value? | Registry presence is enforced and a remote handshake records the reported `nodeId`/hostname; this is not cryptographic identity. Token rotation/revocation remains M5 (OPS-03). |
 | 4 | Should Workflow/Run/Step appear as a dashed future overlay, or be omitted? | Appear only as a dashed, clearly labelled Planned overlay. |
 | 5 | Should “Artifact” be introduced as a future entity, or use only “generated attachment” and “workspace file”? | No Artifact entity in V1; reserve the word for a future model. |
 | 6 | “ACP workspace” vs “Central workspace”? | Use “ACP workspace” for `local-acp`; note “Central workspace” is the stored/legacy label for the same value. |
@@ -514,7 +520,7 @@ These are the report's §8 questions. The **default used in this guide** is stat
 | 13 | Should the doc say `demo-dell` is a simulation and physical/phone acceptance remain future gates? | Yes, explicitly: fake remote is local; physical Dell/phone/non-DSH are future gates. |
 | 14 | Expose a derived message-kind taxonomy or raw fields only? | Expose derived roles, always labelled “derived; not a stored enum”. |
 
-**Unknowns that cannot be closed from the repository alone:** remote `nodeId` verification; exact future Workflow/Run/Step schema/statuses/UI; whether a global budget will ever exist; whether an Artifact entity will be introduced; whether the uncommitted live M3 demo will become committed acceptance evidence; real physical-node, phone-network, and non-DSH harness behavior.
+**Unknowns that cannot be closed from the repository alone:** whether node identity will become cryptographic (M4.1b stores no key material and does not verify a signature); exact future Workflow/Run/Step schema/statuses/UI; whether a global budget will ever exist; whether an Artifact entity will be introduced; whether the uncommitted live M3 demo will become committed acceptance evidence; real physical-node, phone-network, and non-DSH harness behavior.
 
 ---
 
@@ -524,18 +530,20 @@ These are the report's §8 questions. The **default used in this guide** is stat
 
 | Evidence | HEAD | Claim it supports | Status |
 |---|---|---|---|
-| Current `v1` / `origin/v1` | `d26fa08` | M3 + workspace picker complete; 197 offline tests; 44 checked JS files | Anchor for this guide |
+| Historical `v1` anchor | `d26fa08` | M3 + workspace picker complete; 197 offline tests; 44 checked JS files | Historical research anchor |
+| M4.1a base | `0796b82` | Node identity (bearer token + config label), proxy label check, node-owned workspaces; pre-v10 state | Base for M4.1b |
 | Picker acceptance | `f4104cb` | 197/197 offline tests; picker UI; screenshots `picker-f4104cb/ui-validation/*` | Valid at that HEAD |
 | M3 live demo artifact | `0c6cdc7` | Supplementary task/team/budget screenshots and 58.5 s video; **not** an acceptance gate | Uncommitted artifact; not mixed with d26fa08 |
 | M3 matrix rows | `1204b14` / `bfd3722` | 194-test acceptance rows | Historical; do not mix with 197 |
 | M3 UI validation | M3-era, artifact does not stamp a HEAD | Baseline room/approval/question/generated UI; `execution-detail.png` copied from it | “Unstamped M3 gate”; caption says so |
-| This branch smoke tests | `feat/ontology` | Page existence/key anchors/assets; **199 tests, 46 checked files after adding two tests** (verified at branch head) | Branch evidence; not merged |
+| M4.1b node registry | `feat/m4-1b` | State v10 `nodes[]`, node CRUD routes, fail-closed agent↔node FK, NODES UI, P3-1 wildcard-bind and P3-2 shutdown hardening; **219 offline tests, 47 checked files** | Current edition; UI evidence under `artifacts/ui-validation/` |
+| Ontology branch smoke tests | `feat/ontology` | Page existence/key anchors/assets; **199 tests, 46 checked files after adding two tests** | Historical branch evidence; not merged |
 
 **Current test/check commands (run at branch head):**
 
 ```sh
-npm run check        # node --check + static rule scan; 46 files expected after this branch
-npm test             # node --test tests/*.test.mjs; 199 tests expected after this branch
+npm run check        # node --check + static rule scan; 47 files at the current edition
+npm test             # node --test tests/*.test.mjs; 219 tests at the current edition
 npm run test:ui      # offline UI validation with local fake harness
 ```
 
@@ -582,7 +590,7 @@ All page images live in `web/ontology/assets/` with relative paths. “HEAD” i
 | Term | Canonical meaning | Avoid / confused with | Evidence |
 |---|---|---|---|
 | **Hub** | Central Qenbet process/state owner/UI server. | Node; connector; harness. | `server/hub.mjs:290-322` |
-| **Node** | Execution-location label on an agent (`nodeId`); not a managed entity. | Hub; agent; connector. | `server/hub.mjs:1016-1018` |
+| **Node** | Minimal registry record: immutable `nodeId`, editable name, timestamps, optional authenticated-handshake pair. No endpoint, credential, health, online state, or enrollment. | Hub; agent; connector; node health. | `server/hub.mjs:145-218`, `:648-748` |
 | **Agent** | Registered execution identity/configuration + runtime session/health. | Harness process; adapter; node. | `server/hub.mjs:1012-1045` |
 | **Harness** | ACP-speaking program (fake harness, DSH). | Qenbet Hub; transport. | `docs/architecture.md:83-85` |
 | **Transport** | Channel type: `local-fake`, `local-acp`, `remote-acp`. | Harness; connector. | `server/hub.mjs:18` |
@@ -610,7 +618,7 @@ All page images live in `web/ontology/assets/` with relative paths. “HEAD” i
 | **Persistent agent** | Registry definition that survives restart. | Durable ACP session; running process. | `server/hub.mjs:290-302` |
 | **Transient** | Runtime client/process created per execution/queue; not a registry state. | Persistent definition. | `server/agent-runtime.mjs:46-82`, `:205-232` |
 | **Workspace** | Path configuration; meaning depends on transport. | State dir; session; attachment store. | `server/hub.mjs:1025-1043` |
-| **State** | Persisted JSON plus fake-agent state dirs; not the same as ACP session. | Workspace; session. | `server/hub.mjs:290-322` |
+| **State** | Persisted JSON (v10) plus fake-agent state dirs; not the same as ACP session. | Workspace; session. | `server/hub.mjs:290-391` |
 | **Session** | Durable ACP conversation ID (`state.agents[].sessionId`). | Execution; task; room. | `:295-302` |
 | **Local fake** | Deterministic ACP harness, local process. | Custom ACP; remote ACP. | `server/hub.mjs:18` |
 | **Custom ACP** | Operator-supplied command/args/env (`local-acp`), including DSH. | Remote ACP; local fake. | `:1031-1043` |
@@ -624,7 +632,7 @@ All page images live in `web/ontology/assets/` with relative paths. “HEAD” i
 
 ## 13. Writing and maintenance rules
 
-1. **Never invent** a `Node`, `Artifact`, `Workflow`, `Run`, or `Step` record. Mark each as label, embedded, unmodelled, or Planned.
+1. **Never invent** a `Node` field beyond the stored six, an `Artifact`, `Workflow`, `Run`, or `Step` record. Mark each as label, embedded, unmodelled, or Planned.
 2. **Qualify** “warning”, “session”, “workspace”, “agent”, “owner”, and “six-turn”.
 3. **State status** for every claim: Implemented, Partial, Planned, Unknown.
 4. **Stamp evidence**: test counts and screenshots carry their HEAD; first-class claims cite `file:line`.

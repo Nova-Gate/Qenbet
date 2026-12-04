@@ -12,7 +12,9 @@ const roomList = document.querySelector("#room-list");
 const mentionRow = document.querySelector("#mention-row");
 const connectionState = document.querySelector("#connection-state");
 const toast = document.querySelector("#toast");
-let state = { rooms: [], agents: [], teams: [], tasks: [], messages: [], executions: [], approvals: [] };
+let state = { rooms: [], agents: [], nodes: null, teams: [], tasks: [], messages: [], executions: [], approvals: [] };
+let nodesError = null;
+let editingNodeId = null;
 let currentRoomId = "army";
 try { currentRoomId = localStorage.getItem("qenbet.room") || "army"; } catch {}
 let toastTimer;
@@ -1084,7 +1086,7 @@ function openAgentDialog(agent = null) {
   document.querySelector("#agent-dialog-title").textContent = agent ? `Edit ${agent.name}` : "Add an agent";
   document.querySelector("#agent-id").value = agent?.id ?? "";
   document.querySelector("#agent-name-input").value = agent?.name ?? "";
-  document.querySelector("#agent-node-input").value = agent?.nodeId ?? "mac-mini";
+  populateAgentNodeSelect(agent?.nodeId ?? null);
   document.querySelector("#agent-transport").value = agent?.transport ?? "local-fake";
   document.querySelector("#agent-workspace").value = agent?.workspace ?? "";
   document.querySelector("#agent-state").value = agent?.state ?? "";
@@ -1142,6 +1144,107 @@ function openTeamDialog(team = null) {
   document.querySelector("#team-dialog").showModal();
 }
 
+const NODE_VERIFICATION_STALE_MS = 7 * 24 * 60 * 60 * 1_000;
+
+function nodeVerification(node) {
+  if (!node.lastVerifiedAt || !node.lastVerifiedHostname) {
+    return { text: "NEVER VERIFIED · no authenticated handshake recorded", stale: false, observed: false };
+  }
+  const verifiedAt = new Date(node.lastVerifiedAt).getTime();
+  const stale = Number.isFinite(verifiedAt) && Date.now() - verifiedAt > NODE_VERIFICATION_STALE_MS;
+  const label = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(node.lastVerifiedAt));
+  return {
+    text: `${stale ? "STALE · " : "VERIFIED · "}${label} · ${node.lastVerifiedHostname}`,
+    stale,
+    observed: true,
+  };
+}
+
+function nodeAgents(nodeId) {
+  return (state.agents ?? []).filter((agent) => agent.nodeId === nodeId);
+}
+
+function openNodeDialog(node = null) {
+  closeDrawers();
+  const dialog = document.querySelector("#node-dialog");
+  const form = document.querySelector("#node-form");
+  form.reset();
+  editingNodeId = node?.nodeId ?? null;
+  const idField = document.querySelector("#node-id-input");
+  idField.value = node?.nodeId ?? "";
+  idField.disabled = Boolean(node);
+  document.querySelector("#node-id-hint").textContent = node
+    ? "Node IDs are immutable. Only the display name can change."
+    : "Exact label used by agents and evidence. Immutable once created.";
+  document.querySelector("#node-name-input").value = node?.name ?? "";
+  document.querySelector("#node-dialog-title").textContent = node ? `Edit ${node.name}` : "Add a node";
+  document.querySelector("#save-node-button").textContent = node ? "Save name" : "Add node";
+  document.querySelector("#remove-node-button").hidden = !node;
+  const error = document.querySelector("#node-dialog-error");
+  error.hidden = true;
+  error.textContent = "";
+  const referenced = node ? nodeAgents(node.nodeId) : [];
+  const inUse = document.querySelector("#node-in-use-note");
+  inUse.hidden = referenced.length === 0;
+  inUse.textContent = referenced.length
+    ? `In use by ${referenced.length} agent${referenced.length === 1 ? "" : "s"}: ${referenced.map((agent) => `${agent.name} (${agent.id})`).join(", ")}. Removal is blocked until ${referenced.length === 1 ? "that agent is" : "those agents are"} reassigned or removed.`
+    : "";
+  const observer = document.querySelector("#node-observer");
+  observer.hidden = !node;
+  if (node) {
+    const verification = nodeVerification(node);
+    document.querySelector("#node-verified-text").textContent = verification.observed
+      ? `${verification.stale ? "This handshake is stale." : "Clean authenticated handshake."} Last observed ${new Date(node.lastVerifiedAt).toLocaleString()} from ${node.lastVerifiedHostname}.`
+      : "Never verified. A timestamp appears only after a clean authenticated handshake; none has been observed for this node.";
+  }
+  dialog.showModal();
+}
+
+function updateAgentNodeHint() {
+  const select = document.querySelector("#agent-node-input");
+  const hint = document.querySelector("#agent-node-hint");
+  const selected = select.selectedOptions[0];
+  const unregistered = selected?.dataset.unregistered === "true";
+  select.setCustomValidity(unregistered ? "Choose a registered node. Agents on an unregistered node fail closed." : "");
+  if (!(state.nodes ?? []).length) {
+    hint.textContent = "No nodes are registered. Add one in the NODES panel before registering an agent.";
+  } else if (unregistered) {
+    hint.textContent = "This node is not registered. Choose a registered node; unregistered agents fail closed.";
+  } else {
+    hint.textContent = "Agents execute only on a registered node. Node IDs are immutable.";
+  }
+}
+
+function populateAgentNodeSelect(currentNodeId = null) {
+  const select = document.querySelector("#agent-node-input");
+  select.replaceChildren();
+  const nodes = state.nodes ?? [];
+  const missing = Boolean(currentNodeId) && !nodes.some((node) => node.nodeId === currentNodeId);
+  if (missing) {
+    const option = document.createElement("option");
+    option.value = currentNodeId;
+    option.textContent = `${currentNodeId} · NOT REGISTERED`;
+    option.dataset.unregistered = "true";
+    select.append(option);
+  }
+  for (const node of nodes) {
+    const option = document.createElement("option");
+    option.value = node.nodeId;
+    option.textContent = `${node.name} · ${node.nodeId}`;
+    select.append(option);
+  }
+  if (!nodes.length && !missing) {
+    const option = document.createElement("option");
+    option.value = "";
+    option.textContent = "No registered nodes — add one first";
+    select.append(option);
+  }
+  select.value = currentNodeId && [...select.options].some((option) => option.value === currentNodeId)
+    ? currentNodeId
+    : nodes[0]?.nodeId ?? "";
+  updateAgentNodeHint();
+}
+
 function renderAgents() {
   document.querySelector("#army-count").textContent = String(state.agents.length).padStart(2, "0");
   agentList.replaceChildren();
@@ -1160,9 +1263,13 @@ function renderAgents() {
     const healthError = typeof agent.health?.error === "string" ? agent.health.error.trim() : "";
     if (healthError) badge.title = healthError;
     name.append(badge);
-    const nodeLine = `${agent.nodeId}${agent.sessionReady ? " · session saved" : ""}`;
-    const node = element("span", "agent-node", nodeLine);
-    if (agent.sessionReady) {
+    const unregistered = agent.nodeRegistered === false;
+    const nodeLine = `${agent.nodeId}${agent.sessionReady ? " · session saved" : ""}${unregistered ? " · NODE NOT REGISTERED" : ""}`;
+    const node = element("span", `agent-node${unregistered ? " agent-node-unregistered" : ""}`, nodeLine);
+    if (unregistered) {
+      node.title = "This node is not registered; the agent fails closed with a configuration error.";
+      node.setAttribute("aria-label", `${nodeLine}. This node is not registered; the agent fails closed.`);
+    } else if (agent.sessionReady) {
       node.title = "Session saved: this agent can resume its stored ACP session.";
       node.setAttribute("aria-label", `${nodeLine}. Session saved; this agent can resume its stored ACP session.`);
     }
@@ -1238,6 +1345,75 @@ function renderTeams() {
   document.querySelector("#delegation-fanout").textContent = Number.isFinite(fanout) ? String(fanout) : "—";
 }
 
+function renderNodes() {
+  const list = document.querySelector("#node-list");
+  const count = document.querySelector("#node-count");
+  const warning = document.querySelector("#unregistered-node-warning");
+  list.replaceChildren();
+  const nodes = state.nodes;
+  const unregistered = (state.agents ?? []).filter((agent) => agent.nodeRegistered === false);
+  warning.hidden = unregistered.length === 0;
+  if (unregistered.length) {
+    warning.textContent = `${unregistered.length} agent${unregistered.length === 1 ? "" : "s"} reference${unregistered.length === 1 ? "s" : ""} an unregistered node: ${unregistered.map((agent) => `${agent.name} (${agent.id})`).join(", ")}. They fail closed with a configuration error until the node is added or the agent is reassigned.`;
+  }
+  if (nodesError) {
+    const permission = nodesError.status === 403;
+    count.textContent = "!";
+    list.dataset.nodeState = permission ? "permission" : "error";
+    const block = element("div", "node-error");
+    block.append(element("strong", "", permission ? "PERMISSION REJECTED" : "NODES UNAVAILABLE"));
+    block.append(element("span", "", permission
+      ? `The local origin guard refused this request. ${nodesError.message}`
+      : nodesError.message || "The node list could not be loaded."));
+    const retry = element("button", "text-button", "RETRY");
+    retry.type = "button";
+    retry.addEventListener("click", () => { nodesError = null; renderNodes(); refresh(); });
+    block.append(retry);
+    list.append(block);
+    return;
+  }
+  if (nodes === null || nodes === undefined) {
+    count.textContent = "—";
+    list.dataset.nodeState = "loading";
+    list.append(element("div", "node-empty", "Loading nodes…"));
+    return;
+  }
+  count.textContent = String(nodes.length).padStart(2, "0");
+  if (!nodes.length) {
+    list.dataset.nodeState = "empty";
+    const block = element("div", "node-empty");
+    block.append(element("span", "", "No nodes registered. Agents cannot run until their node is added."));
+    const add = element("button", "text-button", "ADD A NODE");
+    add.type = "button";
+    add.addEventListener("click", () => openNodeDialog());
+    block.append(add);
+    list.append(block);
+    return;
+  }
+  list.dataset.nodeState = "ready";
+  for (const node of nodes) {
+    const agents = nodeAgents(node.nodeId);
+    const transports = [...new Set(agents.map((agent) => agent.transport))].map((transport) => TRANSPORT_LABELS[transport] ?? transport);
+    const row = element("div", "node-row");
+    row.dataset.nodeId = node.nodeId;
+    const identity = element("button", "node-identity");
+    identity.type = "button";
+    identity.setAttribute("aria-label", `Edit node ${node.name}`);
+    identity.append(element("span", "node-name", node.name));
+    identity.append(element("span", "node-meta", `${node.nodeId} · ${agents.length} agent${agents.length === 1 ? "" : "s"}${transports.length ? ` · ${transports.join(", ")}` : ""}`));
+    const verification = nodeVerification(node);
+    identity.append(element("span", `node-verified${verification.stale ? " is-stale" : ""}`, verification.text));
+    identity.addEventListener("click", () => openNodeDialog(node));
+    const edit = element("button", "node-edit");
+    edit.type = "button";
+    edit.setAttribute("aria-label", `Edit node ${node.name}`);
+    edit.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16-1 5 5-1L19 9l-4-4L4 16ZM13.5 6.5l4 4"/></svg>';
+    edit.addEventListener("click", () => openNodeDialog(node));
+    row.append(identity, edit);
+    list.append(row);
+  }
+}
+
 function renderMentions() {
   mentionRow.replaceChildren();
   for (const team of roomTeams()) {
@@ -1265,6 +1441,7 @@ function renderAll() {
   renderRooms();
   renderHeader();
   renderAgents();
+  renderNodes();
   renderTeams();
   renderMentions();
   renderMessages();
@@ -1294,6 +1471,7 @@ setInterval(updateCountdowns, 1_000);
 async function refresh() {
   try {
     state = await api("/api/state");
+    nodesError = null;
     const roomIds = new Set(state.rooms.map((room) => room.id));
     for (const id of roomDrafts.keys()) if (!roomIds.has(id)) roomDrafts.delete(id);
     if (!state.rooms.some((room) => room.id === currentRoomId)) {
@@ -1304,6 +1482,8 @@ async function refresh() {
     renderAll();
     updateCountdowns();
   } catch (error) {
+    nodesError = error;
+    renderNodes();
     showToast(error.message);
   }
 }
@@ -1506,6 +1686,65 @@ document.querySelector("#delete-team-button").addEventListener("click", async ()
   } catch (error) { showToast(error.message); }
 });
 
+function showNodeDialogError(error) {
+  const target = document.querySelector("#node-dialog-error");
+  const prefix = error.status === 403 ? "Permission rejected: " : error.status === 409 ? "Blocked: " : "";
+  target.textContent = `${prefix}${error.message}`;
+  target.hidden = false;
+}
+
+document.querySelector("#add-node-button").addEventListener("click", () => openNodeDialog());
+
+document.querySelector("#node-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const nodeId = document.querySelector("#node-id-input").value;
+  const name = document.querySelector("#node-name-input").value;
+  const save = document.querySelector("#save-node-button");
+  save.disabled = true;
+  document.querySelector("#node-dialog-error").hidden = true;
+  try {
+    if (editingNodeId) {
+      await api(`/api/nodes/${encodeURIComponent(editingNodeId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+    } else {
+      await api("/api/nodes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ nodeId, name }),
+      });
+    }
+    const wasEditing = Boolean(editingNodeId);
+    document.querySelector("#node-dialog").close();
+    await refresh();
+    showToast(wasEditing ? "Node name updated." : "Node added.");
+  } catch (error) {
+    showNodeDialogError(error);
+  } finally {
+    save.disabled = false;
+  }
+});
+
+document.querySelector("#remove-node-button").addEventListener("click", async () => {
+  const node = (state.nodes ?? []).find((candidate) => candidate.nodeId === editingNodeId);
+  if (!node || !confirm(`Remove the node record ${node.name} (${node.nodeId})? Its token, server, workspace, and agents are not changed.`)) return;
+  const remove = document.querySelector("#remove-node-button");
+  remove.disabled = true;
+  document.querySelector("#node-dialog-error").hidden = true;
+  try {
+    await api(`/api/nodes/${encodeURIComponent(node.nodeId)}`, { method: "DELETE" });
+    document.querySelector("#node-dialog").close();
+    await refresh();
+    showToast("Node removed. Credentials and workspaces are unchanged.");
+  } catch (error) {
+    showNodeDialogError(error);
+  } finally {
+    remove.disabled = false;
+  }
+});
+
 function updateTransportFields() {
   const transport = document.querySelector("#agent-transport").value;
   const centralField = document.querySelector("#agent-central-workspace");
@@ -1601,7 +1840,8 @@ async function applyDshPreset() {
     document.querySelector("#acp-env-rows").prepend(...missing.map(([name, value]) => environmentRow(name, value)));
   }
   if (!document.querySelector("#agent-name-input").value.trim()) document.querySelector("#agent-name-input").value = "DeepSeek Harness";
-  if (!document.querySelector("#agent-node-input").value.trim()) document.querySelector("#agent-node-input").value = "mac-mini";
+  const nodeSelect = document.querySelector("#agent-node-input");
+  if (!nodeSelect.value && (state.nodes ?? []).some((node) => node.nodeId === "mac-mini")) nodeSelect.value = "mac-mini";
   const centralField = document.querySelector("#agent-central-workspace");
   const editedId = document.querySelector("#agent-id").value;
   const editedAgent = editedId ? (state.agents ?? []).find((agent) => agent.id === editedId) : null;
@@ -1623,6 +1863,7 @@ async function applyDshPreset() {
   updateArgumentsPreview();
 }
 document.querySelector("#agent-transport").addEventListener("change", () => updateTransportFields());
+document.querySelector("#agent-node-input").addEventListener("change", () => updateAgentNodeHint());
 function updateArgumentsPreview() {
   const field = document.querySelector("#agent-acp-args");
   const preview = document.querySelector("#acp-args-preview");
@@ -1744,4 +1985,5 @@ events.onerror = () => {
   connectionState.classList.add("offline");
   connectionState.lastElementChild.textContent = "RECONNECTING";
 };
+renderNodes();
 refresh();

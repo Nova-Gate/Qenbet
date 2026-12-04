@@ -74,7 +74,7 @@ test("state v9 loads v8 with safe team, task, and execution defaults", async (t)
   await hub.load();
   t.after(async () => { await hub.stop(); await rm(directory, { recursive: true, force: true }); });
 
-  assert.equal(hub.state.version, 9);
+  assert.equal(hub.state.version, 10);
   assert.deepEqual(hub.state.teams, []);
   assert.deepEqual(hub.state.tasks, []);
   const execution = hub.state.executions.find((candidate) => candidate.id === "legacy-execution");

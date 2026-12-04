@@ -78,6 +78,16 @@ const body = async (request) => {
   return JSON.parse(text || "{}");
 };
 
+// decodeURIComponent throws URIError for malformed escapes; a path parameter
+// must be a client error, not an unexpected 500.
+const decodePathSegment = (value) => {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    throw Object.assign(new Error("Path encoding is invalid."), { status: 400 });
+  }
+};
+
 const DIRECTORY_LIST_LIMIT = 500;
 const directoryProblem = (message, status) => Object.assign(new Error(message), { status });
 const directoryFailure = (error) => {
@@ -224,6 +234,19 @@ const server = http.createServer(async (request, response) => {
     }
     if (url.pathname === "/api/teams" && request.method === "GET") {
       return json(response, 200, hub.listTeams());
+    }
+    if (url.pathname === "/api/nodes" && request.method === "GET") {
+      return json(response, 200, { nodes: hub.listNodes() });
+    }
+    if (url.pathname === "/api/nodes" && request.method === "POST") {
+      return json(response, 201, await hub.createNode(await body(request)));
+    }
+    const nodeMatch = url.pathname.match(/^\/api\/nodes\/([^/]+)$/);
+    if (nodeMatch && request.method === "PATCH") {
+      return json(response, 200, await hub.updateNode(decodePathSegment(nodeMatch[1]), await body(request)));
+    }
+    if (nodeMatch && request.method === "DELETE") {
+      return json(response, 200, await hub.removeNode(decodePathSegment(nodeMatch[1])));
     }
     if (url.pathname === "/api/teams" && request.method === "POST") {
       return json(response, 201, await hub.createTeam(await body(request)));

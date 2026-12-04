@@ -1,4 +1,5 @@
 import { copyFile, cp, lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { constants as FS_CONSTANTS } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { AgentRuntime } from "./agent-runtime.mjs";
@@ -9,7 +10,6 @@ import { normalizeForm, protocolValue, validateFormContent } from "./elicitation
 import { normalizeExecutionEvent } from "./execution-events.mjs";
 import { looksLikeCredential, redactError } from "./redact.mjs";
 
-const STATE_VERSION = 9;
 const MAX_TURNS_PER_REQUEST = 6;
 const MAX_DELEGATION_DEPTH = 2;
 const MAX_DELEGATION_FANOUT = 3;
@@ -20,6 +20,39 @@ const TEAM_PURPOSE_LIMIT = 240;
 const COLORS = new Set(["yellow", "pink", "lavender"]);
 const TRANSPORTS = new Set(["local-fake", "local-acp", "remote-acp"]);
 const EXECUTION_FIELDS = ["nodeId", "transport", "command", "args", "env", "workspace", "state", "config", "centralWorkspace"];
+const STATE_VERSION = 10;
+const NODE_ID_LIMIT = 60;
+const NODE_NAME_LIMIT = 60;
+const NODE_HOSTNAME_LIMIT = 255;
+const SINGLE_LINE = /[\u0000-\u001F\u007F]/;
+
+// Node identity is the exact wire label from the connector handshake. Stored
+// records and API bodies follow the same field contract; display names are
+// UTF-16 text with no control characters. These helpers return a message so the
+// caller can choose an HTTP problem or a fatal state-load error.
+const nodeIdIssue = (value) => {
+  if (typeof value !== "string" || !value) return "Node ID is required.";
+  if (value !== value.trim()) return "Node ID must not have leading or trailing whitespace.";
+  if (value.length > NODE_ID_LIMIT) return `Node ID must be at most ${NODE_ID_LIMIT} characters.`;
+  if (SINGLE_LINE.test(value)) return "Node ID must be a single line without control characters.";
+  return null;
+};
+const nodeNameIssue = (value) => {
+  if (typeof value !== "string" || !value) return "Node name is required.";
+  if (value !== value.trim()) return "Node name must not have leading or trailing whitespace.";
+  if (value.length > NODE_NAME_LIMIT) return `Node name must be at most ${NODE_NAME_LIMIT} characters.`;
+  if (SINGLE_LINE.test(value)) return "Node name must be a single line without control characters.";
+  return null;
+};
+const isIsoTimestamp = (value) => typeof value === "string"
+  && value.length <= 40
+  && !SINGLE_LINE.test(value)
+  && !Number.isNaN(Date.parse(value));
+const isNodeHostname = (value) => typeof value === "string"
+  && value.length > 0
+  && value.length <= NODE_HOSTNAME_LIMIT
+  && value === value.trim()
+  && !SINGLE_LINE.test(value);
 const canonicalField = (field, value) => {
   if (field === "args") return JSON.stringify(value ?? []);
   if (field === "env") {
@@ -104,6 +137,87 @@ const defaultAgents = () => [
   },
 ];
 
+// State v10 makes the node registry authoritative. A v9 file has no registry,
+// so one record is derived per unique valid agent node label. Invalid or blank
+// labels get no record: those agents stay visible but unregistered and fail
+// closed at execution. Display-name collisions are repaired with a numeric
+// suffix; the wire label itself is never altered.
+const deriveNodes = (definitions, migratedAt) => {
+  const nodes = [];
+  const labels = new Set();
+  const names = new Set();
+  for (const definition of definitions) {
+    const nodeId = definition?.nodeId;
+    if (nodeIdIssue(nodeId) || labels.has(nodeId)) continue;
+    labels.add(nodeId);
+    let name = nodeId;
+    if (names.has(name.toLowerCase())) {
+      for (let suffix = 2; ; suffix += 1) {
+        const marker = ` (${suffix})`;
+        const candidate = `${nodeId.slice(0, NODE_NAME_LIMIT - marker.length).trimEnd()}${marker}`;
+        if (!names.has(candidate.toLowerCase())) {
+          name = candidate;
+          break;
+        }
+      }
+    }
+    names.add(name.toLowerCase());
+    nodes.push({
+      nodeId,
+      name,
+      createdAt: migratedAt,
+      updatedAt: migratedAt,
+      lastVerifiedAt: null,
+      lastVerifiedHostname: null,
+    });
+  }
+  return nodes;
+};
+
+const normalizeStoredNodes = (stored) => {
+  if (!Array.isArray(stored)) throw new Error("Hub state is invalid: version 10 requires a nodes array.");
+  const nodes = stored.map((record, index) => {
+    const label = `Hub state is invalid: nodes[${index}]`;
+    if (!record || typeof record !== "object" || Array.isArray(record)) throw new Error(`${label} must be an object.`);
+    const idIssue = nodeIdIssue(record.nodeId);
+    if (idIssue) throw new Error(`${label}: ${idIssue}`);
+    const nameIssue = nodeNameIssue(record.name);
+    if (nameIssue) throw new Error(`${label}: ${nameIssue}`);
+    for (const key of ["createdAt", "updatedAt"]) {
+      if (!isIsoTimestamp(record[key])) throw new Error(`${label}.${key} must be an ISO timestamp.`);
+    }
+    const verifiedAt = record.lastVerifiedAt;
+    const verifiedHostname = record.lastVerifiedHostname;
+    const hasVerifiedAt = verifiedAt !== null;
+    const hasVerifiedHostname = verifiedHostname !== null;
+    if (hasVerifiedAt !== hasVerifiedHostname) {
+      throw new Error(`${label} must provide both lastVerifiedAt and lastVerifiedHostname, or neither.`);
+    }
+    if (hasVerifiedAt && !isIsoTimestamp(verifiedAt)) throw new Error(`${label}.lastVerifiedAt must be null or an ISO timestamp.`);
+    if (hasVerifiedHostname && !isNodeHostname(verifiedHostname)) {
+      throw new Error(`${label}.lastVerifiedHostname must be null or a single-line hostname.`);
+    }
+    return {
+      nodeId: record.nodeId,
+      name: record.name,
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
+      lastVerifiedAt: hasVerifiedAt ? verifiedAt : null,
+      lastVerifiedHostname: hasVerifiedHostname ? verifiedHostname : null,
+    };
+  });
+  const labels = new Set();
+  const names = new Set();
+  for (const node of nodes) {
+    if (labels.has(node.nodeId)) throw new Error(`Hub state is invalid: duplicate node ID ${node.nodeId}.`);
+    labels.add(node.nodeId);
+    const folded = node.name.toLowerCase();
+    if (names.has(folded)) throw new Error(`Hub state is invalid: duplicate node name ${node.name}.`);
+    names.add(folded);
+  }
+  return nodes;
+};
+
 const armyRoom = () => ({
   id: "army",
   name: "Army",
@@ -182,21 +296,31 @@ export class Hub {
 
   async load() {
     let saved = null;
+    let savedVersion = 0;
     try {
       saved = JSON.parse(await readFile(this.statePath, "utf8"));
       if (!saved || typeof saved !== "object" || Array.isArray(saved)) throw new Error("Hub state must be a JSON object.");
       const numericVersion = typeof saved.version === "number" ? saved.version : Number(saved.version ?? 0);
-      const savedVersion = Number.isFinite(numericVersion) ? numericVersion : 0;
-      // This build has a fixed v9 shape. Loading a newer file would drop its
-      // newer collections on the next save, so refuse before any backup write
-      // or state rewrite and leave the original file untouched.
+      savedVersion = Number.isFinite(numericVersion) ? numericVersion : 0;
+      // A newer file must never be downgraded: this fixed-shape v10 loader
+      // would silently drop newer-only data on its next save. Refuse before
+      // any backup write or state rewrite, leaving the original bytes intact.
       if (savedVersion > STATE_VERSION) {
-        throw new Error(`Hub state version ${savedVersion} is newer than this build supports (${STATE_VERSION}); refusing to downgrade it.`);
+        throw new Error(`Hub state version ${savedVersion} is newer than this build supports (${STATE_VERSION}); the original file was left unchanged.`);
       }
       await copyFile(this.statePath, `${this.statePath}.load-backup`);
     } catch (error) {
       if (error.code !== "ENOENT") {
         throw new Error(`Hub state could not be loaded; the original file was left unchanged: ${redactError(error.message)}`);
+      }
+    }
+    if (saved && savedVersion < STATE_VERSION) {
+      // One durable rollback point per state file. COPYFILE_EXCL keeps a later
+      // start from overwriting the true pre-upgrade snapshot.
+      try {
+        await copyFile(this.statePath, `${this.statePath}.v9-pre-v10`, FS_CONSTANTS.COPYFILE_EXCL);
+      } catch (error) {
+        if (error.code !== "EEXIST") throw new Error(`Hub state could not be backed up before migration: ${redactError(error.message)}`);
       }
     }
     const seededAgents = this.configuredAgents ?? defaultAgents();
@@ -206,6 +330,8 @@ export class Hub {
       if (migrated.error && migrated.definition?.id) retiredErrors.set(migrated.definition.id, migrated.error);
       return migrated.definition;
     });
+    const migratedAt = new Date().toISOString();
+    const nodes = savedVersion >= STATE_VERSION ? normalizeStoredNodes(saved?.nodes) : deriveNodes(definitions, migratedAt);
     const savedRooms = Array.isArray(saved?.rooms) && saved.rooms.length ? saved.rooms : [saved?.room ?? armyRoom()];
     const rooms = savedRooms.map((room) => ({
       ...room,
@@ -296,7 +422,8 @@ export class Hub {
       receipts[`${roomId}:${key}`] = messageId;
     }
     this.state = {
-      version: 9,
+      version: STATE_VERSION,
+      nodes,
       rooms,
       agentDefinitions: definitions.map((agent) => ({ ...agent, enabled: agent.enabled !== false })),
       teams,
@@ -347,6 +474,7 @@ export class Hub {
       },
       onRequest: (request) => this.requestApproval(request),
       onNotification: (notification) => this.recordExecutionEvent(notification),
+      onVerified: (nodeId, hostname) => this.recordNodeVerification(nodeId, hostname),
       requestTimeoutMs: this.requestTimeoutMs,
       promptIdleTimeoutMs: this.promptIdleTimeoutMs,
       promptAbsoluteTimeoutMs: this.promptAbsoluteTimeoutMs,
@@ -371,12 +499,15 @@ export class Hub {
   }
 
   snapshot() {
+    const nodeIds = new Set((this.state.nodes ?? []).map((node) => node.nodeId));
     return {
       rooms: this.state.rooms,
+      nodes: this.state.nodes ?? [],
       agents: this.state.agentDefinitions.map((definition) => {
         const session = this.state.agents.find((agent) => agent.id === definition.id);
         return {
           ...definition,
+          nodeRegistered: nodeIds.has(definition.nodeId),
           sessionReady: Boolean(session?.sessionId),
           health: session?.health ?? { status: definition.enabled ? "unknown" : "disabled", checkedAt: null, error: null },
         };
@@ -513,6 +644,116 @@ export class Hub {
     const members = [...new Set(agentIds)];
     if (members.some((id) => typeof id !== "string" || !known.has(id))) throw problem("Room contains an unknown agent.");
     return members;
+  }
+
+  listNodes() {
+    return this.state.nodes ?? [];
+  }
+
+  node(nodeId) {
+    const node = (this.state.nodes ?? []).find((candidate) => candidate.nodeId === nodeId);
+    if (!node) throw problem("Node not found.", 404);
+    return node;
+  }
+
+  nodeRegistered(nodeId) {
+    return (this.state.nodes ?? []).some((candidate) => candidate.nodeId === nodeId);
+  }
+
+  normalizeNodeName(value, excludeNodeId = null) {
+    const issue = nodeNameIssue(value);
+    if (issue) throw problem(issue);
+    if ((this.state.nodes ?? []).some((node) => node.nodeId !== excludeNodeId && node.name.toLowerCase() === value.toLowerCase())) {
+      throw problem("A node with that name already exists.", 409);
+    }
+    return value;
+  }
+
+  normalizeNewNodeId(value) {
+    const issue = nodeIdIssue(value);
+    if (issue) throw problem(issue);
+    if ((this.state.nodes ?? []).some((node) => node.nodeId === value)) throw problem("A node with that ID already exists.", 409);
+    return value;
+  }
+
+  async createNode(input) {
+    if (!input || typeof input !== "object" || Array.isArray(input)) throw problem("A node body is required.");
+    const nodeId = this.normalizeNewNodeId(input.nodeId);
+    const name = input.name === undefined ? this.normalizeNodeName(nodeId) : this.normalizeNodeName(input.name);
+    const at = new Date().toISOString();
+    const node = {
+      nodeId,
+      name,
+      createdAt: at,
+      updatedAt: at,
+      lastVerifiedAt: null,
+      lastVerifiedHostname: null,
+    };
+    this.state.nodes.push(node);
+    try {
+      await this.save();
+    } catch (error) {
+      this.state.nodes = this.state.nodes.filter((candidate) => candidate !== node);
+      throw error;
+    }
+    this.emit("change");
+    return node;
+  }
+
+  async updateNode(nodeId, input) {
+    const node = this.node(nodeId);
+    if (!input || typeof input !== "object" || Array.isArray(input)) throw problem("A node update body is required.");
+    if (input.nodeId !== undefined) throw problem("A node's ID cannot be changed.");
+    if (input.name === undefined) throw problem("Node name is required.");
+    const name = this.normalizeNodeName(input.name, nodeId);
+    const previous = { name: node.name, updatedAt: node.updatedAt };
+    node.name = name;
+    node.updatedAt = new Date().toISOString();
+    try {
+      await this.save();
+    } catch (error) {
+      Object.assign(node, previous);
+      throw error;
+    }
+    this.emit("change");
+    return node;
+  }
+
+  async removeNode(nodeId) {
+    const node = this.node(nodeId);
+    const referenced = this.state.agentDefinitions.filter((agent) => agent.nodeId === nodeId);
+    if (referenced.length) {
+      const listed = referenced.map((agent) => `${agent.name} (${agent.id})`).join(", ");
+      throw problem(`Node ${nodeId} is used by ${referenced.length} agent${referenced.length === 1 ? "" : "s"}: ${listed}. Reassign or remove ${referenced.length === 1 ? "that agent" : "those agents"} first.`, 409);
+    }
+    const index = this.state.nodes.indexOf(node);
+    this.state.nodes.splice(index, 1);
+    try {
+      await this.save();
+    } catch (error) {
+      this.state.nodes.splice(index, 0, node);
+      throw error;
+    }
+    this.emit("change");
+    return { removed: nodeId };
+  }
+
+  // The only writer of lastVerified*: called after an authenticated,
+  // label-matching `qenbet/node/describe` on the remote connector's control
+  // channel. A node that is not registered is ignored, never auto-created.
+  async recordNodeVerification(nodeId, hostname) {
+    const node = (this.state.nodes ?? []).find((candidate) => candidate.nodeId === nodeId);
+    if (!node || !isNodeHostname(hostname)) return false;
+    node.lastVerifiedAt = new Date().toISOString();
+    node.lastVerifiedHostname = hostname;
+    try {
+      await this.save();
+    } catch (error) {
+      console.error(`Node verification could not be saved: ${redactError(error.message)}`);
+      return false;
+    }
+    this.emit("change");
+    return true;
   }
 
   team(teamId) {
@@ -1025,6 +1266,7 @@ export class Hub {
     if (!name || !nodeId) throw problem("Agent name and node ID are required.");
     if (name.length > 60 || nodeId.length > 60) throw problem("Agent name and node ID must be at most 60 characters.");
     if (/[\u0000-\u001F\u007F]/.test(name) || /[\u0000-\u001F\u007F]/.test(nodeId)) throw problem("Agent identity must be a single line.");
+    if (!this.nodeRegistered(nodeId)) throw problem(`Node "${nodeId}" is not registered. Add the node first, or choose a registered node.`);
     if (!TRANSPORTS.has(transport)) throw problem("Unsupported agent transport.");
     const color = clean(input.color, existing?.color ?? "yellow");
     if (!COLORS.has(color)) throw problem("Unsupported agent color.");
@@ -1169,6 +1411,16 @@ export class Hub {
     const agent = this.definitionPublic(agentId);
     const session = this.state.agents.find((candidate) => candidate.id === agentId);
     if (!agent.enabled) return { agentId, ...session.health };
+    if (!this.nodeRegistered(agent.nodeId)) {
+      session.health = {
+        status: "misconfigured",
+        checkedAt: new Date().toISOString(),
+        error: `Node "${agent.nodeId}" is not registered. Add the node first, or choose a registered node.`,
+      };
+      await this.save();
+      this.emit("change");
+      return { agentId, ...session.health };
+    }
     session.health = { status: "checking", checkedAt: null, error: null };
     this.emit("change");
     try {
@@ -2003,6 +2255,9 @@ export class Hub {
     let inlineBinary = false;
     try {
       if (!origin || !agent) throw problem("Execution origin or agent is missing.", 404);
+      if (!this.nodeRegistered(agent.nodeId)) {
+        throw problem(`Agent ${agent.name} (${agent.id}) points at node "${agent.nodeId}", which is not registered. Add the node or choose a registered node before running this agent.`, 409);
+      }
       const sessionId = this.state.agents.find((candidate) => candidate.id === execution.agentId)?.sessionId;
       const result = await this.runtime.run(execution.agentId, sessionId, execution.promptText ?? origin.text, {
         executionId,
@@ -2112,6 +2367,9 @@ export class Hub {
     this.room(previous.roomId);
     if (!origin) throw problem("Execution origin not found.", 404);
     if (!agent.enabled) throw problem("Enable the agent before retrying.", 409);
+    if (!this.nodeRegistered(agent.nodeId)) {
+      throw problem(`Agent's node "${agent.nodeId}" is not registered. Add the node or choose a registered one before retrying.`, 409);
+    }
     const at = new Date().toISOString();
     const execution = {
       id: randomUUID(),

@@ -20,14 +20,15 @@ function withTimeout(promise, milliseconds, message) {
 }
 
 async function newDirectory(t) {
-  const directory = await mkdtemp(join(tmpdir(), "qenbet-v9-guard-"));
+  const directory = await mkdtemp(join(tmpdir(), "qenbet-v10-guard-"));
   t.after(async () => { await rm(directory, { recursive: true, force: true }); });
   return directory;
 }
 
-function v9State(overrides = {}) {
+function baseState(overrides = {}) {
   return {
-    version: 9,
+    version: 10,
+    nodes: [],
     rooms: [{ id: "army", name: "Army", purpose: "", global: true, agentIds: [] }],
     teams: [],
     tasks: [],
@@ -88,10 +89,10 @@ function waitForReady(child, output) {
   }), 5_000, `Startup timed out: ${output.stderr()}`);
 }
 
-test("the v9 loader refuses a v10 state without touching it or starting the Hub", { timeout: 15_000 }, async (t) => {
+test("the v10 loader refuses a v11 state without touching it or starting the Hub", { timeout: 15_000 }, async (t) => {
   const directory = await newDirectory(t);
-  const statePath = await writeFixture(directory, v9State({
-    version: 10,
+  const statePath = await writeFixture(directory, baseState({
+    version: 11,
     nodes: [{
       nodeId: "mac-mini",
       name: "Mac mini",
@@ -107,25 +108,25 @@ test("the v9 loader refuses a v10 state without touching it or starting the Hub"
   const child = spawnServer(directory);
   t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); });
   const output = collect(child);
-  const [code] = await withTimeout(once(child, "exit"), 10_000, "The v9 process did not refuse the newer state");
+  const [code] = await withTimeout(once(child, "exit"), 10_000, "The v10 process did not refuse the newer state");
 
   assert.notEqual(code, 0, "a refused state must terminate the process");
   assert.doesNotMatch(output.stdout(), /qenbet\.ready/, "the Hub must not start on a newer state");
-  assert.match(output.stderr(), /version 10/);
-  assert.match(output.stderr(), /supports \(9\)/);
-  assert.match(output.stderr(), /refusing to downgrade/);
+  assert.match(output.stderr(), /version 11/);
+  assert.match(output.stderr(), /supports \(10\)/);
+  assert.match(output.stderr(), /left unchanged/);
 
   const afterBytes = await readFile(statePath);
   const afterStat = await stat(statePath, { bigint: true });
   assert.deepEqual(afterBytes, beforeBytes, "the state file bytes must be unchanged");
   assert.equal(afterStat.mtimeNs, beforeStat.mtimeNs, "the state file mtime must be unchanged");
   assert.equal(existsSync(`${statePath}.load-backup`), false, "a refused state must not write a backup");
-  assert.equal(existsSync(`${statePath}.v9-pre-v10`), false, "the v9 build must not write a v10 migration backup");
+  assert.equal(existsSync(`${statePath}.v9-pre-v10`), false, "a refused state must not write a migration backup");
 });
 
-test("a normal v9 state still loads and serves", { timeout: 15_000 }, async (t) => {
+test("a normal v10 state still loads and serves", { timeout: 15_000 }, async (t) => {
   const directory = await newDirectory(t);
-  const statePath = await writeFixture(directory, v9State());
+  const statePath = await writeFixture(directory, baseState());
   const child = spawnServer(directory);
   t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); });
   const output = collect(child);
@@ -134,10 +135,10 @@ test("a normal v9 state still loads and serves", { timeout: 15_000 }, async (t) 
 
   const exited = once(child, "exit");
   child.kill("SIGTERM");
-  const [code] = await withTimeout(exited, 10_000, "v9 shutdown timed out");
+  const [code] = await withTimeout(exited, 10_000, "v10 shutdown timed out");
   assert.equal(code, 0, output.stderr());
 
   const saved = JSON.parse(await readFile(statePath, "utf8"));
-  assert.equal(saved.version, 9);
-  assert.equal("nodes" in saved, false, "the v9 build must not invent a nodes collection");
+  assert.equal(saved.version, 10);
+  assert.deepEqual(saved.nodes, []);
 });

@@ -46,9 +46,9 @@
             <a class="btn" href="#glossary">Jump to the glossary</a>
           </div>
           <dl class="cover-meta">
-            <div><dt>Edition</dt><dd>d26fa08</dd></div>
-            <div><dt>State</dt><dd>JSON v9</dd></div>
-            <div><dt>Offline tests</dt><dd>199</dd></div>
+            <div><dt>Edition</dt><dd>feat/m4-1b</dd></div>
+            <div><dt>State</dt><dd>JSON v10</dd></div>
+            <div><dt>Offline tests</dt><dd>219</dd></div>
           </dl>
         </div>
 
@@ -64,15 +64,15 @@
             <li><span class="idx">04</span><a class="name" href="#glossary">Runtime</a><span class="count">02 concepts</span></li>
             <li><span class="idx">05</span><a class="name" href="#glossary">Future</a><span class="count">01 planned</span></li>
           </ol>
-          <p class="note"><b>Eight peer records, not fifteen.</b> Room, Agent, Team, Task, Message, Execution, Approval, and Attachment are persisted. The rest are labels, embedded state, or planned.</p>
+          <p class="note"><b>Nine peer records, not fifteen.</b> Room, Agent, Node, Team, Task, Message, Execution, Approval, and Attachment are persisted. The rest are embedded state or planned.</p>
         </aside>
       </div>
 
       <div class="status-strip" aria-label="Edition status">
-        <span><span class="legend-dot" aria-hidden="true"></span>Implemented at d26fa08</span>
+        <span><span class="legend-dot" aria-hidden="true"></span>Implemented at feat/m4-1b</span>
         <span><span class="legend-dot concept" aria-hidden="true"></span>Partial / label, not a peer record</span>
         <span><span class="legend-dot planned" aria-hidden="true"></span>Planned, no V1 schema</span>
-        <span>M3 complete · workspace picker merged</span>
+        <span>M4.1b · node registry · state v10</span>
       </div>
     </section>
 
@@ -100,11 +100,11 @@
           <div class="legend-grid" aria-label="Current versus planned legend">
             <div class="legend-card">
               <span class="badge badge--implemented">Implemented</span>
-              <p>Present in code at d26fa08 and covered by tests or recorded acceptance evidence.</p>
+              <p>Present in code at feat/m4-1b and covered by tests or recorded acceptance evidence.</p>
             </div>
             <div class="legend-card">
               <span class="badge badge--partial">Partial / label</span>
-              <p>Real in conversation and code, but not a peer record: Node is <code>agent.nodeId</code>; Workspace and Session are embedded configuration/state.</p>
+              <p>Real in conversation and code, but not a peer record: Workspace and Session are embedded configuration/state; Transport is a field on Agent.</p>
             </div>
             <div class="legend-card">
               <span class="badge badge--planned">Planned</span>
@@ -192,7 +192,7 @@
           <dl class="term-list">
             <div class="term" data-domain="identity" data-search="agent identity named registry transport node workspace serial queue">
               <dt>Agent</dt>
-              <dd>A named, persistent identity in the Hub registry: one node <b>label</b>, one transport, transport-specific path configuration, and a runtime health/session record. <b>Not a process and not a model.</b> Its harness process is transient; its native session lives on the execution side.</dd>
+              <dd>A named, persistent identity in the Hub registry: one registered node reference, one transport, transport-specific path configuration, and a runtime health/session record. <b>Not a process and not a model.</b> Its harness process is transient; its native session lives on the execution side.</dd>
             </div>
             <div class="term" data-domain="work" data-search="approval permission question request waiting option operation snapshot">
               <dt>Approval <span class="badge badge--derived">Umbrella</span></dt>
@@ -252,7 +252,7 @@
           <dl class="term-list">
             <div class="term" data-domain="work" data-search="execution turn supervision status origin agent node room parent task">
               <dt>Execution</dt>
-              <dd>The durable supervision record for one agent turn: agent, room, origin, status, timestamps, history, attempt, retry link, task and delegation provenance, delivery record, events, and error. It may be a root or a child. Node is a label on the agent and on messages/events, not a field on the execution record.</dd>
+              <dd>The durable supervision record for one agent turn: agent, room, origin, status, timestamps, history, attempt, retry link, task and delegation provenance, delivery record, events, and error. It may be a root or a child. The node ID is a label on the agent and on messages/events, not a field on the execution record.</dd>
             </div>
             <div class="term" data-domain="work" data-search="execution event tool plan warning progress redacted capped">
               <dt>Execution event</dt>
@@ -352,9 +352,9 @@
         <section class="glossary-group" data-letter="N">
           <h3 class="glossary-letter">N</h3>
           <dl class="term-list">
-            <div class="term" data-domain="identity" data-search="node execution location label nodeid mac mini dell physical">
-              <dt>Node <span class="badge badge--partial">Label only</span></dt>
-              <dd>An execution-location <b>label</b> stored only as <code>agent.nodeId</code>, also rendered on replies/events. There is no nodes collection, node lifecycle, node health, or enrollment record. Connectivity is per-agent health. Physical enrollment is <b>Planned/Partial</b>.</dd>
+            <div class="term" data-domain="identity" data-search="node execution location registry nodeid mac mini dell physical verified handshake">
+              <dt>Node <span class="badge badge--implemented">Implemented</span></dt>
+              <dd>A minimal stored execution-machine record in state v10 <code>nodes[]</code>: immutable <code>nodeId</code>, editable display name, <code>createdAt</code>/<code>updatedAt</code>, and an optional <code>lastVerifiedAt</code> + <code>lastVerifiedHostname</code> pair reported only after an authenticated connector handshake. It stores <b>no</b> endpoint, workspace, credential, token, health, online state, or agent count. An agent may reference only a registered node; an unregistered reference fails closed before execution. Physical enrollment is <b>Planned</b>.</dd>
             </div>
           </dl>
         </section>
@@ -438,9 +438,9 @@
               <dt>Six-turn task budget</dt>
               <dd>The per-task <code>turnsUsed</code> / <code>maxTurns = 6</code> allowance across roots and accepted delegated children. It never widens the six-recipient request cap and is <b>not room-wide</b>. The legacy phrase “six-turn cap” is ambiguous and should be avoided.</dd>
             </div>
-            <div class="term" data-domain="runtime" data-search="state json v9 persisted hub rooms agents messages executions approvals">
+            <div class="term" data-domain="runtime" data-search="state json v10 persisted hub rooms agents nodes messages executions approvals">
               <dt>State</dt>
-              <dd>The Hub's persisted JSON document, version 9: rooms, agents, messages, executions, approvals, teams, tasks, receipts, and metadata. Attachment bytes and native sessions live outside it. <b>State is not a workspace or a session.</b></dd>
+              <dd>The Hub's persisted JSON document, version 10: rooms, agents, nodes, messages, executions, approvals, teams, tasks, receipts, and metadata. Attachment bytes and native sessions live outside it. <b>State is not a workspace or a session.</b></dd>
             </div>
             <div class="term" data-domain="future" data-search="step run workflow planned">
               <dt>Step run <span class="badge badge--planned">Planned</span></dt>
@@ -707,23 +707,25 @@
 
         <article class="tax-block" id="tax-nodes">
           <div class="tax-head">
-            <h3>Node label — not an entity</h3>
-            <p>Only <code>agent.nodeId</code> exists. There is no node registry, lifecycle, health record, or enrollment table.</p>
+            <h3>Node registry — minimal entity</h3>
+            <p>State v10 adds one <code>nodes</code> collection. A node is a declared identity record, not a claim that the machine is reachable.</p>
           </div>
           <div class="table-wrap">
             <table>
-              <caption class="visually-hidden">Node label dimensions</caption>
+              <caption class="visually-hidden">Node registry dimensions</caption>
               <thead><tr><th>Dimension</th><th>Value</th><th>Meaning</th><th>Status</th></tr></thead>
               <tbody>
-                <tr><td>Local label</td><td><code>mac-mini</code> default</td><td>Transport <code>local-fake</code> or <code>local-acp</code></td><td><span class="badge badge--implemented">Implemented</span> label</td></tr>
-                <tr><td>Remote label</td><td><code>demo-dell</code> default</td><td>Transport <code>remote-acp</code>; fake remote runs locally</td><td><span class="badge badge--partial">Partial</span> label</td></tr>
-                <tr><td>Connectivity</td><td>Agent health</td><td><code>unknown</code>, <code>checking</code>, <code>available</code>, <code>unavailable</code>, <code>misconfigured</code>, <code>disabled</code></td><td><span class="badge badge--implemented">Implemented</span> per agent</td></tr>
-                <tr><td>Identity</td><td>Operator-declared</td><td>Rendered on replies/events; no verification established</td><td><span class="badge badge--partial">Declared</span> not verified</td></tr>
-                <tr><td>Physical enrollment</td><td>Registry/pairing/capacity</td><td>No node dashboard or node-level revocation</td><td><span class="badge badge--planned">Planned</span></td></tr>
+                <tr><td>Registry row</td><td><code>nodes[]</code></td><td><code>nodeId</code>, <code>name</code>, <code>createdAt</code>, <code>updatedAt</code>, optional verification pair</td><td><span class="badge badge--implemented">Implemented</span> v10</td></tr>
+                <tr><td>Immutable ID</td><td><code>nodeId</code> ≤60, single line</td><td>Exact-case key used by agents, messages, and evidence; cannot be renamed</td><td><span class="badge badge--implemented">Implemented</span></td></tr>
+                <tr><td>Display name</td><td>Editable ≤60</td><td>Case-insensitive unique; presentation only</td><td><span class="badge badge--implemented">Implemented</span></td></tr>
+                <tr><td>Agent binding</td><td><code>agent.nodeId</code></td><td>New/edited agents must reference a registered node; unknown references fail closed before execution</td><td><span class="badge badge--implemented">Implemented</span></td></tr>
+                <tr><td>Last verified</td><td>Timestamp + hostname</td><td>Recorded only from an authenticated connector handshake; never invented</td><td><span class="badge badge--partial">Observation only</span></td></tr>
+                <tr><td>Credentials / health</td><td>None</td><td>No token, endpoint, workspace, health, online state, or agent count in the registry</td><td><span class="badge badge--excluded">Boundary</span></td></tr>
+                <tr><td>Physical enrollment</td><td>Pairing, capacity, revocation</td><td>No enrollment table or node-level revocation; token rotation is M5 (OPS-03)</td><td><span class="badge badge--planned">Planned</span></td></tr>
               </tbody>
             </table>
           </div>
-          <p class="table-note"><b>Do not draw Node with fields or a lifecycle.</b> Draw it as a label attached to Agent. Physical Dell/MacBook/phone-network claims are future gates, not V1 ontology.</p>
+          <p class="table-note"><b>Draw Node as a minimal registry record referenced by Agent.</b> Do not infer endpoints, credentials, or health from it. Removing a node is a hard delete, blocked while any agent references it; historical messages and events keep their raw <code>nodeId</code> strings.</p>
         </article>
 
         <article class="tax-block" id="tax-workflows">
@@ -752,10 +754,10 @@
       <div class="section-head">
         <div>
           <p class="section-kicker">04 / Entity reference</p>
-          <h2 class="section-title">Fifteen concepts,<br><em>eight peer records.</em></h2>
-          <p class="section-dek">Room, Agent, Team, Task, Message, Execution, Approval, and Attachment are the persisted records. Hub is the enclosing process; Node, Workspace, and Session are labels/embedded state; Artifact is unmodelled; Workflow is planned. Expand a card for fields, states, and evidence.</p>
+          <h2 class="section-title">Fifteen concepts,<br><em>nine peer records.</em></h2>
+          <p class="section-dek">Room, Agent, Node, Team, Task, Message, Execution, Approval, and Attachment are the persisted records. Hub is the enclosing process; Workspace and Session are embedded state; Artifact is unmodelled; Workflow is planned. Expand a card for fields, states, and evidence.</p>
         </div>
-        <p class="section-count"><strong>08</strong>records<br>15 concepts</p>
+        <p class="section-count"><strong>09</strong>records<br>15 concepts</p>
       </div>
 
       <div class="entity-toolbar">
@@ -778,24 +780,24 @@
             <span class="badge badge--implemented">Implemented</span>
           </summary>
           <p class="entity-purpose">The central Qenbet application: one Node process hosting the <code>Hub</code> object, HTTP/SSE server, static UI, state file, attachment store, team/task logic, and agent runtime. Account-free, loopback by default.</p>
-          <div class="entity-fields"><b>Stored / boundary</b>Not a persisted row. Owns state v9: rooms, agent definitions, teams, tasks, runtime agents, messages, executions, approvals, attachments, receipts.</div>
+          <div class="entity-fields"><b>Stored / boundary</b>Not a persisted row. Owns state v10: rooms, agent definitions, nodes, teams, tasks, runtime agents, messages, executions, approvals, attachments, receipts.</div>
           <div class="entity-fields"><b>States</b>Process starting → running → stopping. Stopping rejects posts with <code>503</code>. No persisted Hub status.</div>
           <div class="entity-fields"><b>Relationships</b>Hosts rooms; registers agents; manages teams; creates tasks; stores messages/attachments; schedules executions; records approvals.</div>
           <div class="entity-fields"><b>UI / evidence</b>Whole application. <code>server/hub.mjs:290-322</code>, <code>:364-391</code>; <code>server/server.mjs:150-284</code>.</div>
-          <div class="entity-foot"><span class="chip">not a table row</span><span class="chip">one process</span><span class="chip">v9</span></div>
+          <div class="entity-foot"><span class="chip">not a table row</span><span class="chip">one process</span><span class="chip">v10</span></div>
         </details>
 
-        <details class="entity-card" id="entity-node" data-status="partial" data-domain="identity">
+        <details class="entity-card" id="entity-node" data-status="implemented" data-domain="identity">
           <summary class="entity-head">
-            <span><span class="entity-name">Node</span><span class="entity-id">label · agent.nodeId</span></span>
-            <span class="badge badge--partial">Label only</span>
+            <span><span class="entity-name">Node</span><span class="entity-id">registry record · nodes[]</span></span>
+            <span class="badge badge--implemented">Implemented</span>
           </summary>
-          <p class="entity-purpose">An execution-location <b>label</b>, not a stored entity. No nodes collection, node lifecycle, node health record, or enrollment table.</p>
-          <div class="entity-fields"><b>Stored field</b>Only <code>agent.nodeId</code> (string ≤60, single line). Defaults: <code>mac-mini</code> local, <code>demo-dell</code> remote fake.</div>
-          <div class="entity-fields"><b>States</b>None of its own. “Connectivity” is per-agent health. Node kind is inferred from transport.</div>
-          <div class="entity-fields"><b>Relationships</b>Node label 1—N agents. Replies, error messages, and execution events carry the label; execution records do not.</div>
-          <div class="entity-fields"><b>UI / evidence</b>“Node ID” in agent dialog; node tag on replies/events. Physical enrollment Planned/Partial. <code>server/hub.mjs:82-104</code>, <code>:1016-1018</code>, <code>:1603-1610</code>, <code>:1933-1938</code>.</div>
-          <div class="entity-foot"><span class="chip">no lifecycle</span><span class="chip">no node health</span><span class="chip">physical: planned</span></div>
+          <p class="entity-purpose">A minimal stored execution-machine record in state v10. A node is trusted as a registry entry; it does not imply a reachable process or a healthy endpoint.</p>
+          <div class="entity-fields"><b>Stored fields</b><code>nodeId</code>, <code>name</code>, <code>createdAt</code>, <code>updatedAt</code>, and optional <code>lastVerifiedAt</code> + <code>lastVerifiedHostname</code>. The ID is immutable; only the display name is editable.</div>
+          <div class="entity-fields"><b>States</b>No online/offline or health state. The verification pair is an observation, not connectivity; it is absent until an authenticated handshake is observed. No endpoint, workspace, credential, token, or agent count is stored.</div>
+          <div class="entity-fields"><b>Relationships</b>Node 1—N agents. New or edited agents must reference a registered node; an unregistered reference fails closed before execution. Removal is a hard delete, blocked while any agent references it. Messages and events keep raw <code>nodeId</code> strings.</div>
+          <div class="entity-fields"><b>UI / evidence</b>NODES inspector section plus add/edit/remove dialog; agent dialog uses a registered-node select. Routes <code>GET/POST /api/nodes</code>, <code>PATCH/DELETE /api/nodes/:nodeId</code>. <code>server/hub.mjs:145-218</code>, <code>:648-748</code>; <code>server/server.mjs:238-250</code>; <code>tests/nodes.test.mjs</code>.</div>
+          <div class="entity-foot"><span class="chip">immutable nodeId</span><span class="chip">editable name</span><span class="chip">no credentials</span><span class="chip">no health</span></div>
         </details>
 
         <details class="entity-card" id="entity-agent" data-status="implemented" data-domain="identity">
@@ -803,11 +805,11 @@
             <span><span class="entity-name">Agent</span><span class="entity-id">definition + runtime</span></span>
             <span class="badge badge--implemented">Implemented</span>
           </summary>
-          <p class="entity-purpose">Registered execution identity: name, node label, transport, transport-specific launch/path config, color, enabled flag; at runtime a durable ACP session ID and health.</p>
+          <p class="entity-purpose">Registered execution identity: name, registered node, transport, transport-specific launch/path config, color, enabled flag; at runtime a durable ACP session ID and health.</p>
           <div class="entity-fields"><b>Stored fields</b><code>id</code>, <code>name</code>, <code>nodeId</code>, <code>transport</code>, <code>centralWorkspace</code>, <code>color</code>, <code>enabled</code>; fake adds <code>workspace</code>/<code>state</code>; custom ACP adds <code>command</code>/<code>args</code>/<code>env</code>; remote adds <code>config</code>. Runtime: <code>sessionId</code>, <code>health</code>.</div>
           <div class="entity-fields"><b>States</b>Enabled/disabled. Health <code>unknown</code> (UI UNTESTED), <code>checking</code>, <code>available</code>, <code>unavailable</code>, <code>misconfigured</code>, <code>disabled</code>. Active work blocks edit/remove.</div>
-          <div class="entity-fields"><b>Relationships</b>N—1 Node label; N—N Room; N—N Team; 1—N executions; 1—N authored messages; 1—N approvals.</div>
-          <div class="entity-fields"><b>UI / evidence</b>Directory/health badges, mention chips, add/edit dialog, DSH preset, Browse pickers. <code>server/hub.mjs:1012-1176</code>; <code>web/app.js:917-1069</code>.</div>
+          <div class="entity-fields"><b>Relationships</b>N—1 Node; N—N Room; N—N Team; 1—N executions; 1—N authored messages; 1—N approvals.</div>
+          <div class="entity-fields"><b>UI / evidence</b>Directory/health badges, mention chips, add/edit dialog with registered-node select, DSH preset, Browse pickers. <code>server/hub.mjs:1012-1176</code>; <code>web/app.js:917-1069</code>.</div>
           <div class="entity-foot"><span class="chip">persisted definition</span><span class="chip">transient process</span><span class="chip">session</span></div>
         </details>
 
@@ -973,8 +975,8 @@
       <div class="section-head">
         <div>
           <p class="section-kicker">05 / System map</p>
-          <h2 class="section-title">One Hub.<br><em>Eight records.</em></h2>
-          <p class="section-dek">Solid edges are implemented. Dashed edges are conditional or planned. Node appears only as a dashed label on Agent; it is not a box with a lifecycle. Click any node to open its card.</p>
+          <h2 class="section-title">One Hub.<br><em>Nine records.</em></h2>
+          <p class="section-dek">Solid edges are implemented. Dashed edges are conditional or planned. Node is a registered record referenced by Agent; it has no endpoint, credential, health, or enrollment model. Click any node to open its card.</p>
         </div>
         <p class="section-count"><strong>13</strong>nodes<br>one graph</p>
       </div>
@@ -987,7 +989,7 @@
         <div class="map-scroll">
           <svg class="relationship-map" viewBox="0 0 900 680" role="img" aria-labelledby="map-title map-desc">
             <title id="map-title">Qenbet implemented relationship map</title>
-            <desc id="map-desc">Hub hosts rooms, registers agents, manages teams. Rooms contain messages. Teams produce tasks. Agents execute turns. Executions produce messages and request approvals. Messages and executions carry attachments. Node is a label on Agent. Workflow, Run, and Step are a dashed planned overlay.</desc>
+            <desc id="map-desc">Hub hosts rooms, registers agents and nodes, manages teams. Rooms contain messages. Teams produce tasks. Agents execute turns. Executions produce messages and request approvals. Messages and executions carry attachments. Agents reference registered Nodes. Workflow, Run, and Step are a dashed planned overlay.</desc>
             <defs>
               <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                 <path d="M0 0 L10 5 L0 10 z" fill="#11193b"></path>
@@ -1003,7 +1005,7 @@
               <path class="map-edge map-edge--strong" d="M455 74 C610 100 770 110 800 150" marker-end="url(#arrow)"></path>
               <path class="map-edge" d="M170 178 L360 198" marker-end="url(#arrow)"></path>
               <path class="map-edge" d="M730 178 L510 198" marker-end="url(#arrow)"></path>
-              <path class="map-edge map-edge--planned" d="M410 170 L310 104" marker-end="url(#arrow)"></path>
+              <path class="map-edge" d="M410 170 L310 104" marker-end="url(#arrow)"></path>
               <path class="map-edge" d="M180 328 L350 345" marker-end="url(#arrow)"></path>
               <path class="map-edge" d="M350 360 L180 340" marker-end="url(#arrow)"></path>
               <path class="map-edge" d="M520 350 L730 348" marker-end="url(#arrow)"></path>
@@ -1052,11 +1054,11 @@
                 <text class="node-name" x="744" y="189">Team</text>
               </g>
             </a>
-            <a class="map-node" href="#entity-node" data-entity="node" aria-label="Node label card">
+            <a class="map-node" href="#entity-node" data-entity="node" aria-label="Node entity card">
               <g>
-                <rect x="160" y="60" width="150" height="44" rx="2" stroke-dasharray="4 4"></rect>
-                <text class="node-kicker" x="174" y="77">LABEL, NOT RECORD</text>
-                <text class="node-name node-name--sm" x="174" y="95">nodeId</text>
+                <rect x="160" y="60" width="150" height="44" rx="2"></rect>
+                <text class="node-kicker" x="174" y="77">REGISTRY RECORD</text>
+                <text class="node-name" x="174" y="95">Node</text>
               </g>
             </a>
             <a class="map-node" href="#entity-message" data-entity="message" aria-label="Message entity card">
@@ -1130,20 +1132,21 @@
           <span>solid edge = implemented</span>
           <span class="planned">dashed = conditional / planned</span>
           <span>N—N = membership</span>
-          <span>nodeId = label only</span>
+          <span>nodeId = immutable ID</span>
         </div>
       </div>
 
       <details class="matrix-details">
-        <summary><span>Full relationship matrix</span><span>39 edges · cardinalities</span></summary>
+        <summary><span>Full relationship matrix</span><span>40 edges · cardinalities</span></summary>
         <div class="table-wrap">
           <table>
             <caption class="visually-hidden">Full entity relationship matrix</caption>
             <thead><tr><th>From</th><th>Relationship</th><th>To</th><th>Cardinality</th><th>Notes / evidence</th></tr></thead>
             <tbody>
-              <tr><td>Hub</td><td>owns</td><td>State document</td><td>1—1</td><td>v9 JSON + attachment store</td></tr>
+              <tr><td>Hub</td><td>owns</td><td>State document</td><td>1—1</td><td>v10 JSON + attachment store</td></tr>
               <tr><td>Hub</td><td>hosts</td><td>Room</td><td>1—N</td><td>Army always seeded</td></tr>
               <tr><td>Hub</td><td>registers</td><td>Agent definition</td><td>1—N</td><td>Persistent registry</td></tr>
+              <tr><td>Hub</td><td>stores</td><td>Node</td><td>1—N</td><td><code>nodes[]</code> registry; no credentials or health</td></tr>
               <tr><td>Hub</td><td>manages</td><td>Team</td><td>1—N</td><td>CRUD + validation</td></tr>
               <tr><td>Hub</td><td>creates</td><td>Task</td><td>1—N</td><td>Only team-origin requests</td></tr>
               <tr><td>Hub</td><td>stores</td><td>Message</td><td>1—N</td><td>Transcript</td></tr>
@@ -1157,7 +1160,7 @@
               <tr><td>Team</td><td>members</td><td>Agent</td><td>N—N</td><td>One lead must be a member</td></tr>
               <tr><td>Team</td><td>leads</td><td>Agent</td><td>1—1</td><td>Removal clears + disables</td></tr>
               <tr><td>Team</td><td>produces</td><td>Task</td><td>1—N</td><td>teamName snapshot</td></tr>
-              <tr><td>Agent</td><td>belongs to</td><td>Node label</td><td>N—1</td><td>nodeId; no node entity</td></tr>
+              <tr><td>Agent</td><td>belongs to</td><td>Node</td><td>N—1</td><td>FK: <code>nodeId</code> must be registered; removal blocked while referenced</td></tr>
               <tr><td>Agent</td><td>owns</td><td>Session record</td><td>1—1</td><td>state.agents[]</td></tr>
               <tr><td>Agent</td><td>executes</td><td>Execution</td><td>1—N</td><td>Root or child</td></tr>
               <tr><td>Agent</td><td>authors</td><td>Message</td><td>1—N</td><td>Reply/error</td></tr>
@@ -1289,13 +1292,13 @@
         </article>
 
         <article class="shot">
-          <button class="shot-button" type="button" data-lightbox="agent-dialog" data-src="ontology/assets/agent-dialog.png" data-title="Agent dialog + picker entry" data-caption="Agent create/edit dialog with node label, transport, and Browse entry for path fields. Proves the picker-era form, not the older M3 dialog." data-source="artifacts/picker-f4104cb/ui-validation/agent-dialog.png · HEAD f4104cb">
+          <button class="shot-button" type="button" data-lightbox="agent-dialog" data-src="ontology/assets/agent-dialog.png" data-title="Agent dialog + picker entry" data-caption="Historical agent create/edit dialog with a free-text node label, transport, and Browse entry for path fields. Proves the picker-era form at f4104cb; the node field is now a registered-node select (M4.1b)." data-source="artifacts/picker-f4104cb/ui-validation/agent-dialog.png · HEAD f4104cb">
             <img src="ontology/assets/agent-dialog.png" alt="Agent dialog with node ID, transport select, and workspace fields with Browse buttons" loading="lazy">
           </button>
           <div class="shot-body">
             <div class="shot-meta"><span class="badge badge--implemented">f4104cb</span><span>desktop</span></div>
             <h3>Agent dialog</h3>
-            <p>Node label, transport, and transport-specific path fields with Browse.</p>
+            <p>Historical free-text node label at f4104cb; transport and path fields with Browse. Current UI uses a registered-node select.</p>
             <p class="shot-source">source: <code>picker-f4104cb/ui-validation/agent-dialog.png</code></p>
           </div>
         </article>
@@ -1469,7 +1472,7 @@
         </article>
       </div>
 
-      <p class="gallery-note"><b>Provenance caution:</b> <code>artifacts/m3-demo</code> is at <code>0c6cdc7</code>, before the picker merge. Its agent dialog is not used to prove the picker; picker proof is <code>picker-f4104cb</code>. The approval/question captures were made specifically for this guide at <code>d26fa08</code> and prove layout/controls only. <b>Privacy redaction:</b> absolute local paths and machine hostnames in captures were replaced with neutral relative values; UI labels and evidence are otherwise unchanged.</p>
+      <p class="gallery-note"><b>Provenance caution:</b> <code>artifacts/m3-demo</code> is at <code>0c6cdc7</code>, before the picker merge. Its agent dialog is not used to prove the picker; picker proof is <code>picker-f4104cb</code>. The approval/question captures were made specifically for this guide at <code>d26fa08</code> and prove layout/controls only. The NODES inspector and node dialog (M4.1b) are proven by the disposable browser gate at <code>artifacts/ui-validation/report.json</code>, not by a capture in this gallery. <b>Privacy redaction:</b> absolute local paths and machine hostnames in captures were replaced with neutral relative values; UI labels and evidence are otherwise unchanged.</p>
     </section>
 
     <dialog class="lightbox" id="lightbox" aria-labelledby="lightbox-title">
@@ -1516,7 +1519,7 @@
           <tbody>
             <tr><td>C1</td><td>PRD's “global budget across agents and machines” vs implementation.</td><td class="amb-current">Per-task budget bounds one delegation chain, not room activity. <code>docs/product-requirements.md:117</code>; <code>server/hub.mjs:15</code>, <code>:671-704</code>.</td><td>“Per-task turn budget (6) across roots and delegated children. Not a room-wide or machine-wide budget.”</td></tr>
             <tr><td>C2</td><td>“Six-turn cap” is overloaded.</td><td class="amb-current"><code>MAX_TURNS_PER_REQUEST</code> is a six-<b>recipient</b> cap; <code>MAX_TASK_TURNS</code> is the six-<b>turn task budget</b>.</td><td>Always “six-recipient request cap” or “six-turn task budget”; never the bare phrase.</td></tr>
-            <tr><td>C3</td><td>Node described as topology but not an entity.</td><td class="amb-current">Only <code>agent.nodeId</code>; no node collection. <code>docs/architecture.md:17-42</code>.</td><td>“Node is an execution-location label on an agent; Qenbet stores no node record.”</td></tr>
+            <tr><td>C3</td><td>Older docs describe Node as a label, not an entity.</td><td class="amb-current">State v10 stores a minimal <code>nodes[]</code> registry: immutable <code>nodeId</code>, editable name, timestamps, optional authenticated-handshake pair. Agents must reference a registered node. <code>server/hub.mjs:145-218</code>, <code>:648-748</code>.</td><td>“Node is a minimal registry record with no endpoint, credential, health, online state, or enrollment.”</td></tr>
             <tr><td>C4</td><td>“Central workspace” vs “ACP workspace”.</td><td class="amb-current">Same <code>centralWorkspace</code> value in markup and runtime. <code>web/index.html:166-172</code>.</td><td>Use “ACP workspace” for <code>local-acp</code>; note “Central workspace” as stored/legacy label.</td></tr>
             <tr><td>C5</td><td>“Workspace” means four paths.</td><td class="amb-current">Fake work dir, fake state dir, ACP/central workspace, remote node-local workspace.</td><td>Define by transport; never “workspace” alone in a cross-transport table.</td></tr>
             <tr><td>C6</td><td>“Artifact” used colloquially but unmodelled.</td><td class="amb-current">No <code>artifact</code> state field; generated files are Attachments. <code>docs/file-02-design.md:189-195</code>.</td><td>“Generated attachment” for returned files; “workspace file” for unreturned; reserve “Artifact”.</td></tr>
@@ -1537,7 +1540,7 @@
       </div>
 
       <div class="guardrail">
-        <b>Writing rule.</b> Never invent a <code>Node</code>, <code>Artifact</code>, <code>Workflow</code>, <code>Run</code>, or <code>Step</code> record. Always qualify warning, session, workspace, agent, owner, and six-turn. State implemented/partial/planned/unknown. Stamp evidence with its HEAD.
+        <b>Writing rule.</b> Never invent a <code>Node</code> field beyond the stored six, an <code>Artifact</code>, <code>Workflow</code>, <code>Run</code>, or <code>Step</code> record. Always qualify warning, session, workspace, agent, owner, and six-turn. State implemented/partial/planned/unknown. Stamp evidence with its HEAD.
       </div>
     </section>
     <section class="section" id="status">
@@ -1545,9 +1548,9 @@
         <div>
           <p class="section-kicker">09 / Status + evidence</p>
           <h2 class="section-title">What is proven,<br><em>and what is next.</em></h2>
-          <p class="section-dek">The anchor is d26fa08. Older HEADs and unstamped captures remain labelled; no test count or screenshot is silently promoted. Planned and unknown items are listed with the decision they still need.</p>
+          <p class="section-dek">The historical anchor is d26fa08; the current branch is feat/m4-1b. Older HEADs and unstamped captures remain labelled; no test count or screenshot is silently promoted. Planned and unknown items are listed with the decision they still need.</p>
         </div>
-        <p class="section-count"><strong>199</strong>tests<br>branch head</p>
+        <p class="section-count"><strong>219</strong>tests<br>branch head</p>
       </div>
 
       <div class="status-grid">
@@ -1557,12 +1560,14 @@
               <caption class="visually-hidden">Evidence by HEAD</caption>
               <thead><tr><th>Evidence</th><th>HEAD</th><th>Claim</th></tr></thead>
               <tbody>
-                <tr><td>Anchor <code>v1</code></td><td><code>d26fa08</code></td><td>M3 + picker merged; 197 offline tests; 44 checked JS files.</td></tr>
+                <tr><td>Historical anchor <code>v1</code></td><td><code>d26fa08</code></td><td>M3 + picker merged; 197 offline tests; 44 checked JS files.</td></tr>
+                <tr><td>M4.1a base</td><td><code>0796b82</code></td><td>Node identity (token + label), proxy label check, node-owned workspaces; pre-v10 state.</td></tr>
+                <tr><td>M4.1b node registry</td><td><code>feat/m4-1b</code></td><td>State v10 <code>nodes[]</code>, node CRUD routes, fail-closed FK, NODES UI, P3-1/P3-2 hardening; 219 offline tests / 47 checked files.</td></tr>
                 <tr><td>Picker acceptance</td><td><code>f4104cb</code></td><td>197/197 offline; picker UI and screenshots.</td></tr>
                 <tr><td>M3 live demo</td><td><code>0c6cdc7</code></td><td>Supplementary task/team/budget captures; not an acceptance gate.</td></tr>
                 <tr><td>M3 matrix rows</td><td><code>1204b14</code> / <code>bfd3722</code></td><td>194-test acceptance rows; historical, not mixed with 197.</td></tr>
                 <tr><td>M3 UI gate</td><td>unstamped</td><td>Baseline approval/question/generated/operation captures.</td></tr>
-                <tr><td>This branch</td><td><code>feat/ontology</code></td><td>Page + two static smoke tests; expected 199 tests / 46 checked files at branch head.</td></tr>
+                <tr><td>Ontology branch</td><td><code>feat/ontology</code></td><td>Page + two static smoke tests; 199 tests / 46 checked files at that branch head.</td></tr>
               </tbody>
             </table>
           </div>
@@ -1573,8 +1578,8 @@
           </div>
           <ol class="open-list">
             <li><b>Budget semantics.</b> Describe the implemented per-task budget, or preserve the PRD's global language as a future goal? <span class="muted">Guide: per-task only; PRD wording is historical.</span></li>
-            <li><b>Node model.</b> Will Node become first-class for M4, or remain a declared label? <span class="muted">Guide: label for V1.</span></li>
-            <li><b>Node identity verification.</b> Does the connector verify its reported <code>nodeId</code>? <span class="muted">Unknown; label is declared, not verified.</span></li>
+            <li><b>Node model.</b> Will Node become first-class for M4, or remain a declared label? <span class="muted">Guide: M4.1b makes Node a minimal stored record — immutable ID, editable name, timestamps, optional verified handshake. No health or enrollment.</span></li>
+            <li><b>Node identity verification.</b> Does the connector verify its reported <code>nodeId</code>? <span class="muted">Guide: registry presence is enforced and a remote handshake records its reported nodeId/hostname; this is not cryptographic identity, and token rotation remains M5 (OPS-03).</span></li>
             <li><b>Workflow scope.</b> Dashed future overlay or omit until M4 design? <span class="muted">Guide: dashed overlay only.</span></li>
             <li><b>Artifact terminology.</b> Introduce a future entity, or use only “generated attachment” and “workspace file”? <span class="muted">Guide: no entity in V1.</span></li>
             <li><b>Canonical workspace label.</b> “ACP workspace” vs “Central workspace”? <span class="muted">Guide: ACP workspace primary.</span></li>
@@ -1592,7 +1597,7 @@
             <h3>Unknowns that cannot be closed from this repository</h3>
           </div>
           <ul class="open-list">
-            <li>Whether the remote connector verifies the declared <code>nodeId</code>.</li>
+            <li>Whether node identity will become cryptographic; M4.1b enforces registry presence and records an authenticated handshake's reported <code>nodeId</code>/hostname, but stores no key material.</li>
             <li>Exact future Workflow/Run/Step schema, statuses, and UI.</li>
             <li>Whether a global budget will ever exist beyond the per-task budget.</li>
             <li>Whether an Artifact entity will be introduced.</li>
@@ -1605,8 +1610,8 @@
           <h3>Evidence index</h3>
           <p>Actual commands at the branch head. Counts are only claims once the command output is recorded.</p>
           <ul>
-            <li><code>npm run check</code> → 46 files</li>
-            <li><code>npm test</code> → 199 tests</li>
+            <li><code>npm run check</code> → 47 files</li>
+            <li><code>npm test</code> → 219 tests</li>
             <li><code>npm run test:ui</code> → offline UI</li>
             <li>docs/qenbet-ontology.md</li>
             <li>tests/ontology.test.mjs</li>
@@ -1623,7 +1628,7 @@
     <footer class="page-footer">
       <div>
         <p class="mono">QENBET / FIELD GUIDE / V1</p>
-        <p>Canonical Markdown: <code>docs/qenbet-ontology.md</code> · Research anchor <code>d26fa08</code> · Edition 2026-12-04.</p>
+        <p>Canonical Markdown: <code>docs/qenbet-ontology.md</code> · Branch <code>feat/m4-1b</code> · Edition 2026-12-05.</p>
       </div>
       <div>
         <a href="#top">Back to top ↑</a>

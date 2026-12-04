@@ -114,6 +114,7 @@ test("agent connectivity exposes available, disabled, misconfigured, and unavail
   const { app, directory } = await setup(t);
   const initial = await request(app, "/api/state");
   assert.equal(initial.agents[0].health.status, "unknown");
+  await request(app, "/api/nodes", jsonOptions("POST", { nodeId: "demo-dell", name: "Dell" }));
   const available = await request(app, "/api/agents/mini-fake/test", { method: "POST" });
   assert.equal(available.status, "available");
   assert.ok(available.checkedAt);

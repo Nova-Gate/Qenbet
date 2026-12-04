@@ -4,7 +4,56 @@ import { timingSafeEqual } from "node:crypto";
 
 const CONTROL_CHARS = /[\u0000-\u001F\u007F]/;
 const SAFE_AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-const WILDCARD_HOSTS = new Set(["", "0.0.0.0", "::", "[::]", "*"]);
+
+const ipv6Groups = (input) => {
+  let text = input;
+  if (text.startsWith("[") && text.endsWith("]")) text = text.slice(1, -1);
+  text = text.split("%")[0];
+  if (!text.includes(":")) return null;
+  const halves = text.split("::");
+  if (halves.length > 2) return null;
+  const parse = (parts) => {
+    const groups = [];
+    for (const part of parts) {
+      if (part.includes(".")) {
+        const v4 = part.split(".").map(Number);
+        if (v4.length !== 4 || v4.some((value) => !Number.isInteger(value) || value < 0 || value > 255)) return null;
+        groups.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]);
+        continue;
+      }
+      if (!/^[0-9a-fA-F]{1,4}$/.test(part)) return null;
+      groups.push(parseInt(part, 16));
+    }
+    return groups;
+  };
+  const head = parse(halves[0] ? halves[0].split(":") : []);
+  const tail = parse(halves.length === 2 && halves[1] ? halves[1].split(":") : []);
+  if (!head || !tail) return null;
+  const missing = 8 - head.length - tail.length;
+  if (missing < 0 || (halves.length === 1 && missing !== 0)) return null;
+  return [...head, ...Array(missing).fill(0), ...tail];
+};
+
+// The operating system accepts many textual spellings of the unspecified
+// address ("0", "00", "::0", "0:0:0:0:0:0:0:0", IPv4-mapped forms, ...).
+// A string denylist misses them and silently opens every interface, so parse
+// the address instead.
+export function isUnspecifiedBindHost(input) {
+  const text = String(input ?? "").trim().toLowerCase();
+  if (!text || text === "*" || text === "[::]") return true;
+  if (/^[0-9.]+$/.test(text)) {
+    const parts = text.split(".");
+    if (parts.length <= 4 && parts.every((part) => part.length > 0 && Number(part) === 0)) return true;
+  }
+  const groups = ipv6Groups(text);
+  if (!groups) return false;
+  if (groups.every((group) => group === 0)) return true;
+  // IPv4-mapped unspecified: ::ffff:0.0.0.0
+  return groups.slice(0, 5).every((group) => group === 0)
+    && groups[5] === 0xffff
+    && groups[6] === 0
+    && groups[7] === 0;
+}
 
 // The node config is trusted operator input, but a copied or malformed file
 // must fail at startup instead of pointing a harness at an unsafe directory or
@@ -21,7 +70,7 @@ export function validateNodeConfig(config) {
     fail("listenHost is required; choose an explicit interface such as 127.0.0.1 or a Tailscale address.");
   }
   if (CONTROL_CHARS.test(config.listenHost)) fail("listenHost must be a single host.");
-  if (WILDCARD_HOSTS.has(config.listenHost) && config.allowWildcardBind !== true) {
+  if (isUnspecifiedBindHost(config.listenHost) && config.allowWildcardBind !== true) {
     fail("listenHost must be explicit; a wildcard bind requires allowWildcardBind: true.");
   }
   if (!Number.isInteger(config.listenPort) || config.listenPort < 0 || config.listenPort > 65_535) {

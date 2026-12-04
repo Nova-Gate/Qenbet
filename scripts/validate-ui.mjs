@@ -193,6 +193,241 @@ try {
     sameTab: !/class="rail-guide"[^>]*target=/.test(appHtml) && !/class="back-to-app"[^>]*target=/.test(guideHtml),
   };
 
+  // Node registry UI (M4.1b). Every acceptance point below is exit-gated via
+  // Object.values(nodesUi).every(Boolean) at the end of the run.
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  const nodesUi = {};
+  const loadingScript = await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
+    const original = window.fetch;
+    window.__loadingFetchOriginal = original;
+    window.__nodeLoadingSeen = false;
+    window.fetch = (input, init) => {
+      const target = typeof input === 'string' ? input : input?.url ?? '';
+      if (target.endsWith('/api/state')) return new Promise((resolveWait) => setTimeout(resolveWait, 800)).then(() => original.call(window, input, init));
+      return original.call(window, input, init);
+    };
+    new MutationObserver(() => {
+      const list = document.querySelector('#node-list');
+      if (list?.dataset.nodeState === 'loading' && list.textContent.includes('Loading nodes') && document.querySelector('#node-count').textContent === '—') {
+        window.__nodeLoadingSeen = true;
+      }
+    }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-node-state'] });
+  })();` });
+  await cdp.send("Page.navigate", { url });
+  await cdp.wait(`document.querySelector('#node-list')?.dataset.nodeState === 'ready' && document.querySelectorAll('#node-list .node-row').length === 2`);
+  nodesUi.loading = await cdp.evaluate(`window.__nodeLoadingSeen === true`);
+  await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: loadingScript.identifier });
+  await cdp.evaluate(`window.fetch = window.__loadingFetchOriginal; delete window.__loadingFetchOriginal;`);
+  await cdp.wait(`document.querySelector('#connection-state').textContent.includes('LIVE')`);
+
+  const nodeSeed = await cdp.evaluate(`(() => {
+    const rows = [...document.querySelectorAll('#node-list .node-row')];
+    const byId = (id) => rows.find((row) => row.dataset.nodeId === id);
+    const mini = byId('mac-mini');
+    const dell = byId('demo-dell');
+    const bounds = document.querySelector('#node-list').getBoundingClientRect();
+    return {
+      count: document.querySelector('#node-count').textContent,
+      mini: mini?.textContent ?? '',
+      dell: dell?.textContent ?? '',
+      fits: bounds.left >= 0 && bounds.right <= innerWidth,
+      horizontalOverflow: document.documentElement.scrollWidth > innerWidth,
+      storage: Object.keys(localStorage).sort()
+    };
+  })()`);
+  nodesUi.section = nodeSeed.count === '02'
+    && nodeSeed.mini.includes('mac-mini')
+    && nodeSeed.mini.includes('1 agent')
+    && nodeSeed.mini.includes('local-fake')
+    && nodeSeed.dell.includes('demo-dell')
+    && nodeSeed.dell.includes('1 agent')
+    && nodeSeed.dell.includes('remote-acp')
+    && nodeSeed.mini.includes('NEVER VERIFIED')
+    && nodeSeed.dell.includes('NEVER VERIFIED')
+    && nodeSeed.fits
+    && !nodeSeed.horizontalOverflow;
+  nodesUi.storage = nodeSeed.storage.length <= 1 && nodeSeed.storage.every((key) => key === 'qenbet.room');
+  await cdp.screenshot("desktop-nodes");
+
+  await cdp.evaluate(`document.querySelector('#add-node-button').click()`);
+  await cdp.wait(`document.querySelector('#node-dialog').open`);
+  nodesUi.addDialog = await cdp.evaluate(`document.querySelector('#node-dialog-title').textContent === 'Add a node' && !document.querySelector('#node-id-input').disabled && document.querySelector('#remove-node-button').hidden && document.querySelector('#node-observer').hidden`);
+  await cdp.evaluate(`(() => {
+    document.querySelector('#node-id-input').value = 'mac-mini';
+    document.querySelector('#node-name-input').value = 'Duplicate Node';
+    document.querySelector('#node-form').requestSubmit();
+  })()`);
+  await cdp.wait(`!document.querySelector('#node-dialog-error').hidden`);
+  nodesUi.duplicateBlocked = await cdp.evaluate(`document.querySelector('#node-dialog').open && document.querySelector('#node-dialog-error').textContent.includes('already exists')`);
+  await cdp.evaluate(`(() => {
+    document.querySelector('#node-id-input').value = 'browser-node';
+    document.querySelector('#node-name-input').value = 'Browser Node';
+    document.querySelector('#node-form').requestSubmit();
+  })()`);
+  await cdp.wait(`!document.querySelector('#node-dialog').open && document.querySelectorAll('#node-list .node-row').length === 3`);
+  const addedSnapshot = await (await fetch(new URL('/api/state', url))).json();
+  const addedNode = addedSnapshot.nodes.find((node) => node.nodeId === 'browser-node');
+  nodesUi.added = Boolean(addedNode) && addedNode.name === 'Browser Node' && addedNode.lastVerifiedAt === null && addedNode.lastVerifiedHostname === null;
+
+  await cdp.evaluate(`document.querySelector('#node-list .node-row[data-node-id="browser-node"] .node-identity').click()`);
+  await cdp.wait(`document.querySelector('#node-dialog').open && document.querySelector('#node-id-input').value === 'browser-node'`);
+  nodesUi.editDialog = await cdp.evaluate(`document.querySelector('#node-id-input').disabled && !document.querySelector('#remove-node-button').hidden && !document.querySelector('#node-observer').hidden && document.querySelector('#node-verified-text').textContent.includes('Never verified')`);
+  await cdp.evaluate(`document.querySelector('#node-name-input').value = 'Browser Node Pro'; document.querySelector('#node-form').requestSubmit()`);
+  await cdp.wait(`!document.querySelector('#node-dialog').open && [...document.querySelectorAll('#node-list .node-row')].some((row) => row.textContent.includes('Browser Node Pro'))`);
+  const renamedSnapshot = await (await fetch(new URL('/api/state', url))).json();
+  nodesUi.renamed = renamedSnapshot.nodes.some((node) => node.nodeId === 'browser-node' && node.name === 'Browser Node Pro');
+
+  await cdp.evaluate(`document.querySelector('#node-list .node-row[data-node-id="mac-mini"] .node-identity').click()`);
+  await cdp.wait(`document.querySelector('#node-dialog').open`);
+  nodesUi.inUseNote = await cdp.evaluate(`!document.querySelector('#node-in-use-note').hidden && document.querySelector('#node-in-use-note').textContent.includes('1 agent') && document.querySelector('#node-in-use-note').textContent.includes('Mini Fake (mini-fake)')`);
+  await cdp.screenshot("desktop-node-in-use");
+  await cdp.evaluate(`window.confirm = () => true; document.querySelector('#remove-node-button').click()`);
+  await cdp.wait(`!document.querySelector('#node-dialog-error').hidden`);
+  nodesUi.inUseBlocked = await cdp.evaluate(`document.querySelector('#node-dialog').open && document.querySelector('#node-dialog-error').textContent.includes('used by 1 agent') && document.querySelector('#node-dialog-error').textContent.includes('Mini Fake (mini-fake)')`);
+  const inUseSnapshot = await (await fetch(new URL('/api/state', url))).json();
+  nodesUi.inUsePreserved = inUseSnapshot.nodes.some((node) => node.nodeId === 'mac-mini') && inUseSnapshot.agents.filter((agent) => agent.nodeId === 'mac-mini').length === 1;
+  await cdp.evaluate(`document.querySelector('[data-dialog-close="node-dialog"]').click()`);
+
+  await cdp.evaluate(`document.querySelector('#node-list .node-row[data-node-id="browser-node"] .node-identity').click()`);
+  await cdp.wait(`document.querySelector('#node-dialog').open`);
+  await cdp.evaluate(`document.querySelector('#remove-node-button').click()`);
+  await cdp.wait(`!document.querySelector('#node-dialog').open && document.querySelectorAll('#node-list .node-row').length === 2`);
+  const removedSnapshot = await (await fetch(new URL('/api/state', url))).json();
+  nodesUi.removed = !removedSnapshot.nodes.some((node) => node.nodeId === 'browser-node') && removedSnapshot.agents.length === 2;
+
+  await cdp.evaluate(`document.querySelector('#add-agent-button').click()`);
+  await cdp.wait(`document.querySelector('#agent-dialog').open`);
+  const agentNodeSelect = await cdp.evaluate(`(() => {
+    const select = document.querySelector('#agent-node-input');
+    return {
+      tag: select.tagName,
+      options: [...select.options].map((option) => option.value),
+      value: select.value,
+      required: select.required,
+      hint: document.querySelector('#agent-node-hint').textContent
+    };
+  })()`);
+  nodesUi.agentSelect = agentNodeSelect.tag === 'SELECT' && agentNodeSelect.options.length === 2 && agentNodeSelect.options.includes('mac-mini') && agentNodeSelect.options.includes('demo-dell') && agentNodeSelect.value === 'mac-mini' && agentNodeSelect.required && agentNodeSelect.hint.includes('registered');
+  await cdp.evaluate(`document.querySelector('#agent-dialog').close()`);
+
+  const stateNodeResponse = await fetch(new URL('/api/nodes', url), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nodeId: 'browser-state', name: 'Browser State' }),
+  });
+  if (!stateNodeResponse.ok) throw new Error(`Node state fixture failed: ${stateNodeResponse.status} ${await stateNodeResponse.text()}`);
+  await cdp.evaluate(`(() => {
+    const original = window.fetch;
+    window.__nodeViewMode = 'off';
+    window.fetch = async (input, init) => {
+      const target = typeof input === 'string' ? input : input?.url ?? '';
+      if (!target.includes('/api/state')) return original.call(window, input, init);
+      const mode = window.__nodeViewMode;
+      if (mode === 'permission') return new Response(JSON.stringify({ error: 'Permission denied.' }), { status: 403, headers: { 'Content-Type': 'application/json' } });
+      if (mode === 'error') return new Response(JSON.stringify({ error: 'Node list unavailable.' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+      const response = await original.call(window, input, init);
+      const data = await response.json();
+      if (mode === 'empty') data.nodes = [];
+      if (mode === 'stale') {
+        const node = data.nodes.find((candidate) => candidate.nodeId === 'mac-mini');
+        node.lastVerifiedAt = '2020-01-01T00:00:00.000Z';
+        node.lastVerifiedHostname = 'stale-host.local';
+      }
+      if (mode === 'unregistered') {
+        const agent = data.agents.find((candidate) => candidate.id === 'mini-fake');
+        agent.nodeId = 'ghost-node';
+        agent.nodeRegistered = false;
+      }
+      return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+    window.__restoreNodeFetch = () => { window.fetch = original; window.__nodeViewMode = 'off'; };
+  })()`);
+  let nodeRefreshSerial = 0;
+  const refreshNodes = async (mode) => {
+    nodeRefreshSerial += 1;
+    await cdp.evaluate(`window.__nodeViewMode = ${JSON.stringify(mode)}`);
+    const response = await fetch(new URL('/api/nodes/browser-state', url), {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: `Browser State ${nodeRefreshSerial}` }),
+    });
+    if (!response.ok) throw new Error(`Node refresh trigger failed: ${response.status} ${await response.text()}`);
+  };
+
+  await refreshNodes('empty');
+  await cdp.wait(`document.querySelector('#node-list').dataset.nodeState === 'empty'`);
+  nodesUi.empty = await cdp.evaluate(`document.querySelector('#node-list').textContent.includes('No nodes registered') && document.querySelector('#node-count').textContent === '00'`);
+
+  await refreshNodes('error');
+  await cdp.wait(`document.querySelector('#node-list').dataset.nodeState === 'error'`);
+  nodesUi.error = await cdp.evaluate(`document.querySelector('#node-list').textContent.includes('NODES UNAVAILABLE') && document.querySelector('#node-list').textContent.includes('Node list unavailable.') && document.querySelector('#node-count').textContent === '!'`);
+
+  await refreshNodes('permission');
+  await cdp.wait(`document.querySelector('#node-list').dataset.nodeState === 'permission'`);
+  nodesUi.permission = await cdp.evaluate(`document.querySelector('#node-list').textContent.includes('PERMISSION REJECTED') && document.querySelector('#node-list').textContent.includes('Permission denied.')`);
+
+  await refreshNodes('stale');
+  await cdp.wait(`document.querySelector('#node-list').dataset.nodeState === 'ready' && Boolean(document.querySelector('#node-list .node-verified.is-stale'))`);
+  nodesUi.stale = await cdp.evaluate(`(() => {
+    const badge = document.querySelector('#node-list .node-verified.is-stale');
+    return badge.textContent.includes('STALE') && badge.textContent.includes('stale-host.local');
+  })()`);
+  await cdp.screenshot("desktop-node-stale");
+
+  await refreshNodes('unregistered');
+  await cdp.wait(`!document.querySelector('#unregistered-node-warning').hidden`);
+  nodesUi.unregisteredWarning = await cdp.evaluate(`(() => {
+    const marker = document.querySelector('#agent-list .agent-node-unregistered');
+    return document.querySelector('#unregistered-node-warning').textContent.includes('Mini Fake (mini-fake)')
+      && Boolean(marker)
+      && marker.textContent.includes('ghost-node')
+      && marker.textContent.includes('NODE NOT REGISTERED');
+  })()`);
+  await cdp.evaluate(`[...document.querySelectorAll('#agent-list .agent-row')].find((row) => row.textContent.includes('Mini Fake')).querySelector('.agent-edit').click()`);
+  await cdp.wait(`document.querySelector('#agent-dialog').open`);
+  nodesUi.unregisteredSelect = await cdp.evaluate(`(() => {
+    const select = document.querySelector('#agent-node-input');
+    const option = select.selectedOptions[0];
+    return select.value === 'ghost-node'
+      && option?.dataset.unregistered === 'true'
+      && select.validationMessage.includes('registered')
+      && document.querySelector('#agent-node-hint').textContent.includes('not registered');
+  })()`);
+  await cdp.screenshot("desktop-node-unregistered");
+  await cdp.evaluate(`document.querySelector('#agent-dialog').close()`);
+
+  await cdp.evaluate(`window.__restoreNodeFetch()`);
+  const stateNodeDelete = await fetch(new URL('/api/nodes/browser-state', url), { method: 'DELETE' });
+  if (!stateNodeDelete.ok) throw new Error(`Node state cleanup failed: ${stateNodeDelete.status} ${await stateNodeDelete.text()}`);
+  await cdp.wait(`document.querySelector('#node-list').dataset.nodeState === 'ready' && document.querySelectorAll('#node-list .node-row').length === 2 && document.querySelector('#unregistered-node-warning').hidden`);
+  nodesUi.restored = await cdp.evaluate(`document.querySelector('#node-count').textContent === '02' && !document.querySelector('#agent-list').textContent.includes('NODE NOT REGISTERED')`);
+
+  // Permission rejection on a node mutation renders inline and keeps the dialog open.
+  await cdp.evaluate(`(() => {
+    const original = window.fetch;
+    window.fetch = (input, init) => {
+      const target = typeof input === 'string' ? input : input?.url ?? '';
+      if (init?.method === 'POST' && target.endsWith('/api/nodes')) {
+        return Promise.resolve(new Response(JSON.stringify({ error: 'Permission denied.' }), { status: 403, headers: { 'Content-Type': 'application/json' } }));
+      }
+      return original.call(window, input, init);
+    };
+    window.__restoreNodePost = () => { window.fetch = original; };
+  })()`);
+  await cdp.evaluate(`document.querySelector('#add-node-button').click()`);
+  await cdp.wait(`document.querySelector('#node-dialog').open`);
+  await cdp.evaluate(`(() => {
+    document.querySelector('#node-id-input').value = 'browser-denied';
+    document.querySelector('#node-name-input').value = 'Browser Denied';
+    document.querySelector('#node-form').requestSubmit();
+  })()`);
+  await cdp.wait(`!document.querySelector('#node-dialog-error').hidden`);
+  nodesUi.permissionMutation = await cdp.evaluate(`document.querySelector('#node-dialog').open && document.querySelector('#node-dialog-error').textContent.startsWith('Permission rejected:')`);
+  await cdp.evaluate(`window.__restoreNodePost(); document.querySelector('[data-dialog-close="node-dialog"]').click()`);
+  const deniedSnapshot = await (await fetch(new URL('/api/state', url))).json();
+  nodesUi.permissionNoWrite = !deniedSnapshot.nodes.some((node) => node.nodeId === 'browser-denied');
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 960, deviceScaleFactor: 1, mobile: false });
+
   await cdp.send("DOM.enable");
   const browserDocument = await cdp.send("DOM.getDocument", { depth: 0 });
   const fileInput = await cdp.send("DOM.querySelector", { nodeId: browserDocument.root.nodeId, selector: "#attachment-input" });
@@ -248,6 +483,7 @@ try {
   };
   await cdp.screenshot("desktop-attachment");
 
+  await cdp.wait(`!document.querySelector('#send-button').disabled`);
   await cdp.evaluate(`(() => {
     document.querySelector('#message-input').value = '@Mini Fake write-outbox';
     document.querySelector('#composer').requestSubmit();
@@ -1876,6 +2112,33 @@ try {
   })`);
   await cdp.evaluate(`document.querySelector('#message-input').value = ''`);
   await cdp.screenshot("mobile");
+  await cdp.evaluate(`document.querySelector('#agents-button').click()`);
+  await cdp.wait(`document.querySelector('#inspector').classList.contains('open')`);
+  const mobileNodes = await cdp.evaluate(`(() => {
+    const rows = [...document.querySelectorAll('#node-list .node-row')];
+    const addButton = document.querySelector('#add-node-button').getBoundingClientRect();
+    return {
+      state: document.querySelector('#node-list').dataset.nodeState,
+      rows: rows.length,
+      fitsViewport: rows.every((row) => {
+        const bounds = row.getBoundingClientRect();
+        return bounds.left >= 0 && bounds.right <= innerWidth;
+      }) && addButton.right <= innerWidth,
+      horizontalOverflow: document.documentElement.scrollWidth > innerWidth
+    };
+  })()`);
+  await cdp.screenshot("mobile-nodes");
+  await cdp.evaluate(`document.querySelector('#add-node-button').click()`);
+  await cdp.wait(`document.querySelector('#node-dialog').open`);
+  const mobileNodeDialog = await cdp.evaluate(`({
+    fitsViewport: document.querySelector('#node-dialog').getBoundingClientRect().width <= innerWidth,
+    controlsFont: parseFloat(getComputedStyle(document.querySelector('#node-name-input')).fontSize) >= 16,
+    horizontalOverflow: document.documentElement.scrollWidth > innerWidth
+  })`);
+  await cdp.screenshot("mobile-node-dialog");
+  await cdp.evaluate(`document.querySelector('[data-dialog-close="node-dialog"]').click()`);
+  await cdp.wait(`!document.querySelector('#node-dialog').open`);
+  nodesUi.mobile = mobileNodes.state === 'ready' && mobileNodes.rows === 2 && mobileNodes.fitsViewport && !mobileNodes.horizontalOverflow && mobileNodeDialog.fitsViewport && mobileNodeDialog.controlsFont && !mobileNodeDialog.horizontalOverflow;
   await cdp.evaluate(`document.querySelector('#agents-button').click(); document.querySelector('#add-agent-button').click()`);
   await cdp.wait(`document.querySelector('#agent-dialog').open`);
   const mobileLocalFields = await cdp.evaluate(`!document.querySelector('#local-agent-fields').hidden`);
@@ -1924,7 +2187,7 @@ try {
     composer: parseFloat(getComputedStyle(document.querySelector('#message-input')).fontSize),
     field: parseFloat(getComputedStyle(document.querySelector('#agent-name-input')).fontSize)
   })`);
-  const report = { url, desktop, attachmentUi, generated, supervision, directoryPicker, acpWorkspace, rootLookup, centralValidation, presetConversion, localFakeCentral, approvalDrafts, registered, disabled, removed, customAgent, roomScoped, roomReply, roomDrafts, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, taskUi, taskNavigation, delegatedInstruction, executionHistory, systemRoles, delegationHint, disabledTeam, disabledHealth, healthDetail, purposeVisibility, pickerOpen, budgetUi, links, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTask, mobileTeam, mobileForm, mobilePicker, inputFont, runtimeExceptions: failures };
+  const report = { url, desktop, nodes: nodesUi, attachmentUi, generated, supervision, directoryPicker, acpWorkspace, rootLookup, centralValidation, presetConversion, localFakeCentral, approvalDrafts, registered, disabled, removed, customAgent, roomScoped, roomReply, roomDrafts, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, taskUi, taskNavigation, delegatedInstruction, executionHistory, systemRoles, delegationHint, disabledTeam, disabledHealth, healthDetail, purposeVisibility, pickerOpen, budgetUi, links, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTask, mobileTeam, mobileForm, mobilePicker, inputFont, runtimeExceptions: failures };
   await writeFile(join(artifacts, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
   console.log(JSON.stringify(report, null, 2));
   const batch3aGateKeys = {
@@ -1975,6 +2238,7 @@ try {
   if (!mobileForm.fitsViewport || !mobileForm.singleColumn || !mobileForm.localFieldsVisible || !mobileForm.customFieldsVisible || !mobileForm.customFits) throw new Error("Mobile form acceptance failed");
   if (!mobilePicker.fitsViewport || !mobilePicker.listFits || mobilePicker.horizontalOverflow) throw new Error("Mobile directory picker acceptance failed");
   if (inputFont.composer < 16 || inputFont.field < 16) throw new Error("Form controls must use at least 16px text");
+  if (!Object.values(nodesUi).every(Boolean)) throw new Error(`Node registry UI acceptance failed: ${JSON.stringify(nodesUi)}`);
   if (failures.length) throw new Error("Browser runtime exceptions occurred");
 } finally {
   if (socket?.readyState === WebSocket.OPEN) socket.close();

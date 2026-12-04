@@ -309,8 +309,10 @@ test("node identity match: the node supplies the ACP cwd and labels the reply", 
   assert.ok(execution.events.every((event) => !event.nodeId || event.nodeId === "test-dell"));
 
   const saved = JSON.parse(await readFile(join(directory, "hub-state.json"), "utf8"));
-  assert.equal(saved.version, 9);
-  assert.equal("nodes" in saved, false, "M4.1a must not add a node registry to the state");
+  assert.equal(saved.version, 10);
+  assert.deepEqual(saved.nodes.map((node) => node.nodeId), ["test-dell"]);
+  assert.ok(saved.nodes[0].lastVerifiedAt, "a successful describe is a verified node observation");
+  assert.ok(saved.nodes[0].lastVerifiedHostname);
   const savedExecution = saved.executions.find((candidate) => candidate.id === execution.id);
   assert.equal("nodeId" in savedExecution, false, "executions must not gain an identity field");
   assert.equal(saved.agentDefinitions[0].centralWorkspace, join(directory, "hub-central"), "stored remote config stays loadable and ignored");
@@ -488,6 +490,11 @@ test("node configuration rejects traversal, wildcard binds, and unsafe roots bef
     agents: [{ agentId: "/absolute", title: "Absolute", command: harnessScript }],
   }, /agentId must be a safe single path segment/);
   await startNodeExpectingRejection(directory, { listenHost: "0.0.0.0" }, /listenHost must be explicit/);
+  // Every textual spelling of the unspecified address must be rejected before
+  // the listener opens; a string denylist misses these.
+  for (const listenHost of ["::", "[::]", "*", "::0", "0:0:0:0:0:0:0:0", "::ffff:0.0.0.0", "0", "00", "::0.0.0.0"]) {
+    await startNodeExpectingRejection(directory, { listenHost }, /listenHost must be explicit/);
+  }
   await startNodeExpectingRejection(directory, { includeListenHost: false }, /listenHost is required/);
   await startNodeExpectingRejection(directory, { nodeId: "line\nbreak" }, /single line/);
 
@@ -555,4 +562,71 @@ test("a mismatched credential is rejected before any harness starts", { timeout:
   assert.equal(node.child.exitCode, null);
   const nodeWorkspace = join(directory, "remote-workspaces", "dell-fake");
   assert.equal(existsSync(nodeWorkspace), false, "no agent workspace may be created before the credential is accepted");
+});
+
+test("SIGTERM closes an idle connection and a late initialize cannot start a harness", { timeout: 20_000 }, async (t) => {
+  const directory = await newDirectory(t, "qenbet-m4-1b-shutdown-");
+  const node = await startNode(directory);
+  t.after(async () => stopProcess(node.child));
+  const socket = net.connect(node.port, "127.0.0.1");
+  socket.on("error", () => {});
+  await once(socket, "connect");
+  const token = (await readFile(join(directory, "token"), "utf8")).trim();
+  socket.write(`${JSON.stringify({ type: "qenbet.connect", version: 2, agentId: "dell-fake", token })}\n`);
+  socket.setEncoding("utf8");
+  let buffer = "";
+  const ready = await withTimeout(new Promise((resolveReady, reject) => {
+    socket.on("data", function onData(chunk) {
+      buffer += chunk;
+      const index = buffer.indexOf("\n");
+      if (index < 0) return;
+      socket.off("data", onData);
+      resolveReady(JSON.parse(buffer.slice(0, index)));
+    });
+    socket.once("error", reject);
+  }), 5_000, "ready frame missing");
+  assert.equal(ready.type, "qenbet.ready");
+
+  const exited = once(node.child, "exit");
+  node.child.kill("SIGTERM");
+  await delay(50);
+  socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } })}\n`);
+  const [code] = await withTimeout(exited, 5_000, "node shutdown was held open by the idle connection");
+  assert.equal(code, 0);
+  socket.destroy();
+  assert.equal(existsSync(join(directory, "remote-state", "dell-fake", "agent.pid")), false, "a late initialize must not spawn a harness");
+});
+
+test("SIGTERM escalates to SIGKILL for a harness that ignores it", { timeout: 30_000 }, async (t) => {
+  const directory = await newDirectory(t, "qenbet-m4-1b-stubborn-");
+  const stubborn = join(directory, "stubborn-harness.mjs");
+  await writeFile(stubborn, [
+    `import { writeFileSync } from "node:fs";`,
+    `import { join } from "node:path";`,
+    `writeFileSync(join(process.env.QENBET_STATE_ROOT, "stubborn.pid"), String(process.pid));`,
+    `process.on("SIGTERM", () => {});`,
+    `setInterval(() => {}, 1000);`,
+    ``,
+  ].join("\n"));
+  const node = await startNode(directory, { agents: [{ agentId: "dell-fake", title: "Stubborn", command: stubborn }] });
+  t.after(async () => stopProcess(node.child));
+  await writeAgentConfig(directory, node.port);
+  const client = new AcpClient(join(directory, "agent.json"));
+  t.after(async () => client.stop());
+  const pending = client.request("initialize", { protocolVersion: 1, clientCapabilities: {} }).catch(() => null);
+  const pidPath = join(directory, "remote-state", "dell-fake", "stubborn.pid");
+  for (let index = 0; index < 200 && !existsSync(pidPath); index += 1) await delay(20);
+  assert.equal(existsSync(pidPath), true, "the stubborn harness should have started");
+  const pid = Number(await readFile(pidPath, "utf8"));
+
+  const exited = once(node.child, "exit");
+  const started = Date.now();
+  node.child.kill("SIGTERM");
+  const [code] = await withTimeout(exited, 10_000, "node did not finish bounded shutdown");
+  assert.equal(code, 1, "a forced shutdown reports failure");
+  assert.ok(Date.now() - started >= 2_500, "the node waits a bounded grace period before SIGKILL");
+  let alive = true;
+  try { process.kill(pid, 0); } catch { alive = false; }
+  assert.equal(alive, false, "the SIGTERM-ignoring harness must be SIGKILLed");
+  await pending;
 });

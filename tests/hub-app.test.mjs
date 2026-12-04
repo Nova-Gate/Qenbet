@@ -285,7 +285,7 @@ test("persistent registry, dynamic rooms, routing, deduplication, and restart re
   assert.equal(helper.enabled, true);
   await requestError(app, "/api/agents", jsonOptions("POST", {
     name: "Helper Fake",
-    nodeId: "other",
+    nodeId: "mac-mini",
     transport: "local-fake",
     workspace: "unused",
     state: "unused",

@@ -114,7 +114,7 @@ test("a version 6 receipt map migrates to room-scoped keys, including colon-pref
   const hub = new Hub({ root, statePath, agents: [agent(directory, "mini", "Mini")] });
   await hub.load();
   t.after(async () => { await hub.stop(); await rm(directory, { recursive: true, force: true }); });
-  assert.equal(hub.state.version, 9);
+  assert.equal(hub.state.version, 10);
   assert.equal(hub.state.receipts["project-1:army:legacy-key"], messageId);
   const armyPost = await hub.post({ text: "@Mini hi", clientMessageId: "legacy-key", roomId: "army" });
   assert.equal(armyPost.duplicate, false);

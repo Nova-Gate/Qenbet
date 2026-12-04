@@ -89,6 +89,15 @@
         <p class="inspector-intro">One identity per agent. Execution stays on its assigned machine.</p>
       </div>
       <div class="agent-list" id="agent-list"></div>
+      <div class="nodes-block">
+        <div class="section-heading nodes-heading">
+          <span class="rail-section-label" id="nodes-heading">NODES / <span id="node-count">—</span></span>
+          <button class="text-button" id="add-node-button" type="button">+ NEW</button>
+        </div>
+        <p class="nodes-intro">Machines that may execute agents. A node is trusted only after an authenticated handshake.</p>
+        <p class="nodes-warning" id="unregistered-node-warning" hidden></p>
+        <div class="node-list" id="node-list" data-node-state="loading" aria-live="polite"></div>
+      </div>
       <div class="teams-block">
         <div class="section-heading teams-heading">
           <span class="rail-section-label">TEAMS / <span id="team-count">00</span></span>
@@ -135,7 +144,7 @@
       </header>
       <div class="dialog-body form-grid">
         <label class="field"><span>Agent name</span><input id="agent-name-input" maxlength="60" required placeholder="Build Agent"></label>
-        <label class="field"><span>Node ID</span><input id="agent-node-input" maxlength="60" required placeholder="mac-mini"></label>
+        <label class="field"><span>Node</span><select id="agent-node-input" required></select><small class="field-hint" id="agent-node-hint"></small></label>
         <label class="field field-wide"><span>Transport</span><select id="agent-transport"><option value="local-fake">Local fake · offline</option><option value="local-acp">Custom ACP · any harness</option><option value="remote-acp">Remote ACP connector</option></select></label>
         <div class="field-wide config-fields" id="local-agent-fields">
           <div class="field">
@@ -230,6 +239,28 @@
         <label class="toggle-field"><input id="team-enabled" type="checkbox" checked><span>Enabled for team mentions</span></label>
       </div>
       <footer class="dialog-actions"><button class="button-danger" id="delete-team-button" type="button" hidden>Delete team</button><span class="action-spacer"></span><button class="button-secondary" type="button" data-dialog-close="team-dialog">Cancel</button><button class="button-primary" id="save-team-button" type="submit">Save team</button></footer>
+    </form>
+  </dialog>
+
+  <dialog class="management-dialog node-dialog" id="node-dialog" aria-labelledby="node-dialog-title">
+    <form id="node-form">
+      <header class="dialog-header">
+        <div><div class="eyebrow">EXECUTION NODES</div><h2 id="node-dialog-title">Add a node</h2></div>
+        <button class="icon-button" type="button" data-dialog-close="node-dialog" aria-label="Close node dialog">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </header>
+      <div class="dialog-body">
+        <label class="field"><span>Node ID</span><input id="node-id-input" maxlength="60" required placeholder="mac-mini"><small class="field-hint" id="node-id-hint">Exact label used by agents and evidence. Immutable once created.</small></label>
+        <label class="field"><span>Display name</span><input id="node-name-input" maxlength="60" required placeholder="Mac mini"></label>
+        <p class="node-in-use" id="node-in-use-note" hidden></p>
+        <p class="node-dialog-error" id="node-dialog-error" role="alert" hidden></p>
+        <div class="node-observer" id="node-observer" hidden>
+          <div class="eyebrow">LAST VERIFIED HANDSHAKE</div>
+          <p id="node-verified-text"></p>
+        </div>
+      </div>
+      <footer class="dialog-actions"><button class="button-danger" id="remove-node-button" type="button" hidden>Remove node</button><span class="action-spacer"></span><button class="button-secondary" type="button" data-dialog-close="node-dialog">Cancel</button><button class="button-primary" id="save-node-button" type="submit">Add node</button></footer>
     </form>
   </dialog>
 

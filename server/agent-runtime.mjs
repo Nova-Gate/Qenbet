@@ -12,6 +12,7 @@ export class AgentRuntime {
     onSession,
     onRequest,
     onNotification,
+    onVerified = null,
     requestTimeoutMs = 120_000,
     promptIdleTimeoutMs = 600_000,
     promptAbsoluteTimeoutMs = 1_800_000,
@@ -24,6 +25,7 @@ export class AgentRuntime {
     this.onSession = onSession;
     this.onRequest = onRequest;
     this.onNotification = onNotification;
+    this.onVerified = onVerified;
     this.options = { requestTimeoutMs, promptIdleTimeoutMs, promptAbsoluteTimeoutMs, cancelGraceMs, descendantPollMs, descendantSweepGraceMs };
     this.clients = new Map();
     this.retiring = new Map();
@@ -77,6 +79,17 @@ export class AgentRuntime {
       );
     }
     this.describedWorkspaces.set(agent.id, workspace);
+    // A successful describe is the authenticated, label-matching handshake.
+    // Record it as a historical observation; never let a save failure turn a
+    // healthy execution into an error. The Hub validates the hostname and
+    // ignores labels that are not registered.
+    if (typeof this.onVerified === "function") {
+      try {
+        await this.onVerified(agent.nodeId, described?.hostname);
+      } catch {
+        // Verification is an observation; it must not fail the execution.
+      }
+    }
     return workspace;
   }
 

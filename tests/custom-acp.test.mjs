@@ -15,6 +15,7 @@ async function makeHub() {
   const directory = await mkdtemp(join(tmpdir(), "qenbet-acp-"));
   const hub = new Hub({ root, statePath: join(directory, "hub-state.json"), agents: [] });
   await hub.load();
+  await hub.createNode({ nodeId: "mac-mini", name: "Mac mini" });
   return { hub, directory };
 }
 
