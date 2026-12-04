@@ -1747,6 +1747,15 @@ try {
     }));
   const systemRoles = await cdp.evaluate(`(() => {
     const expected = ${JSON.stringify(expectedSystemMessages)};
+    const compactLine = (line) => {
+      const match = line.match(/^(\\d+\\.\\s+(?:↳\\s+)?)([^:]+): (queued|running|waiting|completed|failed|interrupted|unknown)(?: — (.*))?$/);
+      if (!match) return line;
+      const [, prefix, name, status, detail = ''] = match;
+      if (!detail) return prefix + name + ': ' + status;
+      const compacted = detail.replace(/reply ([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i, 'reply $1…');
+      return prefix + name + ': ' + status + ' — ' + compacted;
+    };
+    const expectedRendered = (text) => text.split('\\n').map(compactLine).join('\\n');
     const rendered = [...document.querySelectorAll('#messages .message-system')].map((node) => ({
       id: node.dataset.messageId,
       role: node.dataset.role ?? null,
@@ -1755,22 +1764,116 @@ try {
       total: node.textContent
     }));
     const byId = new Map(rendered.map((item) => [item.id, item]));
+    const diffLine = (left, right) => {
+      const leftLines = left.split('\\n');
+      const rightLines = (right ?? '').split('\\n');
+      const total = Math.max(leftLines.length, rightLines.length);
+      for (let index = 0; index < total; index += 1) {
+        if (leftLines[index] !== rightLines[index]) return { index, expected: leftLines[index] ?? null, actual: rightLines[index] ?? null };
+      }
+      return null;
+    };
+    const failing = expected.filter((item) => {
+      const node = byId.get(item.id);
+      return !node || node.role !== item.role || node.text !== expectedRendered(item.text);
+    });
     const labelMatches = (role, label) => expected
       .filter((item) => item.role === role)
       .every((item) => byId.get(item.id)?.label === label);
     return {
-      mapped: expected.length > 0 && expected.every((item) => {
-        const node = byId.get(item.id);
-        return node && node.role === item.role && node.text === item.text;
-      }),
+      mapped: expected.length > 0 && failing.length === 0,
       ids: rendered.length === expected.length,
       synthesis: expected.some((item) => item.role === 'synthesis') && labelMatches('synthesis', 'SYNTHESIS'),
       delegationWarning: expected.some((item) => item.role === 'delegationWarning') && labelMatches('delegationWarning', 'DELEGATION WARNING'),
       generic: expected.some((item) => item.role === 'system') && labelMatches('system', 'SYSTEM'),
-      textPreserved: rendered.every((item) => item.total.includes(item.text))
+      textPreserved: rendered.every((item) => item.total.includes(item.text)),
+      mismatch: failing.length === 0 ? { count: 0, first: null } : {
+        count: failing.length,
+        first: {
+          id: failing[0].id,
+          role: failing[0].role,
+          renderedRole: byId.get(failing[0].id)?.role ?? null,
+          diff: diffLine(expectedRendered(failing[0].text), byId.get(failing[0].id)?.text ?? null)
+        }
+      }
     };
   })()`);
   systemRoles.noMessageKind = roleState.messages.every((message) => !Object.hasOwn(message, 'kind'));
+
+  const synthesisTexts = roleState.messages
+    .filter((message) => message.roomId === armyRoleRoom?.id && message.synthesis === true)
+    .map((message) => message.text);
+  const synthesisRawIds = new Set();
+  for (const text of synthesisTexts) {
+    for (const match of text.matchAll(/reply ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi)) synthesisRawIds.add(match[1].toLowerCase());
+  }
+  const synthesisIdList = [...synthesisRawIds];
+  const synthesisIds = await cdp.evaluate(`(() => {
+    const rawIds = ${JSON.stringify(synthesisIdList)};
+    const rawSet = new Set(rawIds);
+    const uuidPattern = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+    const transcriptChips = [...document.querySelectorAll('#messages .message-system[data-role="synthesis"] .synthesis-reply-link')];
+    const cardChips = [...document.querySelectorAll('#messages .task-card .synthesis-reply-link')];
+    const allChips = [...new Set([...transcriptChips, ...cardChips])];
+    const chipIds = new Set(allChips.map((chip) => chip.dataset.replyId));
+    const chipShaped = allChips.every((chip) => {
+      const id = chip.dataset.replyId ?? '';
+      return /^reply [0-9a-f]{8}…$/.test(chip.textContent ?? '')
+        && rawSet.has(id.toLowerCase())
+        && uuidPattern.test(id)
+        && (chip.title ?? '').includes(id)
+        && (chip.getAttribute('aria-label') ?? '').includes(id)
+        && chip.tagName === 'BUTTON';
+    });
+    const transcriptText = [...document.querySelectorAll('#messages .message-system[data-role="synthesis"] .message-system-text')].map((node) => node.textContent).join('\\n');
+    const cardText = [...document.querySelectorAll('#messages .task-card .task-synthesis-text')].map((node) => node.textContent).join('\\n');
+    const taskCards = [...document.querySelectorAll('#messages .task-card')].filter((card) => card.querySelector('.task-synthesis-text'));
+    return {
+      chips: rawIds.length > 0 && rawIds.every((id) => chipIds.has(id)) && transcriptChips.length > 0,
+      fullReachable: chipShaped,
+      noRawUuid: !uuidPattern.test(transcriptText) && !uuidPattern.test(cardText),
+      taskCard: taskCards.length > 0 && taskCards.every((card) => {
+        const text = card.querySelector('.task-synthesis-text')?.textContent ?? '';
+        const raw = /reply [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(text);
+        const chip = Boolean(card.querySelector('.synthesis-reply-link'));
+        return !raw && (chip || !/reply /i.test(text));
+      }),
+      labelChip: allChips.every((chip) => chip.dataset.replyId === chip.dataset.replyId?.toLowerCase() && /^reply [0-9a-f]{8}…$/.test(chip.textContent ?? '')),
+      jumpTarget: (() => {
+        const chip = allChips.find((candidate) => [...document.querySelectorAll('#messages [data-message-id]')].some((node) => node.dataset.messageId === candidate.dataset.replyId));
+        return chip?.dataset.replyId ?? null;
+      })()
+    };
+  })()`);
+  if (synthesisIds.jumpTarget) {
+    const jumpTarget = synthesisIds.jumpTarget;
+    await cdp.evaluate(`(() => {
+      document.querySelector('#messages').scrollTop = 0;
+      const chip = [...document.querySelectorAll('.synthesis-reply-link')].find((candidate) => candidate.dataset.replyId === ${JSON.stringify(jumpTarget)});
+      chip.click();
+    })()`);
+    let jumpOk = false;
+    for (let attempt = 0; attempt < 50 && !jumpOk; attempt += 1) {
+      if (attempt) await new Promise((resolveWait) => setTimeout(resolveWait, 50));
+      jumpOk = await cdp.evaluate(`(() => {
+        const list = document.querySelector('#messages');
+        const target = [...(list?.querySelectorAll('[data-message-id]') ?? [])].find((node) => node.dataset.messageId === ${JSON.stringify(jumpTarget)});
+        if (!list || !target) return false;
+        const outer = list.getBoundingClientRect();
+        const inner = target.getBoundingClientRect();
+        return inner.top >= outer.top - 1 && inner.bottom <= outer.bottom + 1;
+      })()`);
+    }
+    synthesisIds.jump = jumpOk;
+  } else {
+    synthesisIds.jump = false;
+  }
+
+  const labels = await cdp.evaluate(`(() => ({
+    eyebrow: document.querySelector('.inspector-top .eyebrow')?.textContent === 'AGENTS + TEAMS',
+    stateLabel: document.querySelector('label[for="agent-state"]')?.textContent === 'Runtime state path',
+    stateBrowse: document.querySelector('[data-directory-target="agent-state"]')?.getAttribute('aria-label') === 'Browse for runtime state path'
+  }))()`);
 
   const delegationHint = await cdp.evaluate(`(() => {
     const note = document.querySelector('#delegation-note');
@@ -2214,11 +2317,13 @@ try {
     }
   });
 
-  const report = { url, desktop, attachmentUi, generated, supervision, directoryPicker, acpWorkspace, rootLookup, centralValidation, presetConversion, localFakeCentral, approvalDrafts, registered, disabled, removed, customAgent, roomScoped, roomReply, roomDrafts, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, taskUi, taskNavigation, delegatedInstruction, executionHistory, systemRoles, delegationHint, disabledTeam, disabledHealth, healthDetail, purposeVisibility, pickerOpen, budgetUi, links, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTask, mobileTeam, mobileForm, mobilePicker, inputFont, runtimeExceptions: failures };
+  const report = { url, desktop, attachmentUi, generated, supervision, directoryPicker, acpWorkspace, rootLookup, centralValidation, presetConversion, localFakeCentral, approvalDrafts, registered, disabled, removed, customAgent, roomScoped, roomReply, roomDrafts, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, taskUi, taskNavigation, delegatedInstruction, executionHistory, systemRoles, synthesisIds, labels, delegationHint, disabledTeam, disabledHealth, healthDetail, purposeVisibility, pickerOpen, budgetUi, links, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTask, mobileTeam, mobileForm, mobilePicker, inputFont, runtimeExceptions: failures };
   await writeFile(join(artifacts, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
   console.log(JSON.stringify(report, null, 2));
   const gateKeys = {
     systemRoles: ["mapped", "ids", "synthesis", "delegationWarning", "generic", "textPreserved", "noMessageKind"],
+    synthesisIds: ["chips", "fullReachable", "noRawUuid", "taskCard", "labelChip", "jump"],
+    labels: ["eyebrow", "stateLabel", "stateBrowse"],
     delegationHint: ["note", "syntax", "depth", "fanout", "taskScope", "fits"],
     disabledTeam: ["addressDisabled", "editEnabled", "editOpens", "row", "noChip", "addressLabel", "purpose", "messageAdded", "noExecution", "toast", "duplicate", "duplicateNoMessage", "duplicateNoExecution"],
     disabledHealth: ["hidden", "enabledShown"],
@@ -2228,7 +2333,7 @@ try {
     taskNavigation: ["parentScoped", "parentDiagnostic", "openControls", "rootOpen", "childOpen", "openDiagnostic", "copySuccessToast", "copyTrace", "copyDiagnostic", "copyFailureToast", "copyFallback", "copyUnsupported", "copyRefreshed"],
     executionHistory: ["heightBound", "historyFrom", "historyChain", "historyDiagnostic", "retryProvenance", "retryAlreadyUsed", "interruptedLabel", "transitionError", "transitionDiagnostic", "notRetryable", "failedNotRetryable"],
   };
-  const gateGroups = { systemRoles, delegationHint, disabledTeam, disabledHealth, healthDetail, purposeVisibility, pickerOpen, taskNavigation, executionHistory };
+  const gateGroups = { systemRoles, synthesisIds, labels, delegationHint, disabledTeam, disabledHealth, healthDetail, purposeVisibility, pickerOpen, taskNavigation, executionHistory };
   for (const [name, keys] of Object.entries(gateKeys)) {
     const missing = keys.filter((key) => !Object.hasOwn(gateGroups[name], key));
     if (missing.length > 0) throw new Error(`Acceptance group ${name} is incomplete: missing ${missing.join(", ")}`);
@@ -2252,6 +2357,8 @@ try {
   if (!Object.values(delegatedInstruction).every(Boolean)) throw new Error(`Delegated instruction acceptance failed: ${JSON.stringify(delegatedInstruction)}`);
   if (!Object.values(executionHistory).every(Boolean)) throw new Error(`Execution history acceptance failed: ${JSON.stringify(executionHistory)}`);
   if (!Object.values(systemRoles).every(Boolean)) throw new Error(`System role acceptance failed: ${JSON.stringify(systemRoles)}`);
+  if (!Object.values(synthesisIds).every(Boolean)) throw new Error(`Synthesis identifier acceptance failed: ${JSON.stringify(synthesisIds)}`);
+  if (!Object.values(labels).every(Boolean)) throw new Error(`Label acceptance failed: ${JSON.stringify(labels)}`);
   if (!Object.values(delegationHint).every(Boolean)) throw new Error(`Delegation hint acceptance failed: ${JSON.stringify(delegationHint)}`);
   if (!Object.values(disabledTeam).every(Boolean)) throw new Error(`Disabled team acceptance failed: ${JSON.stringify(disabledTeam)}`);
   if (!Object.values(disabledHealth).every(Boolean)) throw new Error(`Disabled agent health acceptance failed: ${JSON.stringify(disabledHealth)}`);

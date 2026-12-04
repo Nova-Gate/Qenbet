@@ -716,6 +716,40 @@ function taskExecutionRow(executionId) {
   return row;
 }
 
+const SYNTHESIS_REPLY_ID = /\breply ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i;
+
+function synthesisReplyChip(replyId) {
+  const chip = element("button", "synthesis-reply-link", `reply ${replyId.slice(0, 8)}…`);
+  chip.type = "button";
+  chip.dataset.replyId = replyId;
+  chip.title = `Reply ${replyId}`;
+  chip.setAttribute("aria-label", `Jump to reply ${replyId}`);
+  chip.addEventListener("click", () => {
+    const target = [...messagesElement.querySelectorAll("[data-message-id]")].find((node) => node.dataset.messageId === replyId);
+    target?.scrollIntoView({ block: "center" });
+  });
+  return chip;
+}
+
+function appendSynthesisText(container, text) {
+  const lines = String(text).split("\n");
+  lines.forEach((line, index) => {
+    if (index) container.append(document.createTextNode("\n"));
+    const match = line.match(/^(\d+\.\s+(?:↳\s+)?)([^:]+): (queued|running|waiting|completed|failed|interrupted|unknown)(?: — (.*))?$/);
+    if (!match) {
+      container.append(document.createTextNode(line));
+      return;
+    }
+    const [, prefix, name, status, detail = ""] = match;
+    container.append(document.createTextNode(`${prefix}${name}: ${status}`));
+    if (!detail) return;
+    container.append(document.createTextNode(" — "));
+    const reply = detail.match(SYNTHESIS_REPLY_ID);
+    if (reply) container.append(synthesisReplyChip(reply[1]));
+    else container.append(document.createTextNode(detail));
+  });
+}
+
 function taskCard(task) {
   const card = element("section", "task-card");
   card.dataset.taskId = task.id;
@@ -774,7 +808,9 @@ function taskCard(task) {
   const synthesis = state.messages.find((message) => message.id === task.synthesisMessageId);
   if (synthesis) {
     const block = element("div", "task-synthesis");
-    block.append(element("div", "task-synthesis-label", "SYNTHESIS"), element("pre", "task-synthesis-text", synthesis.text));
+    const text = element("pre", "task-synthesis-text");
+    appendSynthesisText(text, synthesis.text);
+    block.append(element("div", "task-synthesis-label", "SYNTHESIS"), text);
     card.append(block);
   }
   return card;
@@ -845,10 +881,12 @@ function renderMessages() {
       const system = element("div", "message message-system");
       system.dataset.messageId = message.id;
       system.dataset.role = role;
+      const systemText = element("span", "message-system-text");
+      appendSynthesisText(systemText, message.text);
       system.append(
         element("span", "message-role", SYSTEM_ROLE_LABELS[role]),
         element("span", "message-role-separator", "·"),
-        element("span", "message-system-text", message.text),
+        systemText,
       );
       messagesElement.append(system);
       continue;

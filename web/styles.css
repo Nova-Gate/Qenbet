@@ -153,6 +153,8 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .task-synthesis { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
 .task-synthesis-label { color: var(--muted); font-family: var(--mono); font-size: 8px; font-weight: 750; letter-spacing: .08em; }
 .task-synthesis-text { margin: 5px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: 10px; line-height: 1.55; }
+.synthesis-reply-link { border: 1px solid var(--navy); border-radius: 30px; background: transparent; padding: 0 6px; font-family: var(--mono); font-size: 9px; font-weight: 700; vertical-align: baseline; }
+.synthesis-reply-link:hover { background: var(--yellow); }
 .execution-card { display: grid; grid-template-columns: minmax(0,1fr) auto auto; align-items: center; gap: 12px; border: 1px solid var(--line); border-left: 3px solid var(--navy); border-radius: 12px; background: var(--paper); padding: 11px 13px; }
 .execution-child-card { border-left-color: var(--lavender); }
 .execution-children { grid-column: 1 / -1; display: grid; gap: 8px; min-width: 0; margin-top: 6px; padding-left: 14px; border-left: 2px solid var(--line); }
