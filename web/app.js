@@ -830,6 +830,7 @@ function collectEnvironment() {
 }
 
 const TRANSPORT_LABELS = { "local-fake": "local-fake", "local-acp": "custom-acp", "remote-acp": "remote-acp" };
+const CENTRAL_WORKSPACE_FALLBACK = "runtime/hub/central";
 const DSH_PRESET = {
   command: "/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness",
   args: [
@@ -1417,21 +1418,49 @@ function updateTransportFields() {
   }
   updateArgumentsPreview();
 }
-function generatedAcpWorkspace() {
+let workspaceRoot = null;
+async function workspaceRootPath() {
+  if (workspaceRoot) return workspaceRoot;
+  try {
+    const listing = await api("/api/fs/dirs?path=");
+    if (typeof listing.path === "string" && listing.path.startsWith("/")) workspaceRoot = listing.path;
+  } catch {}
+  return workspaceRoot;
+}
+function normalizeWorkspacePath(value, rootPath) {
+  let path = typeof value === "string" ? value.trim() : "";
+  if (!path) return "";
+  let absolute = path.startsWith("/");
+  if (!absolute && rootPath) {
+    path = `${rootPath.replace(/\/+$/, "")}/${path}`;
+    absolute = true;
+  }
+  const parts = [];
+  for (const segment of path.split("/")) {
+    if (!segment || segment === ".") continue;
+    if (segment === "..") {
+      if (parts.length) parts.pop();
+      continue;
+    }
+    parts.push(segment);
+  }
+  return `${absolute ? "/" : ""}${parts.join("/")}`;
+}
+function generatedAcpWorkspace(rootPath = null) {
   const slug = document.querySelector("#agent-name-input").value.trim().toLowerCase()
     .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "agent";
   const id = document.querySelector("#agent-id").value;
   const used = new Set((state.agents ?? [])
     .filter((agent) => agent.id !== id)
-    .map((agent) => typeof agent.centralWorkspace === "string" ? agent.centralWorkspace.trim() : "")
+    .map((agent) => normalizeWorkspacePath(agent.centralWorkspace, rootPath))
     .filter(Boolean));
   let candidate = `runtime/hub/agents/${slug}-acp`;
-  for (let suffix = 2; used.has(candidate); suffix += 1) {
+  for (let suffix = 2; used.has(normalizeWorkspacePath(candidate, rootPath)); suffix += 1) {
     candidate = `runtime/hub/agents/${slug}-${suffix}-acp`;
   }
   return candidate;
 }
-function applyDshPreset() {
+async function applyDshPreset() {
   document.querySelector("#agent-transport").value = "local-acp";
   document.querySelector("#agent-transport").dispatchEvent(new Event("change"));
   document.querySelector("#agent-command").value = DSH_PRESET.command;
@@ -1446,8 +1475,12 @@ function applyDshPreset() {
   }
   if (!document.querySelector("#agent-name-input").value.trim()) document.querySelector("#agent-name-input").value = "DeepSeek Harness";
   if (!document.querySelector("#agent-node-input").value.trim()) document.querySelector("#agent-node-input").value = "mac-mini";
-  if (!document.querySelector("#agent-central-workspace").value.trim()) {
-    document.querySelector("#agent-central-workspace").value = generatedAcpWorkspace();
+  const centralField = document.querySelector("#agent-central-workspace");
+  if (!centralField.value.trim()) {
+    const rootPath = await workspaceRootPath();
+    if (document.querySelector("#agent-dialog").open && document.querySelector("#agent-transport").value === "local-acp" && !centralField.value.trim()) {
+      centralField.value = generatedAcpWorkspace(rootPath);
+    }
   }
   updateArgumentsPreview();
 }
@@ -1470,7 +1503,9 @@ function updateArgumentsPreview() {
   }
 }
 document.querySelector("#agent-acp-args").addEventListener("input", updateArgumentsPreview);
-document.querySelector("#dsh-preset-button").addEventListener("click", applyDshPreset);
+document.querySelector("#dsh-preset-button").addEventListener("click", () => {
+  applyDshPreset().catch((error) => showToast(error.message));
+});
 document.querySelector("#acp-env-add").addEventListener("click", addEnvironmentRow);
 document.querySelector("#add-agent-button").addEventListener("click", () => openAgentDialog());
 
@@ -1483,6 +1518,10 @@ document.querySelector("#agent-form").addEventListener("submit", async (event) =
     const transport = document.querySelector("#agent-transport").value;
     const args = transport === "local-acp" ? parseArguments(document.querySelector("#agent-acp-args").value) : [];
     const env = transport === "local-acp" ? collectEnvironment() : {};
+    const centralField = document.querySelector("#agent-central-workspace");
+    const centralWorkspace = transport === "local-fake" && !centralField.value.trim()
+      ? CENTRAL_WORKSPACE_FALLBACK
+      : centralField.value;
     await api(id ? `/api/agents/${encodeURIComponent(id)}` : "/api/agents", {
       method: id ? "PATCH" : "POST",
       headers: { "Content-Type": "application/json" },
@@ -1496,7 +1535,7 @@ document.querySelector("#agent-form").addEventListener("submit", async (event) =
         command: document.querySelector("#agent-command").value,
         args,
         env,
-        centralWorkspace: document.querySelector("#agent-central-workspace").value,
+        centralWorkspace,
         color: document.querySelector("#agent-color").value,
         enabled: document.querySelector("#agent-enabled").checked,
       }),
