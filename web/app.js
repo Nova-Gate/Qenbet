@@ -37,6 +37,42 @@ function element(tag, className, text) {
   return node;
 }
 
+const COPY_UNSUPPORTED = "copy is not supported here";
+async function copyText(text) {
+  const clipboard = navigator.clipboard;
+  if (clipboard && typeof clipboard.writeText === "function") {
+    try {
+      await clipboard.writeText(text);
+      return;
+    } catch (error) {
+      if (typeof document.execCommand !== "function") throw error;
+    }
+  } else if (typeof document.execCommand !== "function") {
+    throw new Error(COPY_UNSUPPORTED);
+  }
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.setAttribute("readonly", "");
+  area.setAttribute("aria-hidden", "true");
+  area.style.position = "fixed";
+  area.style.top = "-1000px";
+  area.style.opacity = "0";
+  document.body.append(area);
+  area.select();
+  let copied = false;
+  try {
+    copied = document.execCommand("copy") === true;
+  } catch {}
+  area.remove();
+  if (!copied) throw new Error(COPY_UNSUPPORTED);
+}
+
+function copyFailureMessage(error) {
+  return error?.message === COPY_UNSUPPORTED
+    ? "Copy is not supported here."
+    : `Copy failed: ${error?.message ?? "clipboard unavailable"}.`;
+}
+
 const SYSTEM_ROLE_LABELS = { system: "SYSTEM", synthesis: "SYNTHESIS", delegationWarning: "DELEGATION WARNING" };
 
 function systemRole(message) {
@@ -703,10 +739,17 @@ function taskCard(task) {
   copy.setAttribute("aria-label", `Copy the task trace and ${count} execution${count === 1 ? "" : "s"}`);
   copy.addEventListener("click", async () => {
     try {
-      await navigator.clipboard.writeText(JSON.stringify({ task, executions }, null, 2));
-      showToast(`Copied the task trace with ${count} execution${count === 1 ? "" : "s"}.`);
+      const snapshot = await api("/api/state");
+      const latestTask = (snapshot.tasks ?? []).find((candidate) => candidate.id === task.id) ?? task;
+      const rootIds = new Set(latestTask.rootExecutionIds ?? []);
+      const latestExecutions = (snapshot.executions ?? [])
+        .filter((execution) => execution.taskId === task.id || rootIds.has(execution.id))
+        .sort((left, right) => (left.depth ?? 0) - (right.depth ?? 0) || (left.createdAt ?? "").localeCompare(right.createdAt ?? ""));
+      await copyText(JSON.stringify({ task: latestTask, executions: latestExecutions }, null, 2));
+      const latestCount = latestExecutions.length;
+      showToast(`Copied the task trace with ${latestCount} execution${latestCount === 1 ? "" : "s"}.`);
     } catch (error) {
-      showToast(`Copy failed: ${error?.message ?? "clipboard unavailable"}.`);
+      showToast(copyFailureMessage(error));
     }
   });
   header.append(copy);

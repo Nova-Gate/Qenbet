@@ -172,7 +172,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .execution-retry-of { overflow-wrap: anywhere; }
 .execution-retried { padding: 1px 6px; border: 1px solid var(--navy); border-radius: 20px; background: var(--lavender); color: var(--navy); font-weight: 750; }
 .execution-retry-unavailable { color: var(--muted); font-family: var(--mono); font-size: 9px; line-height: 1.5; white-space: nowrap; }
-.execution-history { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; color: var(--muted); font-family: var(--mono); font-size: 8px; line-height: 1.5; }
+.execution-history { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; align-content: flex-start; gap: 4px; min-width: 0; max-height: 80px; overflow-y: auto; overscroll-behavior: contain; padding-right: 4px; color: var(--muted); font-family: var(--mono); font-size: 8px; line-height: 1.5; }
 .execution-history-step { padding: 1px 6px; border: 1px solid var(--line); border-radius: 20px; background: var(--cream); color: var(--navy); white-space: nowrap; }
 .execution-history-arrow { color: var(--muted); }
 .execution-instruction { grid-column: 1 / -1; min-width: 0; border-left: 2px solid var(--lavender); padding-left: 8px; }

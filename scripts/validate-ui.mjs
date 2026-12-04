@@ -666,7 +666,8 @@ try {
     // unchecked candidate. The field stays required for manual entry and the
     // notice must not promise that the Hub will reject a duplicate.
     await cdp.evaluate(`(() => {
-      const originalFetch = window.fetch;
+      window.__rootLookupNativeFetch = window.fetch;
+      const originalFetch = window.__rootLookupNativeFetch;
       window.__rootLookupFailures = 0;
       window.fetch = (input, init) => {
         const raw = typeof input === 'string' ? input : input?.url ?? '';
@@ -677,7 +678,7 @@ try {
         }
         return originalFetch.call(window, input, init);
       };
-      window.__restoreRootLookupFetch = () => { window.fetch = originalFetch; };
+      window.__restoreRootLookupFetch = () => { window.fetch = window.__rootLookupNativeFetch; };
     })()`);
     const failuresBeforeRoot = failures.length;
     await cdp.evaluate(`document.querySelector('#toast').hidden = true; document.querySelector('#toast').textContent = ''; document.querySelector('#agent-central-workspace').value = ''`);
@@ -711,7 +712,7 @@ try {
 
     // A non-absolute payload is the same degraded lookup, not a usable root.
     await cdp.evaluate(`(() => {
-      const originalFetch = window.fetch;
+      const originalFetch = window.__rootLookupNativeFetch ?? window.fetch;
       window.__rootLookupFailures = 0;
       window.fetch = (input, init) => {
         const raw = typeof input === 'string' ? input : input?.url ?? '';
@@ -722,7 +723,7 @@ try {
         }
         return originalFetch.call(window, input, init);
       };
-      window.__restoreRootLookupFetch = () => { window.fetch = originalFetch; };
+      window.__restoreRootLookupFetch = () => { window.fetch = window.__rootLookupNativeFetch ?? originalFetch; };
       document.querySelector('#toast').hidden = true;
       document.querySelector('#toast').textContent = '';
     })()`);
@@ -1430,9 +1431,12 @@ try {
     const copyControl = await cdp.evaluate(`Boolean(document.querySelector(${JSON.stringify(copySelector)}))`);
     let copiedText = null;
     if (copyControl) {
-      await cdp.evaluate(`document.querySelector(${JSON.stringify(copySelector)}).click()`);
+      await cdp.evaluate(`document.querySelector('#toast').hidden = true; document.querySelector('#toast').textContent = ''; document.querySelector(${JSON.stringify(copySelector)}).click()`);
       await cdp.wait(`Boolean(window.__qenbetClipboard.text)`);
       copiedText = await cdp.evaluate(`window.__qenbetClipboard.text`);
+      await cdp.wait(`!document.querySelector('#toast').hidden && document.querySelector('#toast').textContent.startsWith('Copied the task trace')`);
+      const copySuccessToast = await cdp.evaluate(`document.querySelector('#toast').textContent`);
+      taskNavigation.copySuccessToast = copySuccessToast.startsWith('Copied the task trace with ');
     }
     let copiedTrace = null;
     try { copiedTrace = copiedText ? JSON.parse(copiedText) : null; } catch {}
@@ -1445,7 +1449,12 @@ try {
       && copiedTrace.executions.some((execution) => execution.id === browserChild.id && execution.promptText === 'delegated browser task'));
     taskNavigation.copyDiagnostic = { copyControl, copied: Boolean(copiedText), parsed: Boolean(copiedTrace), task: copiedTrace?.task?.id ?? null, executions: copiedTrace?.executions?.length ?? 0 };
     if (copyControl) {
-      await cdp.evaluate(`window.__qenbetClipboard.mode = "fail"; document.querySelector(${JSON.stringify(copySelector)}).click()`);
+      await cdp.evaluate(`(() => {
+        window.__qenbetExecOriginalFailure = document.execCommand;
+        document.execCommand = undefined;
+        window.__qenbetClipboard.mode = "fail";
+        document.querySelector(${JSON.stringify(copySelector)}).click();
+      })()`);
       try {
         await cdp.wait(`(() => {
           const toast = document.querySelector('#toast');
@@ -1455,43 +1464,119 @@ try {
       } catch {
         taskNavigation.copyFailureToast = false;
       }
+      await cdp.evaluate(`document.execCommand = window.__qenbetExecOriginalFailure`);
     } else {
       taskNavigation.copyFailureToast = false;
     }
+
+    // Clipboard fallback: without the Clipboard API the trace must still copy
+    // through a temporary textarea and execCommand; when neither exists the
+    // toast must say copy is unsupported rather than a generic failure.
+    await cdp.evaluate(`(() => {
+      window.__qenbetExecOriginal = document.execCommand;
+      window.__qenbetExecCommand = null;
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+      document.execCommand = (command) => {
+        const area = document.querySelector('body > textarea[aria-hidden="true"]')
+          ?? (document.activeElement?.tagName === 'TEXTAREA' ? document.activeElement : null);
+        window.__qenbetExecCommand = { command, text: area?.value ?? null };
+        return true;
+      };
+      document.querySelector('#toast').hidden = true;
+      document.querySelector('#toast').textContent = '';
+      document.querySelector(${JSON.stringify(copySelector)}).click();
+    })()`);
+    try {
+      await cdp.wait(`Boolean(window.__qenbetExecCommand) && !document.querySelector('#toast').hidden && document.querySelector('#toast').textContent.startsWith('Copied the task trace')`);
+    } catch {}
+    const fallbackCopy = await cdp.evaluate(`({
+      invocation: window.__qenbetExecCommand,
+      toastVisible: !document.querySelector('#toast').hidden,
+      toast: document.querySelector('#toast').textContent
+    })`);
+    taskNavigation.copyFallback = Boolean(fallbackCopy.invocation
+      && fallbackCopy.invocation.command === 'copy'
+      && fallbackCopy.invocation.text?.includes('"task"')
+      && fallbackCopy.invocation.text?.includes(browserTask.id))
+      && fallbackCopy.toastVisible
+      && fallbackCopy.toast.startsWith('Copied the task trace');
+    console.log(`clipboard fallback: ${JSON.stringify(fallbackCopy)}`);
+
+    await cdp.evaluate(`(() => {
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+      document.execCommand = undefined;
+      document.querySelector('#toast').hidden = true;
+      document.querySelector('#toast').textContent = '';
+      document.querySelector(${JSON.stringify(copySelector)}).click();
+    })()`);
+    try {
+      await cdp.wait(`!document.querySelector('#toast').hidden && document.querySelector('#toast').textContent.includes('not supported here')`);
+    } catch {}
+    const unsupportedCopy = await cdp.evaluate(`({
+      toastVisible: !document.querySelector('#toast').hidden,
+      toast: document.querySelector('#toast').textContent
+    })`);
+    taskNavigation.copyUnsupported = unsupportedCopy.toastVisible
+      && unsupportedCopy.toast.includes('not supported here')
+      && !unsupportedCopy.toast.includes('Copy failed');
+    console.log(`clipboard unsupported: ${JSON.stringify(unsupportedCopy)}`);
+    await cdp.evaluate(`(() => {
+      document.execCommand = window.__qenbetExecOriginal;
+      if (window.__qenbetClipboardOriginal) Object.defineProperty(navigator, "clipboard", window.__qenbetClipboardOriginal);
+      else delete navigator.clipboard;
+    })()`);
+
+    // Copy trace must ask the Hub for a fresh snapshot so an execution that
+    // landed after this card rendered is included.
+    await cdp.evaluate(`(() => {
+      window.__qenbetClipboard = { mode: "ok", text: null };
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText: async (text) => { window.__qenbetClipboard.text = text; } }
+      });
+      window.__qenbetStateOriginal = window.fetch;
+      window.__qenbetFreshState = null;
+      window.fetch = async (input, init) => {
+        const raw = typeof input === 'string' ? input : input?.url ?? '';
+        const requestUrl = new URL(raw, location.href);
+        if (requestUrl.pathname === '/api/state' && (!init?.method || init.method === 'GET')) {
+          if (!window.__qenbetFreshState) {
+            const response = await window.__qenbetStateOriginal.call(window, '/api/state', { cache: 'no-store' });
+            const snapshot = await response.json();
+            snapshot.executions.push({
+              id: 'fresh-execution-proof',
+              taskId: ${JSON.stringify(browserTask.id)},
+              agentId: 'mini-fake',
+              status: 'completed',
+              depth: 0,
+              attempt: 1,
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              events: [],
+              history: []
+            });
+            window.__qenbetFreshState = snapshot;
+          }
+          return new Response(JSON.stringify(window.__qenbetFreshState), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        return window.__qenbetStateOriginal.call(window, input, init);
+      };
+      document.querySelector(${JSON.stringify(copySelector)}).click();
+    })()`);
+    await cdp.wait(`Boolean(window.__qenbetClipboard.text)`);
+    const freshCopiedText = await cdp.evaluate(`window.__qenbetClipboard.text`);
+    let freshCopied = null;
+    try { freshCopied = JSON.parse(freshCopiedText); } catch {}
+    taskNavigation.copyRefreshed = Boolean(freshCopied?.executions?.some((execution) => execution.id === 'fresh-execution-proof'))
+      && freshCopied?.executions?.length === browserExecutions.length + 1;
+    await cdp.evaluate(`window.fetch = window.__qenbetStateOriginal`);
+    console.log(`copy refreshed executions: ${freshCopied?.executions?.length ?? 0}`);
 
     delegatedInstruction.shortShown = await cdp.evaluate(`(() => {
       const card = [...document.querySelectorAll('.execution-card')].find((candidate) => candidate.dataset.executionId === ${JSON.stringify(browserChild.id)});
       return Boolean(card?.querySelector('.execution-instruction-label')?.textContent === 'DELEGATED INSTRUCTION'
         && card.querySelector('.execution-instruction-text')?.textContent === 'delegated browser task');
     })()`);
-    const longInstruction = `bounded instruction ${'detail '.repeat(260)}`.trim();
-    await cdp.evaluate(`(() => {
-      document.querySelector('#message-input').value = ${JSON.stringify(`@Browser Team Pro QENBET_DELEGATE: @Helper Fake: ${longInstruction}`)};
-      document.querySelector('#composer').requestSubmit();
-    })()`);
-    const longState = await stateUntil(url, (snapshot) => snapshot.executions.some((execution) => execution.promptText === longInstruction && execution.status === 'completed'));
-    const longExecution = longState.executions.find((execution) => execution.promptText === longInstruction);
-    const longTask = longState.tasks.find((task) => task.id === longExecution.taskId);
-    if (!longTask) throw new Error('Long-instruction task is missing');
-    await cdp.wait(`document.querySelector('.task-card[data-task-id="${longTask.id}"]')`);
-    delegatedInstruction.longBounded = await cdp.evaluate(`(() => {
-      const element = [...document.querySelectorAll('.execution-instruction-text')].find((node) => node.textContent === ${JSON.stringify(longInstruction)});
-      if (!element) return false;
-      const card = element.closest('.execution-card');
-      const style = getComputedStyle(element);
-      return Boolean(card?.classList.contains('execution-child-card'))
-        && Boolean(element.closest('.execution-children'))
-        && parseFloat(style.maxHeight) > 0
-        && ['auto', 'scroll'].includes(style.overflowY)
-        && element.scrollHeight > element.clientHeight;
-    })()`);
-    delegatedInstruction.longDiagnostic = await cdp.evaluate(`(() => {
-      const element = [...document.querySelectorAll('.execution-instruction-text')].find((node) => node.textContent === ${JSON.stringify(longInstruction)});
-      if (!element) return { found: false, instructionCount: document.querySelectorAll('.execution-instruction-text').length };
-      const style = getComputedStyle(element);
-      return { found: true, maxHeight: style.maxHeight, overflowY: style.overflowY, scrollHeight: element.scrollHeight, clientHeight: element.clientHeight };
-    })()`);
-
     const historyState = await (await fetch(new URL('/api/state', url))).json();
     const retryExecution = [...historyState.executions].reverse().find((execution) => execution.retryOf && execution.status === 'completed');
     const retryOrigin = retryExecution ? historyState.executions.find((execution) => execution.id === retryExecution.retryOf) : null;
@@ -1503,9 +1588,15 @@ try {
       return {
         steps: [...(chain?.querySelectorAll('.execution-history-step') ?? [])].map((step) => step.textContent),
         title: chain?.title ?? '',
-        visible: Boolean(chain) && getComputedStyle(chain).display !== 'none' && chain.offsetHeight > 0
+        visible: Boolean(chain) && getComputedStyle(chain).display !== 'none' && chain.offsetHeight > 0,
+        maxHeight: chain ? Number.parseFloat(getComputedStyle(chain).maxHeight) : 0,
+        overflowY: chain ? getComputedStyle(chain).overflowY : ''
       };
     })()`);
+    executionHistory.heightBound = Boolean(historyCard
+      && historyCard.maxHeight > 0
+      && historyCard.maxHeight <= 120
+      && ['auto', 'scroll'].includes(historyCard.overflowY));
     executionHistory.historyChain = Boolean(historyCard
       && historyCard.visible
       && historyCard.steps.join('|') === retryExecution.history.map((entry) => entry.to).join('|')
@@ -1520,19 +1611,6 @@ try {
     executionHistory.retryAlreadyUsed = await cdp.evaluate(`(() => {
       const card = [...document.querySelectorAll('.execution-card')].find((candidate) => candidate.dataset.executionId === ${JSON.stringify(retryOrigin.id)});
       return Boolean(card?.querySelector('.execution-retry-unavailable')?.textContent === 'Retry already used' && !card.querySelector('.retry-execution'));
-    })()`);
-    await cdp.evaluate(`(() => {
-      document.querySelector('#message-input').value = '@Mini Fake garble observation probe';
-      document.querySelector('#composer').requestSubmit();
-    })()`);
-    const terminalState = await stateUntil(url, (snapshot) => snapshot.executions.some((execution) => execution.status === 'unknown' && execution.error?.includes('malformed JSON')));
-    const terminalExecution = terminalState.executions.find((execution) => execution.status === 'unknown' && execution.error?.includes('malformed JSON'));
-    await cdp.wait(`document.querySelector('.execution-card[data-execution-id="${terminalExecution.id}"]')`);
-    executionHistory.notRetryable = await cdp.evaluate(`(() => {
-      const card = [...document.querySelectorAll('.execution-card')].find((candidate) => candidate.dataset.executionId === ${JSON.stringify(terminalExecution.id)});
-      return Boolean(card?.querySelector('.execution-retry-unavailable')?.textContent === 'Not retryable'
-        && !card.querySelector('.retry-execution')
-        && card.querySelector('.execution-error')?.textContent.includes('malformed JSON'));
     })()`);
   } finally {
     if (patchedScroll) {
@@ -1958,10 +2036,57 @@ try {
     composer: parseFloat(getComputedStyle(document.querySelector('#message-input')).fontSize),
     field: parseFloat(getComputedStyle(document.querySelector('#agent-name-input')).fontSize)
   })`);
+
+  // Final fixture block: long-instruction and terminal-unknown cards are
+  // created last so they cannot leak into earlier sections or screenshots.
+  delegatedInstruction.longViewport = await cdp.evaluate(`innerWidth === 390`);
+  const longInstruction = `bounded instruction ${'detail '.repeat(260)}`.trim();
+  await cdp.evaluate(`(() => {
+    document.querySelector('#message-input').value = ${JSON.stringify(`@Browser Team Pro QENBET_DELEGATE: @Helper Fake: ${longInstruction}`)};
+    document.querySelector('#composer').requestSubmit();
+  })()`);
+  const longState = await stateUntil(url, (snapshot) => snapshot.executions.some((execution) => execution.promptText === longInstruction && execution.status === 'completed'));
+  const longExecution = longState.executions.find((execution) => execution.promptText === longInstruction);
+  const longTask = longState.tasks.find((task) => task.id === longExecution.taskId);
+  if (!longTask) throw new Error('Long-instruction task is missing');
+  await cdp.wait(`document.querySelector('.task-card[data-task-id="${longTask.id}"]')`);
+  delegatedInstruction.longBounded = await cdp.evaluate(`(() => {
+    const element = [...document.querySelectorAll('.execution-instruction-text')].find((node) => node.textContent === ${JSON.stringify(longInstruction)});
+    if (!element) return false;
+    const card = element.closest('.execution-card');
+    const style = getComputedStyle(element);
+    return Boolean(card?.classList.contains('execution-child-card'))
+      && Boolean(element.closest('.execution-children'))
+      && parseFloat(style.maxHeight) > 0
+      && ['auto', 'scroll'].includes(style.overflowY)
+      && element.scrollHeight > element.clientHeight
+      && element.getBoundingClientRect().right <= innerWidth
+      && document.documentElement.scrollWidth <= innerWidth;
+  })()`);
+  delegatedInstruction.longDiagnostic = await cdp.evaluate(`(() => {
+    const element = [...document.querySelectorAll('.execution-instruction-text')].find((node) => node.textContent === ${JSON.stringify(longInstruction)});
+    if (!element) return { found: false, instructionCount: document.querySelectorAll('.execution-instruction-text').length };
+    const style = getComputedStyle(element);
+    return { found: true, maxHeight: style.maxHeight, overflowY: style.overflowY, scrollHeight: element.scrollHeight, clientHeight: element.clientHeight, width: innerWidth };
+  })()`);
+
+  await cdp.evaluate(`(() => {
+    document.querySelector('#message-input').value = '@Mini Fake garble observation probe';
+    document.querySelector('#composer').requestSubmit();
+  })()`);
+  const terminalState = await stateUntil(url, (snapshot) => snapshot.executions.some((execution) => execution.status === 'unknown' && execution.error?.includes('malformed JSON')));
+  const terminalExecution = terminalState.executions.find((execution) => execution.status === 'unknown' && execution.error?.includes('malformed JSON'));
+  await cdp.wait(`document.querySelector('.execution-card[data-execution-id="${terminalExecution.id}"]')`);
+  executionHistory.notRetryable = await cdp.evaluate(`(() => {
+    const card = [...document.querySelectorAll('.execution-card')].find((candidate) => candidate.dataset.executionId === ${JSON.stringify(terminalExecution.id)});
+    return Boolean(card?.querySelector('.execution-retry-unavailable')?.textContent === 'Not retryable'
+      && !card.querySelector('.retry-execution')
+      && card.querySelector('.execution-error')?.textContent.includes('malformed JSON'));
+  })()`);
   const report = { url, desktop, attachmentUi, generated, supervision, directoryPicker, acpWorkspace, rootLookup, centralValidation, presetConversion, localFakeCentral, approvalDrafts, registered, disabled, removed, customAgent, roomScoped, roomReply, roomDrafts, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, taskUi, taskNavigation, delegatedInstruction, executionHistory, systemRoles, delegationHint, disabledTeam, disabledHealth, healthDetail, purposeVisibility, pickerOpen, budgetUi, links, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTask, mobileTeam, mobileForm, mobilePicker, inputFont, runtimeExceptions: failures };
   await writeFile(join(artifacts, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
   console.log(JSON.stringify(report, null, 2));
-  const batch3aGateKeys = {
+  const gateKeys = {
     systemRoles: ["mapped", "ids", "synthesis", "delegationWarning", "generic", "textPreserved", "noMessageKind"],
     delegationHint: ["note", "syntax", "depth", "fanout", "taskScope", "fits"],
     disabledTeam: ["addressDisabled", "editEnabled", "editOpens", "row", "noChip", "addressLabel", "purpose", "messageAdded", "noExecution", "toast", "duplicate", "duplicateNoMessage", "duplicateNoExecution"],
@@ -1969,11 +2094,13 @@ try {
     healthDetail: ["sessionSaved", "miniChecked", "errorVisible", "errorChecked", "errorStatus"],
     purposeVisibility: ["roomEdited", "team", "header", "placeholder", "headerFits", "headerMobile"],
     pickerOpen: ["openControl", "disabledUntilSelection", "selectionPreserved", "descends", "notNested", "useStillWorks", "mobileFit"],
+    taskNavigation: ["parentScoped", "parentDiagnostic", "openControls", "rootOpen", "childOpen", "openDiagnostic", "copySuccessToast", "copyTrace", "copyDiagnostic", "copyFailureToast", "copyFallback", "copyUnsupported", "copyRefreshed"],
+    executionHistory: ["heightBound", "historyChain", "historyDiagnostic", "retryProvenance", "retryAlreadyUsed", "notRetryable"],
   };
-  const batch3aGroups = { systemRoles, delegationHint, disabledTeam, disabledHealth, healthDetail, purposeVisibility, pickerOpen };
-  for (const [name, keys] of Object.entries(batch3aGateKeys)) {
-    const missing = keys.filter((key) => !Object.hasOwn(batch3aGroups[name], key));
-    if (missing.length > 0) throw new Error(`Batch 3a acceptance group ${name} is incomplete: missing ${missing.join(", ")}`);
+  const gateGroups = { systemRoles, delegationHint, disabledTeam, disabledHealth, healthDetail, purposeVisibility, pickerOpen, taskNavigation, executionHistory };
+  for (const [name, keys] of Object.entries(gateKeys)) {
+    const missing = keys.filter((key) => !Object.hasOwn(gateGroups[name], key));
+    if (missing.length > 0) throw new Error(`Acceptance group ${name} is incomplete: missing ${missing.join(", ")}`);
   }
   if (desktop.rooms !== 1 || desktop.agents !== 2 || !desktop.railVisible || !desktop.inspectorVisible || desktop.horizontalOverflow || !desktop.replyVisible) throw new Error("Desktop acceptance failed");
   if (!Object.values(attachmentUi).every(Boolean)) throw new Error("Browser attachment acceptance failed");
