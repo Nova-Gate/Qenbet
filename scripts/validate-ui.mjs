@@ -839,14 +839,21 @@ try {
     await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Browser Helper')).querySelector('.agent-edit').click()`);
     await cdp.wait(`document.querySelector('#agent-dialog').open && document.querySelector('#agent-transport').value === 'local-fake'`);
     await cdp.evaluate(`(() => {
+      document.querySelector('#toast').hidden = true;
+      document.querySelector('#toast').textContent = '';
       document.querySelector('#agent-transport').value = 'local-acp';
       document.querySelector('#agent-transport').dispatchEvent(new Event('change'));
       document.querySelector('#dsh-preset-button').click();
     })()`);
     await new Promise((resolveWait) => setTimeout(resolveWait, 600));
     const conversionValue = await cdp.evaluate(`document.querySelector('#agent-central-workspace').value`);
-    console.log(`preset conversion value: ${JSON.stringify(conversionValue)}`);
+    const conversionToast = await cdp.evaluate(`({ visible: !document.querySelector('#toast').hidden, text: document.querySelector('#toast').textContent })`);
+    console.log(`preset conversion value: ${JSON.stringify(conversionValue)}; toast: ${JSON.stringify(conversionToast)}`);
     presetConversion.generated = conversionValue === 'runtime/hub/agents/browser-helper-acp';
+    presetConversion.replacedNotice = conversionToast.visible
+      && conversionToast.text.includes('Preset replaced the ACP workspace')
+      && conversionToast.text.includes(storedFallback)
+      && conversionToast.text.includes(conversionValue);
     presetConversion.generatedUnique = !(await (await fetch(new URL('/api/state', url))).json()).agents.some((agent) => agent.centralWorkspace === 'runtime/hub/agents/browser-helper-acp');
 
     const typedConversion = 'runtime/ui-validation/browser-helper-typed-acp';

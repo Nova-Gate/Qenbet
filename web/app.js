@@ -1607,7 +1607,12 @@ async function applyDshPreset() {
       && document.querySelector("#agent-transport").value === "local-acp"
       && (!centralField.value.trim() || stillFallback)) {
       if (rootPath) {
-        centralField.value = generatedAcpWorkspace(rootPath);
+        const previousWorkspace = centralField.value.trim();
+        const nextWorkspace = generatedAcpWorkspace(rootPath);
+        if (previousWorkspace && previousWorkspace !== nextWorkspace) {
+          showToast(`Preset replaced the ACP workspace "${previousWorkspace}" with "${nextWorkspace}".`);
+        }
+        centralField.value = nextWorkspace;
         centralField.setCustomValidity("");
       } else {
         if (stillFallback) centralField.value = "";
