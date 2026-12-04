@@ -18,6 +18,10 @@ const token = await readToken(config.fromRoot(config.tokenFile));
 const agents = new Map(config.agents.map((agent) => [agent.agentId, agent]));
 const workspaceRoot = await resolveNodeRoot(config.fromRoot(config.workspaceRoot), "workspaceRoot");
 const stateRootBase = await resolveNodeRoot(config.fromRoot(config.stateRoot), "stateRoot");
+// Harnesses outlive individual sockets only while their agent connection is
+// open, but a node shutdown can land before the socket close event fires, so
+// track them to terminate on exit instead of orphaning a child process.
+const children = new Set();
 
 function readHandshake(socket) {
   socket.setEncoding("utf8");
@@ -92,6 +96,7 @@ async function serveAcp(socket, handshake) {
       },
     });
     child.stdin.on("error", () => {});
+    children.add(child);
     child.once("error", (error) => {
       process.stderr.write(`[${config.nodeId}/${agent.agentId}] harness failed to start: ${error.message}\n`);
       jsonLine(socket, { type: "qenbet.error", message: `Harness failed to start (${error.code ?? "error"}).` });
@@ -105,7 +110,10 @@ async function serveAcp(socket, handshake) {
     socket.pipe(child.stdin);
     socket.once("close", stopChild);
     socket.once("error", stopChild);
-    child.once("close", () => socket.end());
+    child.once("close", () => {
+      children.delete(child);
+      socket.end();
+    });
   };
   socket.on("data", (chunk) => {
     socket.removeAllListeners("data");
@@ -271,5 +279,10 @@ server.listen(config.listenPort, config.listenHost, () => {
   })}\n`);
 });
 for (const signal of ["SIGINT", "SIGTERM"]) {
-  process.once(signal, () => server.close(() => process.exit(0)));
+  process.once(signal, () => {
+    for (const child of children) {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+    }
+    server.close(() => process.exit(0));
+  });
 }
