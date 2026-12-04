@@ -773,6 +773,7 @@ try {
   let storedExplicit = null;
   let disabled = false;
   let removed = false;
+  const disabledHealth = { hidden: false, enabledShown: false };
   const localFakeCentral = {};
   try {
     await cdp.evaluate(`document.querySelector('#add-agent-button').click()`);
@@ -864,6 +865,20 @@ try {
     })()`);
     await cdp.wait(`document.querySelector('#agent-list').textContent.includes('DISABLED')`);
     disabled = await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Browser Helper Pro')).querySelector('.agent-address').disabled`);
+    await stateUntil(url, (snapshot) => {
+      const disabledAgent = snapshot.agents.find((agent) => agent.name === 'Browser Helper Pro');
+      const enabledAgent = snapshot.agents.find((agent) => agent.name === 'Mini Fake');
+      return Boolean(disabledAgent && !disabledAgent.enabled && disabledAgent.health?.checkedAt && enabledAgent?.enabled && enabledAgent.health?.checkedAt);
+    });
+    const disabledHealthUi = await cdp.evaluate(`(() => {
+      const findRow = (name) => [...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes(name));
+      return {
+        disabledChecked: Boolean(findRow('Browser Helper Pro')?.querySelector('.agent-health-checked')),
+        enabledChecked: findRow('Mini Fake')?.querySelector('.agent-health-checked')?.textContent ?? ''
+      };
+    })()`);
+    disabledHealth.hidden = !disabledHealthUi.disabledChecked;
+    disabledHealth.enabledShown = disabledHealthUi.enabledChecked.startsWith('LAST CHECK · ');
 
     await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Browser Helper Pro')).querySelector('.agent-edit').click()`);
     await cdp.evaluate(`(() => {
@@ -1901,9 +1916,23 @@ try {
     composer: parseFloat(getComputedStyle(document.querySelector('#message-input')).fontSize),
     field: parseFloat(getComputedStyle(document.querySelector('#agent-name-input')).fontSize)
   })`);
-  const report = { url, desktop, attachmentUi, generated, supervision, directoryPicker, acpWorkspace, rootLookup, centralValidation, presetConversion, localFakeCentral, approvalDrafts, registered, disabled, removed, customAgent, roomScoped, roomReply, roomDrafts, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, taskUi, taskNavigation, delegatedInstruction, executionHistory, systemRoles, delegationHint, disabledTeam, healthDetail, purposeVisibility, pickerOpen, budgetUi, links, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTask, mobileTeam, mobileForm, mobilePicker, inputFont, runtimeExceptions: failures };
+  const report = { url, desktop, attachmentUi, generated, supervision, directoryPicker, acpWorkspace, rootLookup, centralValidation, presetConversion, localFakeCentral, approvalDrafts, registered, disabled, removed, customAgent, roomScoped, roomReply, roomDrafts, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, taskUi, taskNavigation, delegatedInstruction, executionHistory, systemRoles, delegationHint, disabledTeam, disabledHealth, healthDetail, purposeVisibility, pickerOpen, budgetUi, links, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTask, mobileTeam, mobileForm, mobilePicker, inputFont, runtimeExceptions: failures };
   await writeFile(join(artifacts, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
   console.log(JSON.stringify(report, null, 2));
+  const batch3aGateKeys = {
+    systemRoles: ["mapped", "ids", "synthesis", "delegationWarning", "generic", "textPreserved", "noMessageKind"],
+    delegationHint: ["note", "syntax", "depth", "fanout", "taskScope", "fits"],
+    disabledTeam: ["addressDisabled", "editEnabled", "editOpens", "row", "noChip", "addressLabel", "purpose", "messageAdded", "noExecution", "toast", "duplicate", "duplicateNoMessage", "duplicateNoExecution"],
+    disabledHealth: ["hidden", "enabledShown"],
+    healthDetail: ["sessionSaved", "miniChecked", "errorVisible", "errorChecked", "errorStatus"],
+    purposeVisibility: ["roomEdited", "team", "header", "placeholder", "headerFits", "headerMobile"],
+    pickerOpen: ["openControl", "disabledUntilSelection", "selectionPreserved", "descends", "notNested", "useStillWorks", "mobileFit"],
+  };
+  const batch3aGroups = { systemRoles, delegationHint, disabledTeam, disabledHealth, healthDetail, purposeVisibility, pickerOpen };
+  for (const [name, keys] of Object.entries(batch3aGateKeys)) {
+    const missing = keys.filter((key) => !Object.hasOwn(batch3aGroups[name], key));
+    if (missing.length > 0) throw new Error(`Batch 3a acceptance group ${name} is incomplete: missing ${missing.join(", ")}`);
+  }
   if (desktop.rooms !== 1 || desktop.agents !== 2 || !desktop.railVisible || !desktop.inspectorVisible || desktop.horizontalOverflow || !desktop.replyVisible) throw new Error("Desktop acceptance failed");
   if (!Object.values(attachmentUi).every(Boolean)) throw new Error("Browser attachment acceptance failed");
   if (!Object.values(supervision).every(Boolean)) throw new Error("Browser supervision acceptance failed");
@@ -1925,6 +1954,7 @@ try {
   if (!Object.values(systemRoles).every(Boolean)) throw new Error(`System role acceptance failed: ${JSON.stringify(systemRoles)}`);
   if (!Object.values(delegationHint).every(Boolean)) throw new Error(`Delegation hint acceptance failed: ${JSON.stringify(delegationHint)}`);
   if (!Object.values(disabledTeam).every(Boolean)) throw new Error(`Disabled team acceptance failed: ${JSON.stringify(disabledTeam)}`);
+  if (!Object.values(disabledHealth).every(Boolean)) throw new Error(`Disabled agent health acceptance failed: ${JSON.stringify(disabledHealth)}`);
   if (!Object.values(healthDetail).every(Boolean)) throw new Error(`Health detail acceptance failed: ${JSON.stringify(healthDetail)}`);
   if (!Object.values(purposeVisibility).every(Boolean)) throw new Error(`Purpose visibility acceptance failed: ${JSON.stringify(purposeVisibility)}`);
   if (!Object.values(pickerOpen).every(Boolean)) throw new Error(`Directory open acceptance failed: ${JSON.stringify(pickerOpen)}`);

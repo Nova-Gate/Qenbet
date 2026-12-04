@@ -1166,7 +1166,7 @@ function renderAgents() {
       identity.append(detail);
     }
     const healthChecked = agent.health?.checkedAt;
-    if (healthChecked) {
+    if (healthChecked && agent.enabled) {
       const checkedLabel = `LAST CHECK · ${time(healthChecked)}`;
       const checked = element("span", "agent-health-checked", checkedLabel);
       checked.title = `Last checked ${new Date(healthChecked).toLocaleString()}`;
