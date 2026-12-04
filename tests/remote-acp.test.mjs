@@ -521,6 +521,21 @@ test("a symlinked agent directory fails the connection, not the node process", {
   assert.deepEqual(await readdir(outside), []);
 });
 
+test("a missing harness command fails the connection, not the node process", { timeout: 20_000 }, async (t) => {
+  const directory = await newDirectory(t, "qenbet-m4-1a-badcmd-");
+  const node = await startNode(directory, {
+    agents: [{ agentId: "dell-fake", title: "Broken", command: join(directory, "no-such-harness.mjs") }],
+  });
+  t.after(async () => stopProcess(node.child));
+  await writeAgentConfig(directory, node.port);
+  const client = new AcpClient(join(directory, "agent.json"));
+  t.after(async () => client.stop());
+  await assert.rejects(client.request("initialize", { protocolVersion: 1, clientCapabilities: {} }), /Proxy exited|timed out/i);
+  for (let index = 0; index < 50 && !/Cannot find module/i.test(node.stderr()); index += 1) await delay(20);
+  assert.match(node.stderr(), /Cannot find module/i);
+  assert.equal(node.child.exitCode, null, "a failed harness must not take down the node");
+});
+
 test("a mismatched credential is rejected before any harness starts", { timeout: 15_000 }, async (t) => {
   const directory = await newDirectory(t, "qenbet-m4-1a-auth-");
   const node = await startNode(directory);
