@@ -2,8 +2,8 @@ import net from "node:net";
 import { spawn } from "node:child_process";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { readConfig, readToken, tokensEqual, jsonLine } from "./lib.mjs";
-import { cleanupNodeOutbox, ensureNodeDirs, inspectNodeOutbox, prepareNodeOutbox, streamNodeSource } from "./outbox.mjs";
+import { readConfig, readToken, tokensEqual, jsonLine, validateNodeConfig, resolveNodeRoot, ensureContainedDir } from "./lib.mjs";
+import { cleanupNodeOutbox, inspectNodeOutbox, prepareNodeOutbox, streamNodeSource } from "./outbox.mjs";
 
 const MAX_CONTROL_FRAME = 256 * 1024;
 
@@ -13,8 +13,11 @@ if (configIndex < 0 || !args[configIndex + 1]) {
   throw new Error("Usage: node-server.mjs --config <node-config.json>");
 }
 const config = await readConfig(args[configIndex + 1]);
+validateNodeConfig(config);
 const token = await readToken(config.fromRoot(config.tokenFile));
 const agents = new Map(config.agents.map((agent) => [agent.agentId, agent]));
+const workspaceRoot = await resolveNodeRoot(config.fromRoot(config.workspaceRoot), "workspaceRoot");
+const stateRootBase = await resolveNodeRoot(config.fromRoot(config.stateRoot), "stateRoot");
 
 function readHandshake(socket) {
   socket.setEncoding("utf8");
@@ -41,11 +44,14 @@ function readHandshake(socket) {
   });
 }
 
-function agentPaths(agentId) {
-  return {
-    workspace: join(config.fromRoot(config.workspaceRoot), agentId),
-    stateRoot: join(config.fromRoot(config.stateRoot), agentId),
-  };
+// Agent directories are always resolved inside the already-canonical roots.
+// The full node config is validated at startup, so a failure here means the
+// filesystem changed after load (a planted symlink, a replaced root, a file in
+// place of the directory). It must fail the connection, never the process.
+async function ensureAgentDirs(agentId) {
+  const workspace = await ensureContainedDir(workspaceRoot, agentId, "workspace");
+  const stateRoot = await ensureContainedDir(stateRootBase, agentId, "state root");
+  return { workspace, stateRoot };
 }
 
 async function serveAcp(socket, handshake) {
@@ -55,32 +61,56 @@ async function serveAcp(socket, handshake) {
     socket.end();
     return;
   }
-  const { workspace, stateRoot } = agentPaths(agent.agentId);
-  await ensureNodeDirs(workspace, stateRoot);
-  const child = spawn(process.execPath, [config.fromRoot(agent.command)], {
-    cwd: workspace,
-    stdio: ["pipe", "pipe", "pipe"],
-    env: {
-      ...process.env,
-      QENBET_NODE_ID: config.nodeId,
-      QENBET_AGENT_TITLE: agent.title,
-      QENBET_WORKSPACE: workspace,
-      QENBET_STATE_ROOT: stateRoot,
-    },
-  });
+  let paths;
+  try {
+    paths = await ensureAgentDirs(agent.agentId);
+  } catch (error) {
+    jsonLine(socket, { type: "qenbet.error", message: `Agent workspace rejected: ${error.message}` });
+    socket.end();
+    return;
+  }
+  const { workspace, stateRoot } = paths;
+  // The ready frame lets the proxy verify this node's identity before any ACP
+  // byte crosses. The harness starts lazily on the first ACP message so a
+  // rejected or mismatched client never spawns a process or writes a file.
   jsonLine(socket, { type: "qenbet.ready", nodeId: config.nodeId, hostname: hostname() });
-  socket.removeAllListeners("data");
-  socket.pipe(child.stdin);
-  child.stdout.pipe(socket);
-  child.stderr.on("data", (data) => {
-    process.stderr.write(`[${config.nodeId}/${agent.agentId}] ${data.toString("utf8")}`);
-  });
-  const stop = () => {
-    if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+  socket.setEncoding("utf8");
+  let child = null;
+  const stopChild = () => {
+    if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
   };
-  socket.once("close", stop);
-  socket.once("error", stop);
-  child.once("close", () => socket.end());
+  const startChild = (initial) => {
+    child = spawn(process.execPath, [config.fromRoot(agent.command)], {
+      cwd: workspace,
+      stdio: ["pipe", "pipe", "pipe"],
+      env: {
+        ...process.env,
+        QENBET_NODE_ID: config.nodeId,
+        QENBET_AGENT_TITLE: agent.title,
+        QENBET_WORKSPACE: workspace,
+        QENBET_STATE_ROOT: stateRoot,
+      },
+    });
+    child.stdin.on("error", () => {});
+    child.once("error", (error) => {
+      process.stderr.write(`[${config.nodeId}/${agent.agentId}] harness failed to start: ${error.message}\n`);
+      jsonLine(socket, { type: "qenbet.error", message: `Harness failed to start (${error.code ?? "error"}).` });
+      socket.end();
+    });
+    child.stdout.pipe(socket);
+    child.stderr.on("data", (data) => {
+      process.stderr.write(`[${config.nodeId}/${agent.agentId}] ${data.toString("utf8")}`);
+    });
+    if (initial) child.stdin.write(initial);
+    socket.pipe(child.stdin);
+    socket.once("close", stopChild);
+    socket.once("error", stopChild);
+    child.once("close", () => socket.end());
+  };
+  socket.on("data", (chunk) => {
+    socket.removeAllListeners("data");
+    startChild(chunk);
+  });
 }
 
 function writeLine(socket, value) {
@@ -106,10 +136,23 @@ async function serveControl(socket, handshake, rest) {
     socket.end();
     return;
   }
-  // The control plane must never start a harness; it only touches the outbox.
-  const { workspace, stateRoot } = agentPaths(agent.agentId);
-  await ensureNodeDirs(workspace, stateRoot);
-  jsonLine(socket, { type: "qenbet.control.ready", version: 1, nodeId: config.nodeId, features: ["generated-files/1"] });
+  // The control plane must never start a harness; it only touches the agent
+  // workspace, its state root, and the outbox.
+  let paths;
+  try {
+    paths = await ensureAgentDirs(agent.agentId);
+  } catch (error) {
+    jsonLine(socket, { type: "qenbet.error", message: `Agent workspace rejected: ${error.message}` });
+    socket.end();
+    return;
+  }
+  const { workspace, stateRoot } = paths;
+  jsonLine(socket, {
+    type: "qenbet.control.ready",
+    version: 1,
+    nodeId: config.nodeId,
+    features: ["generated-files/1", "node-identity/1"],
+  });
   socket.setEncoding("utf8");
   let buffer = rest ?? "";
 
@@ -119,6 +162,10 @@ async function serveControl(socket, handshake, rest) {
     const reply = (result) => writeLine(socket, { type: "qenbet.control.result", id, result });
     const fail = (error) => writeLine(socket, { type: "qenbet.control.result", id, error: safeControlError(error) });
     try {
+      if (message.method === "qenbet/node/describe") {
+        await reply({ nodeId: config.nodeId, hostname: hostname(), agentId: agent.agentId, workspace });
+        return;
+      }
       if (message.method === "qenbet/generated/prepare") {
         await prepareNodeOutbox({ workspace, stateRoot, executionId: String(message.params?.executionId ?? "") });
         await reply({ supported: true, warnings: [] });

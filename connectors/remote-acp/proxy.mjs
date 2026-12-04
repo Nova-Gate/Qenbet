@@ -16,13 +16,29 @@ const MEDIA_TYPES = new Set(["text/plain", "text/markdown", "text/csv", "applica
 
 const args = process.argv.slice(2);
 const configIndex = args.indexOf("--config");
+const expectIndex = args.indexOf("--expect-node");
 if (configIndex < 0 || !args[configIndex + 1]) {
-  throw new Error("Usage: proxy.mjs --config <agent-config.json>");
+  throw new Error("Usage: proxy.mjs --config <agent-config.json> --expect-node <nodeId>");
+}
+if (expectIndex < 0 || !args[expectIndex + 1]) {
+  throw new Error("Usage: proxy.mjs --config <agent-config.json> --expect-node <nodeId>");
+}
+const expectedNode = args[expectIndex + 1];
+if (!expectedNode || expectedNode.length > 60 || /[\u0000-\u001F\u007F]/.test(expectedNode)) {
+  throw new Error("The expected node ID is invalid.");
 }
 const config = await readConfig(args[configIndex + 1]);
 const token = await readToken(config.fromRoot(config.tokenFile));
 
 const socket = net.createConnection({ host: config.host, port: config.port });
+
+function failNow(message) {
+  process.stderr.write(`${message}\n`);
+  socket.destroy();
+  process.exit(1);
+}
+
+let authenticated = false;
 
 socket.once("connect", () => {
   jsonLine(socket, {
@@ -40,17 +56,18 @@ socket.once("data", (chunk) => {
   try {
     ready = JSON.parse(line);
   } catch {
-    process.stderr.write("Qenbet node returned an invalid handshake.\n");
-    socket.destroy();
-    process.exitCode = 1;
+    failNow("Qenbet node returned an invalid handshake.");
     return;
   }
   if (ready.type !== "qenbet.ready") {
-    process.stderr.write(`Qenbet connection refused: ${ready.message ?? "unknown error"}\n`);
-    socket.destroy();
-    process.exitCode = 1;
+    failNow(`Qenbet connection refused: ${ready.message ?? "unknown error"}`);
     return;
   }
+  if (ready.nodeId !== expectedNode) {
+    failNow(`Qenbet node identity mismatch: expected node "${expectedNode}", but the node reported "${typeof ready.nodeId === "string" && ready.nodeId ? ready.nodeId : "none"}". No fallback is allowed.`);
+    return;
+  }
+  authenticated = true;
   process.stderr.write(`Qenbet connected: agent=${config.agentId} node=${ready.nodeId} host=${ready.hostname}\n`);
   process.stdin.pipe(socket);
   socket.pipe(process.stdout);
@@ -64,6 +81,11 @@ socket.on("close", () => {
   process.stdin.destroy();
   if (sideband) sideband.destroy();
   if (controlSocket) controlSocket.destroy();
+  // The node must identify itself before the proxy forwards any ACP byte. A
+  // close before ready means the node rejected the connection (credential,
+  // workspace containment, or shutdown); exit with an error instead of
+  // leaving the ACP client waiting on a dead pipe.
+  if (!authenticated) process.exit(1);
 });
 process.stdin.on("error", () => socket.destroy());
 
@@ -83,6 +105,8 @@ let controlSocket = null;
 let controlBuffer = "";
 let controlUnsupported = false;
 let controlConnecting = null;
+let controlFeatures = new Set();
+let controlError = null;
 let controlSeq = 1;
 const controlPending = new Map();
 let pullHandler = null;
@@ -148,7 +172,20 @@ async function openControl() {
           return;
         }
         if (!settled) {
-          if (message.type === "qenbet.control.ready" && Array.isArray(message.features) && message.features.includes("generated-files/1")) {
+          if (message.type === "qenbet.control.ready") {
+            if (message.nodeId !== expectedNode) {
+              controlError = Object.assign(new Error(`Qenbet node identity mismatch on the control channel: expected "${expectedNode}", node reported "${typeof message.nodeId === "string" && message.nodeId ? message.nodeId : "none"}".`), { code: "NODE_IDENTITY_MISMATCH" });
+              connection.destroy();
+              finish(null);
+              return;
+            }
+            const features = Array.isArray(message.features) ? message.features.filter((feature) => typeof feature === "string") : [];
+            if (!features.includes("generated-files/1") && !features.includes("node-identity/1")) {
+              connection.destroy();
+              finish(null);
+              return;
+            }
+            controlFeatures = new Set(features);
             connection.off("data", onHandshakeData);
             controlSocket = connection;
             connection.on("data", (next) => consumeControl(next));
@@ -229,7 +266,10 @@ function consumeControl(chunk) {
 
 async function controlRequest(method, params, onEvent = null) {
   const connection = await openControl();
-  if (!connection) return { supported: false };
+  if (!connection) {
+    if (controlError) throw controlError;
+    return { supported: false };
+  }
   const id = controlSeq++;
   return new Promise((resolveRequest, rejectRequest) => {
     const timer = setTimeout(() => {
@@ -435,10 +475,48 @@ async function pullFiles(params, executionId) {
   }
 }
 
+async function describeNode() {
+  const connection = await openControl();
+  if (!connection) {
+    throw controlError ?? Object.assign(
+      new Error("The node does not expose a control channel; workspace negotiation is unavailable."),
+      { code: "CAPABILITY_UNAVAILABLE" },
+    );
+  }
+  if (!controlFeatures.has("node-identity/1")) {
+    throw Object.assign(
+      new Error("The node does not support qenbet/node/describe (node-identity/1); no fallback workspace is used."),
+      { code: "CAPABILITY_UNAVAILABLE" },
+    );
+  }
+  const result = await controlRequest("qenbet/node/describe", {});
+  if (!result || typeof result !== "object" || result.nodeId !== expectedNode || result.agentId !== config.agentId || typeof result.workspace !== "string") {
+    throw Object.assign(new Error("The node returned an invalid describe result."), { code: "DESCRIBE_INVALID" });
+  }
+  return result;
+}
+
 async function handleSideband(message) {
   const { id, method, params = {} } = message;
+  // Establish the authenticated control channel before consulting its feature
+  // list; otherwise every generated-file request would report "unsupported"
+  // against a node that simply has not been connected yet.
+  await openControl();
+  if (method === "qenbet/node/describe") {
+    try {
+      controlReply(id, { result: await describeNode() });
+    } catch (error) {
+      controlReply(id, controlFailure(error));
+    }
+    return;
+  }
+  const generatedUnsupported = () => controlUnsupported || !controlFeatures.has("generated-files/1");
   if (method === "qenbet/generated/prepare") {
-    if (controlUnsupported) {
+    if (controlError) {
+      controlReply(id, controlFailure(controlError));
+      return;
+    }
+    if (generatedUnsupported()) {
       controlReply(id, { result: { supported: false } });
       return;
     }
@@ -451,7 +529,11 @@ async function handleSideband(message) {
     return;
   }
   if (method === "qenbet/generated/pull") {
-    if (controlUnsupported) {
+    if (controlError) {
+      controlReply(id, controlFailure(controlError));
+      return;
+    }
+    if (generatedUnsupported()) {
       controlReply(id, { result: { supported: false } });
       return;
     }
@@ -464,7 +546,11 @@ async function handleSideband(message) {
     return;
   }
   if (method === "qenbet/generated/cleanup") {
-    if (controlUnsupported) {
+    if (controlError) {
+      controlReply(id, controlFailure(controlError));
+      return;
+    }
+    if (generatedUnsupported()) {
       controlReply(id, { result: { supported: false } });
       return;
     }

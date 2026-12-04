@@ -48,7 +48,7 @@ function lineReader(socket, onLine) {
 // Minimal TCP peer that speaks just enough of the node protocol for a direct
 // proxy test: an ACP connection that answers initialize/prompt, plus a control
 // connection driven by onControl(message, socket).
-async function startFakeNode({ onControl, reply = "fake reply" } = {}) {
+async function startFakeNode({ onControl, reply = "fake reply", nodeId = "fake-node", workspace = join(tmpdir(), `qenbet-fake-node-${randomUUID()}`) } = {}) {
   const server = net.createServer((socket) => {
     socket.on("error", () => {});
     socket.setEncoding("utf8");
@@ -62,7 +62,7 @@ async function startFakeNode({ onControl, reply = "fake reply" } = {}) {
       socket.off("data", onHandshake);
       const handshake = JSON.parse(line);
       if (handshake.type === "qenbet.connect") {
-        socket.write(`${JSON.stringify({ type: "qenbet.ready", nodeId: "fake-node", hostname: "fake" })}\n`);
+        socket.write(`${JSON.stringify({ type: "qenbet.ready", nodeId, hostname: "fake" })}\n`);
         lineReader(socket, (entry) => {
           const message = JSON.parse(entry);
           if (message.method === "initialize") socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: 1 } })}\n`);
@@ -77,10 +77,15 @@ async function startFakeNode({ onControl, reply = "fake reply" } = {}) {
         return;
       }
       if (handshake.type === "qenbet.control") {
-        socket.write(`${JSON.stringify({ type: "qenbet.control.ready", version: 1, nodeId: "fake-node", features: ["generated-files/1"] })}\n`);
+        socket.write(`${JSON.stringify({ type: "qenbet.control.ready", version: 1, nodeId, features: ["generated-files/1", "node-identity/1"] })}\n`);
         lineReader(socket, (entry) => {
           const message = JSON.parse(entry);
-          if (message.type === "qenbet.control.request") onControl(message, socket);
+          if (message.type !== "qenbet.control.request") return;
+          if (message.method === "qenbet/node/describe") {
+            controlResult(socket, message.id, { nodeId, hostname: "fake", agentId: handshake.agentId, workspace });
+            return;
+          }
+          onControl?.(message, socket);
         });
         if (buffer) { const rest = buffer; buffer = ""; socket.emit("data", rest); }
         return;
@@ -106,7 +111,7 @@ async function startDirectProxy(directory, port, env = {}) {
   await writeFile(join(directory, "token"), `${token}\n`, { mode: 0o600 });
   const configPath = join(directory, "agent.json");
   await writeFile(configPath, JSON.stringify({ agentId: "fake", host: "127.0.0.1", port, tokenFile: join(directory, "token") }));
-  const child = spawn(process.execPath, [proxyScript, "--config", configPath], {
+  const child = spawn(process.execPath, [proxyScript, "--config", configPath, "--expect-node", "fake-node"], {
     stdio: ["pipe", "pipe", "pipe", "pipe"],
     env: { ...process.env, ...env },
   });
@@ -606,7 +611,7 @@ test("a 300 KiB unterminated fd-3 frame closes the channel and rejects the reque
   await writeFile(configPath, JSON.stringify({ agentId: "fake", host: "127.0.0.1", port: node.port, tokenFile: join(directory, "token") }));
   const client = new AcpClient({
     command: process.execPath,
-    args: [proxyScript, "--config", configPath],
+    args: [proxyScript, "--config", configPath, "--expect-node", "fake-node"],
     cwd: directory,
     control: true,
     requestTimeoutMs: 5_000,

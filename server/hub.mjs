@@ -1167,7 +1167,14 @@ export class Hub {
       session.health = { status: "available", checkedAt: new Date().toISOString(), error: null };
     } catch (error) {
       const message = redactError(error.message);
-      const status = /config|credential|token|required|ENOENT|failed/i.test(message) ? "misconfigured" : "unavailable";
+      // Connectivity failures (nothing listening, timeout, DNS) stay
+      // "unavailable"; configuration, identity, and workspace-negotiation
+      // failures are actionable setup problems.
+      const unreachable = /ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EHOSTUNREACH|timed out/i.test(message)
+        || ["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "ENOTFOUND", "EHOSTUNREACH"].includes(error.code);
+      const status = !unreachable && /config|credential|token|required|ENOENT|failed|identity|describe|capability/i.test(message)
+        ? "misconfigured"
+        : "unavailable";
       session.health = { status, checkedAt: new Date().toISOString(), error: message };
     }
     await this.save();
@@ -1624,6 +1631,10 @@ export class Hub {
     const roots = [];
     try { roots.push(this.generatedWorkspace(agent)); } catch {}
     try { roots.push(this.runtime.workspace(agent)); } catch {}
+    try {
+      const described = this.runtime.describedWorkspace(agent);
+      if (described) roots.push(described);
+    } catch {}
     for (const root of [...roots]) {
       try { roots.push(await realpath(root)); } catch {}
     }

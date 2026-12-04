@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { AcpClient } from "./acp-client.mjs";
 
 const delay = (milliseconds) => new Promise((resolveWait) => setTimeout(resolveWait, milliseconds));
+const NODE_ABSOLUTE_PATH = /^(?:\/|[A-Za-z]:[\\/])/;
 
 export class AgentRuntime {
   constructor({
@@ -30,6 +31,7 @@ export class AgentRuntime {
     this.queues = new Map();
     this.cancellations = new Set();
     this.active = new Map();
+    this.describedWorkspaces = new Map();
     this.stopping = false;
   }
 
@@ -43,6 +45,41 @@ export class AgentRuntime {
     return resolve(this.root, agent.centralWorkspace ?? agent.workspace ?? "runtime/hub/central");
   }
 
+  // The node is the only authority for its own workspace path. The Hub treats
+  // the described path as opaque: it never resolves it against the Hub root and
+  // never falls back to a local directory.
+  describedWorkspace(agent) {
+    return this.describedWorkspaces.get(agent.id) ?? null;
+  }
+
+  async nodeWorkspace(agent) {
+    const client = this.client(agent);
+    let described;
+    try {
+      described = await client.controlRequest("qenbet/node/describe", {}, 15_000);
+    } catch (error) {
+      throw Object.assign(
+        new Error(`The remote node did not describe its workspace${error.code ? ` (${error.code})` : ""}: ${error.message}`),
+        { code: error.code ?? "DESCRIBE_FAILED", dispatched: false, outcomeUnknown: false },
+      );
+    }
+    if (described?.nodeId !== agent.nodeId) {
+      throw Object.assign(
+        new Error(`The remote node identity does not match: the agent expects "${agent.nodeId}", the node describes "${typeof described?.nodeId === "string" && described.nodeId ? described.nodeId : "none"}".`),
+        { code: "NODE_IDENTITY_MISMATCH", dispatched: false, outcomeUnknown: false },
+      );
+    }
+    const workspace = described?.workspace;
+    if (typeof workspace !== "string" || !NODE_ABSOLUTE_PATH.test(workspace) || workspace.includes("\u0000") || /[\r\n]/.test(workspace)) {
+      throw Object.assign(
+        new Error("The remote node returned an invalid workspace path."),
+        { code: "DESCRIBE_INVALID", dispatched: false, outcomeUnknown: false },
+      );
+    }
+    this.describedWorkspaces.set(agent.id, workspace);
+    return workspace;
+  }
+
   client(agent) {
     if (this.clients.has(agent.id)) return this.clients.get(agent.id);
     const common = { cwd: this.root, ...this.options };
@@ -52,7 +89,7 @@ export class AgentRuntime {
         ...common,
         control: true,
         command: process.execPath,
-        args: [resolve(this.root, "connectors/remote-acp/proxy.mjs"), "--config", resolve(this.root, agent.config)],
+        args: [resolve(this.root, "connectors/remote-acp/proxy.mjs"), "--config", resolve(this.root, agent.config), "--expect-node", agent.nodeId],
       });
     } else if (agent.transport === "local-acp") {
       client = new AcpClient({
@@ -107,12 +144,24 @@ export class AgentRuntime {
       const promptAttachments = prepare ? await prepare() : attachments;
       if (this.stopping || this.cancellations.has(executionId)) return { cancelled: true };
       const agent = this.definition(agentId);
-      const centralWorkspace = this.workspace(agent);
-      await mkdir(centralWorkspace, { recursive: true });
+      let sessionCwd;
+      if (agent.transport === "remote-acp") {
+        try {
+          sessionCwd = await this.nodeWorkspace(agent);
+        } catch (error) {
+          error.dispatched = false;
+          error.outcomeUnknown = false;
+          await this.retireClient(agentId);
+          throw error;
+        }
+      } else {
+        sessionCwd = this.workspace(agent);
+        await mkdir(sessionCwd, { recursive: true });
+      }
       const client = this.client(agent);
       let actualSession;
       try {
-        actualSession = await client.ensureSession(sessionId, centralWorkspace);
+        actualSession = await client.ensureSession(sessionId, sessionCwd);
       } catch (error) {
         error.dispatched = false;
         error.outcomeUnknown = false;
@@ -168,6 +217,15 @@ export class AgentRuntime {
 
   async test(agentId) {
     const agent = this.definition(agentId);
+    if (agent.transport === "remote-acp") {
+      try {
+        await this.nodeWorkspace(agent);
+      } catch (error) {
+        await this.retireClient(agentId);
+        throw error;
+      }
+      return;
+    }
     await mkdir(this.workspace(agent), { recursive: true });
     const client = this.client(agent);
     await client.start();

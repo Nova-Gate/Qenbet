@@ -2,29 +2,72 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { Hub } from "../server/hub.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const serverScript = resolve(root, "connectors/remote-acp/node-server.mjs");
 const proxyScript = resolve(root, "connectors/remote-acp/proxy.mjs");
 const harnessScript = resolve(root, "connectors/remote-acp/fake-harness.mjs");
+const delay = (milliseconds) => new Promise((resolveWait) => setTimeout(resolveWait, milliseconds));
 
-async function startNode(directory, token) {
+function withTimeout(promise, milliseconds, message) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), milliseconds); }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+async function stopProcess(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  const exited = once(child, "exit");
+  child.kill("SIGTERM");
+  await withTimeout(exited, 5_000, "Process shutdown timed out").catch(() => {});
+}
+
+async function newDirectory(t, prefix) {
+  const directory = await mkdtemp(join(tmpdir(), prefix));
+  t.after(async () => { await rm(directory, { recursive: true, force: true }); });
+  await writeFile(join(directory, "token"), `${randomBytes(32).toString("hex")}\n`, { mode: 0o600 });
+  return directory;
+}
+
+const defaultAgents = () => [{ agentId: "dell-fake", title: "Dell Test Agent", command: harnessScript }];
+
+async function writeNodeConfig(directory, {
+  nodeId = "test-dell",
+  listenHost = "127.0.0.1",
+  listenPort = 0,
+  workspaceRoot = join(directory, "remote-workspaces"),
+  stateRoot = join(directory, "remote-state"),
+  agents = defaultAgents(),
+  includeListenHost = true,
+  extra = {},
+} = {}) {
   const configPath = join(directory, "node.json");
-  await writeFile(configPath, JSON.stringify({
-    nodeId: "test-dell",
-    listenHost: "127.0.0.1",
-    listenPort: 0,
+  const config = {
+    nodeId,
+    ...(includeListenHost ? { listenHost } : {}),
+    listenPort,
     tokenFile: join(directory, "token"),
-    workspaceRoot: join(directory, "remote-workspaces"),
-    stateRoot: join(directory, "remote-state"),
-    agents: [{ agentId: "dell-fake", title: "Dell Test Agent", command: harnessScript }],
-  }));
+    workspaceRoot,
+    stateRoot,
+    ...extra,
+    agents,
+  };
+  await writeFile(configPath, JSON.stringify(config));
+  return configPath;
+}
+
+async function startNode(directory, options = {}) {
+  const configPath = await writeNodeConfig(directory, options);
   const child = spawn(process.execPath, [serverScript, "--config", configPath], {
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -46,9 +89,32 @@ async function startNode(directory, token) {
   return { child, port: listening.port, stderr: () => stderr };
 }
 
+async function startNodeExpectingRejection(directory, options, pattern) {
+  const configPath = await writeNodeConfig(directory, options);
+  const child = spawn(process.execPath, [serverScript, "--config", configPath], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stderr = "";
+  child.stderr.on("data", (chunk) => { stderr += chunk.toString("utf8"); });
+  const [code] = await withTimeout(once(child, "exit"), 5_000, "Node did not reject its configuration");
+  assert.notEqual(code, 0, `Node unexpectedly accepted the configuration: ${stderr}`);
+  assert.match(stderr, pattern);
+}
+
+async function writeAgentConfig(directory, port) {
+  const configPath = join(directory, "agent.json");
+  await writeFile(configPath, JSON.stringify({
+    agentId: "dell-fake",
+    host: "127.0.0.1",
+    port,
+    tokenFile: join(directory, "token"),
+  }));
+  return configPath;
+}
+
 class AcpClient {
-  constructor(configPath) {
-    this.child = spawn(process.execPath, [proxyScript, "--config", configPath], {
+  constructor(configPath, { expectNode = "test-dell" } = {}) {
+    this.child = spawn(process.execPath, [proxyScript, "--config", configPath, "--expect-node", expectNode], {
       stdio: ["pipe", "pipe", "pipe"],
     });
     this.nextId = 1;
@@ -106,51 +172,236 @@ class AcpClient {
   }
 }
 
-function withTimeout(promise, milliseconds, message) {
-  let timer;
-  return Promise.race([
-    promise,
-    new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(message)), milliseconds);
-    }),
-  ]).finally(() => clearTimeout(timer));
-}
-
-async function stopProcess(child) {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  const exited = once(child, "exit");
-  child.kill("SIGTERM");
-  await exited;
-}
-
-test("remote ACP round trip, execution proof, and resume after proxy restart", async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), "qenbet-test-"));
-  const token = randomBytes(32).toString("hex");
-  await writeFile(join(directory, "token"), `${token}\n`, { mode: 0o600 });
-  const node = await startNode(directory, token);
-  const clients = [];
-  t.after(async () => {
-    for (const client of clients) await client.stop();
-    await stopProcess(node.child);
-    await rm(directory, { recursive: true, force: true });
+// A minimal TCP peer that speaks enough ACP for one prompt and enough of the
+// control plane to answer `qenbet/node/describe`. It records the ACP methods
+// the Hub actually sends so a test can prove nothing was executed.
+async function startScriptedNode({
+  nodeId = "test-dell",
+  features = ["node-identity/1"],
+  workspace = resolve(tmpdir(), `qenbet-scripted-${randomUUID()}`),
+  answerDescription = true,
+} = {}) {
+  const received = [];
+  const sockets = new Set();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    socket.on("error", () => {});
+    socket.setEncoding("utf8");
+    let buffer = "";
+    const onHandshake = (chunk) => {
+      buffer += chunk;
+      const index = buffer.indexOf("\n");
+      if (index < 0) return;
+      const line = buffer.slice(0, index);
+      const rest = buffer.slice(index + 1);
+      buffer = "";
+      socket.off("data", onHandshake);
+      const handshake = JSON.parse(line);
+      const lines = (handler) => {
+        const feed = (text) => {
+          let pending = text;
+          for (let at = pending.indexOf("\n"); at >= 0; at = pending.indexOf("\n")) {
+            const entry = pending.slice(0, at);
+            pending = pending.slice(at + 1);
+            if (entry.trim()) handler(JSON.parse(entry));
+          }
+          return pending;
+        };
+        let pending = feed(rest);
+        socket.on("data", (next) => { pending = feed(pending + next); });
+      };
+      if (handshake.type === "qenbet.connect") {
+        socket.write(`${JSON.stringify({ type: "qenbet.ready", nodeId, hostname: "scripted" })}\n`);
+        lines((message) => {
+          received.push(message.method);
+          if (message.method === "initialize") socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: 1 } })}\n`);
+          else if (message.method === "session/new") socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { sessionId: "scripted-session" } })}\n`);
+          else if (message.method === "session/load") socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: message.id, result: {} })}\n`);
+          else if (message.method === "session/prompt") {
+            socket.write(`${JSON.stringify({ method: "session/update", params: { sessionId: message.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "scripted reply" } } } })}\n`);
+            socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } })}\n`);
+          }
+        });
+        return;
+      }
+      if (handshake.type === "qenbet.control" && handshake.version === 1) {
+        socket.write(`${JSON.stringify({ type: "qenbet.control.ready", version: 1, nodeId, features })}\n`);
+        lines((message) => {
+          if (message.type !== "qenbet.control.request") return;
+          if (message.method === "qenbet/node/describe" && answerDescription && features.includes("node-identity/1")) {
+            socket.write(`${JSON.stringify({ type: "qenbet.control.result", id: message.id, result: { nodeId, hostname: "scripted", agentId: handshake.agentId, workspace } })}\n`);
+            return;
+          }
+          if (message.method === "qenbet/generated/prepare") {
+            socket.write(`${JSON.stringify({ type: "qenbet.control.result", id: message.id, result: { supported: false } })}\n`);
+            return;
+          }
+          socket.write(`${JSON.stringify({ type: "qenbet.control.result", id: message.id, error: { code: "METHOD_NOT_FOUND", message: "unsupported" } })}\n`);
+        });
+        return;
+      }
+      socket.destroy();
+    };
+    socket.on("data", onHandshake);
   });
-  const configPath = join(directory, "agent.json");
-  await writeFile(configPath, JSON.stringify({
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  const { port } = server.address();
+  return {
+    port,
+    received,
+    close: async () => {
+      for (const socket of sockets) socket.destroy();
+      await new Promise((resolveClose) => server.close(resolveClose));
+    },
+  };
+}
+
+function agentDefinition(directory, { nodeId = "test-dell", centralWorkspace = join(directory, "hub-central") } = {}) {
+  return {
+    id: "dell-fake",
+    name: "Dell Lab",
+    nodeId,
+    transport: "remote-acp",
+    config: join(directory, "agent.json"),
+    centralWorkspace,
+    color: "pink",
+    enabled: true,
+  };
+}
+
+async function waitForTerminal(hub, executionId, timeout = 15_000) {
+  return withTimeout((async () => {
+    for (;;) {
+      const execution = hub.state.executions.find((candidate) => candidate.id === executionId);
+      if (["completed", "failed", "interrupted", "unknown"].includes(execution.status)) return execution;
+      await delay(20);
+    }
+  })(), timeout, `Execution ${executionId} did not finish`);
+}
+
+test("node identity match: the node supplies the ACP cwd and labels the reply", { timeout: 30_000 }, async (t) => {
+  const directory = await newDirectory(t, "qenbet-m4-1a-match-");
+  const node = await startNode(directory);
+  t.after(async () => stopProcess(node.child));
+  const configPath = await writeAgentConfig(directory, node.port);
+  const hub = new Hub({ root, statePath: join(directory, "hub-state.json"), agents: [agentDefinition(directory)] });
+  await hub.load();
+  t.after(async () => { await hub.stop().catch(() => {}); });
+
+  const posted = await hub.post({ text: "@Dell Lab hello identity", clientMessageId: `match-${randomUUID()}`, roomId: "army" });
+  const execution = await waitForTerminal(hub, posted.executions[0].id);
+  assert.equal(execution.status, "completed", execution.error);
+
+  const nodeWorkspace = await realpath(join(directory, "remote-workspaces", "dell-fake"));
+  const cwdRecord = JSON.parse(await readFile(join(directory, "remote-state", "dell-fake", "session-cwd.json"), "utf8"));
+  assert.equal(cwdRecord.new, nodeWorkspace, "session/new must use the node-supplied workspace");
+  const proof = JSON.parse(await readFile(join(nodeWorkspace, "execution-proof.json"), "utf8"));
+  assert.equal(proof.nodeId, "test-dell");
+  assert.equal(proof.workspace, nodeWorkspace);
+  assert.equal(await readFile(join(nodeWorkspace, "last-prompt.txt"), "utf8"), "@Dell Lab hello identity\n");
+  assert.equal(existsSync(join(directory, "hub-central")), false, "the Hub must not create a central workspace for a remote agent");
+
+  const reply = hub.state.messages.find((message) => message.id === execution.resultMessageId);
+  assert.equal(reply.nodeId, "test-dell");
+  assert.match(reply.text, /Execution node: test-dell/);
+  assert.match(reply.text, /Received: @Dell Lab hello identity/);
+  assert.ok(execution.events.every((event) => !event.nodeId || event.nodeId === "test-dell"));
+
+  const saved = JSON.parse(await readFile(join(directory, "hub-state.json"), "utf8"));
+  assert.equal(saved.version, 9);
+  assert.equal("nodes" in saved, false, "M4.1a must not add a node registry to the state");
+  const savedExecution = saved.executions.find((candidate) => candidate.id === execution.id);
+  assert.equal("nodeId" in savedExecution, false, "executions must not gain an identity field");
+  assert.equal(saved.agentDefinitions[0].centralWorkspace, join(directory, "hub-central"), "stored remote config stays loadable and ignored");
+});
+
+test("node identity mismatch fails closed before any prompt reaches the node", { timeout: 30_000 }, async (t) => {
+  const directory = await newDirectory(t, "qenbet-m4-1a-mismatch-");
+  const node = await startNode(directory, { nodeId: "mac-mini" });
+  t.after(async () => stopProcess(node.child));
+  await writeAgentConfig(directory, node.port);
+  const hub = new Hub({ root, statePath: join(directory, "hub-state.json"), agents: [agentDefinition(directory, { nodeId: "dell-lab" })] });
+  await hub.load();
+  t.after(async () => { await hub.stop().catch(() => {}); });
+
+  const health = await hub.testAgent("dell-fake");
+  assert.equal(health.status, "misconfigured");
+  assert.match(health.error, /identity mismatch/i);
+  assert.match(health.error, /dell-lab/);
+  assert.match(health.error, /mac-mini/);
+
+  const posted = await hub.post({ text: "@Dell Lab should never run", clientMessageId: `mismatch-${randomUUID()}`, roomId: "army" });
+  const execution = await waitForTerminal(hub, posted.executions[0].id);
+  assert.equal(execution.status, "failed");
+  assert.match(execution.error, /identity mismatch/i);
+  assert.equal(hub.state.messages.some((message) => message.authorType === "agent"), false);
+
+  const nodeWorkspace = await realpath(join(directory, "remote-workspaces", "dell-fake"));
+  const stateRoot = await realpath(join(directory, "remote-state", "dell-fake"));
+  for (const file of ["execution-proof.json", "last-prompt.txt", "events.jsonl"]) {
+    assert.equal(existsSync(join(nodeWorkspace, file)), false, `${file} must not exist: no harness may start`);
+  }
+  assert.equal(existsSync(join(stateRoot, "session-cwd.json")), false);
+  assert.equal(existsSync(join(directory, "hub-central")), false, "there is no central-workspace fallback");
+});
+
+test("a node without node-identity support fails explicitly and executes nothing", { timeout: 30_000 }, async (t) => {
+  const directory = await newDirectory(t, "qenbet-m4-1a-oldnode-");
+  const scripted = await startScriptedNode({ features: ["generated-files/1"] });
+  t.after(async () => scripted.close());
+  await writeFile(join(directory, "agent.json"), JSON.stringify({
     agentId: "dell-fake",
     host: "127.0.0.1",
-    port: node.port,
+    port: scripted.port,
     tokenFile: join(directory, "token"),
   }));
+  const hub = new Hub({ root, statePath: join(directory, "hub-state.json"), agents: [agentDefinition(directory)] });
+  await hub.load();
+  t.after(async () => { await hub.stop().catch(() => {}); });
 
-  const centralWorkspace = join(directory, "central-workspace");
-  await mkdir(centralWorkspace);
-  let client = new AcpClient(configPath);
+  const posted = await hub.post({ text: "@Dell Lab legacy node", clientMessageId: `old-${randomUUID()}`, roomId: "army" });
+  const execution = await waitForTerminal(hub, posted.executions[0].id);
+  assert.equal(execution.status, "failed");
+  assert.match(execution.error, /node-identity\/1/);
+  assert.match(execution.error, /no fallback workspace is used/i);
+  assert.equal(scripted.received.includes("session/new"), false);
+  assert.equal(scripted.received.includes("session/prompt"), false);
+  assert.equal(hub.state.messages.some((message) => message.authorType === "agent"), false);
+});
+
+test("a mismatched node fails the direct proxy before ACP initialize or prompt", { timeout: 15_000 }, async (t) => {
+  const directory = await newDirectory(t, "qenbet-m4-1a-direct-mismatch-");
+  const node = await startNode(directory, { nodeId: "mac-mini" });
+  t.after(async () => stopProcess(node.child));
+  await writeAgentConfig(directory, node.port);
+  const client = new AcpClient(join(directory, "agent.json"), { expectNode: "dell-lab" });
+  t.after(async () => client.stop());
+  await assert.rejects(client.request("initialize", { protocolVersion: 1, clientCapabilities: {} }));
+  assert.match(client.stderr, /identity mismatch/i);
+  assert.match(client.stderr, /mac-mini/);
+  const nodeWorkspace = await realpath(join(directory, "remote-workspaces", "dell-fake"));
+  assert.equal(existsSync(join(nodeWorkspace, "execution-proof.json")), false);
+  assert.equal(existsSync(join(nodeWorkspace, "last-prompt.txt")), false);
+});
+
+test("round trip, node cwd recording, and resume after proxy restart", { timeout: 30_000 }, async (t) => {
+  const directory = await newDirectory(t, "qenbet-m4-1a-resume-");
+  const node = await startNode(directory);
+  t.after(async () => stopProcess(node.child));
+  const configPath = await writeAgentConfig(directory, node.port);
+  const clients = [];
+  t.after(async () => { for (const client of clients) await client.stop(); });
+
+  const client = new AcpClient(configPath);
   clients.push(client);
   const initialized = await client.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
   assert.equal(initialized.agentInfo.title, "Dell Test Agent");
   assert.equal(initialized.protocolVersion, 1);
 
-  const created = await client.request("session/new", { cwd: centralWorkspace, mcpServers: [] });
+  const nodeWorkspace = await realpath(join(directory, "remote-workspaces", "dell-fake"));
+  const stateRoot = join(directory, "remote-state", "dell-fake");
+  const created = await client.request("session/new", { cwd: nodeWorkspace, mcpServers: [] });
   assert.ok(created.sessionId);
   assert.equal(created.models.currentModelId, "offline-demo");
   const prompted = await client.request("session/prompt", {
@@ -162,41 +413,119 @@ test("remote ACP round trip, execution proof, and resume after proxy restart", a
   assert.match(client.answers()[0], /Execution node: test-dell/);
   assert.match(client.answers()[0], /Received: hello remote agent/);
   assert.match(client.answers()[0], /no model or paid API call/i);
+  assert.equal(JSON.parse(await readFile(join(stateRoot, "session-cwd.json"), "utf8")).new, nodeWorkspace);
 
-  const remoteWorkspace = join(directory, "remote-workspaces/dell-fake");
-  const proof = JSON.parse(await readFile(join(remoteWorkspace, "execution-proof.json"), "utf8"));
+  const proof = JSON.parse(await readFile(join(nodeWorkspace, "execution-proof.json"), "utf8"));
   assert.equal(proof.nodeId, "test-dell");
   assert.equal(proof.sessionId, created.sessionId);
-  assert.equal(proof.workspace, remoteWorkspace);
-  assert.equal(await readFile(join(remoteWorkspace, "last-prompt.txt"), "utf8"), "hello remote agent\n");
-  assert.equal(existsSync(join(centralWorkspace, "last-prompt.txt")), false);
-  assert.equal(existsSync(join(centralWorkspace, "execution-proof.json")), false);
+  assert.equal(proof.workspace, nodeWorkspace);
+  assert.equal(await readFile(join(nodeWorkspace, "last-prompt.txt"), "utf8"), "hello remote agent\n");
+  assert.equal(existsSync(join(directory, "central-workspace")), false, "the Hub path never becomes the ACP cwd");
 
   await client.stop();
-  client = new AcpClient(configPath);
-  clients.push(client);
-  await client.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
-  const loaded = await client.request("session/load", {
+  const resumed = new AcpClient(configPath);
+  clients.push(resumed);
+  await resumed.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+  const loaded = await resumed.request("session/load", {
     sessionId: created.sessionId,
-    cwd: centralWorkspace,
+    cwd: nodeWorkspace,
     mcpServers: [],
   });
   assert.equal(loaded.sessionId, created.sessionId);
-  assert.ok(client.answers().some((answer) => answer.includes("hello remote agent")));
-  await client.request("session/prompt", {
+  assert.ok(resumed.answers().some((answer) => answer.includes("hello remote agent")));
+  await resumed.request("session/prompt", {
     sessionId: created.sessionId,
     prompt: [{ type: "text", text: "after restart" }],
   });
-  assert.ok(client.answers().some((answer) => answer.includes("Received: after restart")));
-  const events = (await readFile(join(remoteWorkspace, "events.jsonl"), "utf8")).trim().split("\n");
+  assert.ok(resumed.answers().some((answer) => answer.includes("Received: after restart")));
+  const events = (await readFile(join(nodeWorkspace, "events.jsonl"), "utf8")).trim().split("\n");
   assert.equal(events.length, 2, "Two prompts execute exactly once across the restart");
+  const cwdRecord = JSON.parse(await readFile(join(stateRoot, "session-cwd.json"), "utf8"));
+  assert.equal(cwdRecord.new, nodeWorkspace);
+  assert.equal(cwdRecord.load, nodeWorkspace, "session/load must use the same node workspace");
 });
 
-test("node rejects an invalid connector credential before starting a harness", async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), "qenbet-auth-test-"));
-  await writeFile(join(directory, "token"), `${randomBytes(32).toString("hex")}\n`, { mode: 0o600 });
-  await writeFile(join(directory, "wrong-token"), `${randomBytes(32).toString("hex")}\n`, { mode: 0o600 });
+test("two agents on one node receive distinct contained workspace and state directories", { timeout: 30_000 }, async (t) => {
+  const directory = await newDirectory(t, "qenbet-m4-1a-two-");
+  const node = await startNode(directory, {
+    agents: [
+      { agentId: "dell-fake", title: "Dell One", command: harnessScript },
+      { agentId: "dell-second", title: "Dell Two", command: harnessScript },
+    ],
+  });
+  t.after(async () => stopProcess(node.child));
+  const tokenFile = join(directory, "token");
+  await writeFile(join(directory, "agent-one.json"), JSON.stringify({ agentId: "dell-fake", host: "127.0.0.1", port: node.port, tokenFile }));
+  await writeFile(join(directory, "agent-two.json"), JSON.stringify({ agentId: "dell-second", host: "127.0.0.1", port: node.port, tokenFile }));
+  const definitions = [
+    { id: "dell-fake", name: "Dell One", nodeId: "test-dell", transport: "remote-acp", config: join(directory, "agent-one.json"), centralWorkspace: join(directory, "central-one"), color: "pink", enabled: true },
+    { id: "dell-second", name: "Dell Two", nodeId: "test-dell", transport: "remote-acp", config: join(directory, "agent-two.json"), centralWorkspace: join(directory, "central-two"), color: "lavender", enabled: true },
+  ];
+  const hub = new Hub({ root, statePath: join(directory, "hub-state.json"), agents: definitions });
+  await hub.load();
+  t.after(async () => { await hub.stop().catch(() => {}); });
+
+  for (const [index, definition] of definitions.entries()) {
+    const posted = await hub.post({ text: `@${definition.name} task ${index}`, clientMessageId: `two-${index}-${randomUUID()}`, roomId: "army" });
+    const execution = await waitForTerminal(hub, posted.executions[0].id);
+    assert.equal(execution.status, "completed", execution.error);
+  }
+  const firstWorkspace = await realpath(join(directory, "remote-workspaces", "dell-fake"));
+  const secondWorkspace = await realpath(join(directory, "remote-workspaces", "dell-second"));
+  assert.notEqual(firstWorkspace, secondWorkspace);
+  assert.equal(JSON.parse(await readFile(join(directory, "remote-state", "dell-fake", "session-cwd.json"), "utf8")).new, firstWorkspace);
+  assert.equal(JSON.parse(await readFile(join(directory, "remote-state", "dell-second", "session-cwd.json"), "utf8")).new, secondWorkspace);
+  assert.equal(existsSync(join(directory, "central-one")), false);
+  assert.equal(existsSync(join(directory, "central-two")), false);
+});
+
+test("node configuration rejects traversal, wildcard binds, and unsafe roots before spawn", { timeout: 20_000 }, async (t) => {
+  const directory = await newDirectory(t, "qenbet-m4-1a-config-");
+  await startNodeExpectingRejection(directory, {
+    agents: [{ agentId: "../escape", title: "Escape", command: harnessScript }],
+  }, /agentId must be a safe single path segment/);
+  await startNodeExpectingRejection(directory, {
+    agents: [{ agentId: "/absolute", title: "Absolute", command: harnessScript }],
+  }, /agentId must be a safe single path segment/);
+  await startNodeExpectingRejection(directory, { listenHost: "0.0.0.0" }, /listenHost must be explicit/);
+  await startNodeExpectingRejection(directory, { includeListenHost: false }, /listenHost is required/);
+  await startNodeExpectingRejection(directory, { nodeId: "line\nbreak" }, /single line/);
+
+  const realRoot = join(directory, "real-root");
+  await mkdir(realRoot, { recursive: true });
+  const linkedRoot = join(directory, "linked-root");
+  await symlink(realRoot, linkedRoot);
+  await startNodeExpectingRejection(directory, { workspaceRoot: linkedRoot }, /workspaceRoot must not be a symbolic link/);
+
+  const fileRoot = join(directory, "file-root");
+  await writeFile(fileRoot, "not a directory\n");
+  await startNodeExpectingRejection(directory, { workspaceRoot: fileRoot }, /workspaceRoot must be a directory/);
+});
+
+test("a symlinked agent directory fails the connection, not the node process", { timeout: 20_000 }, async (t) => {
+  const directory = await newDirectory(t, "qenbet-m4-1a-linkagent-");
+  const workspaceRoot = join(directory, "remote-workspaces");
+  const outside = join(directory, "outside");
+  await mkdir(workspaceRoot, { recursive: true });
+  await mkdir(outside, { recursive: true });
+  await symlink(outside, join(workspaceRoot, "dell-fake"));
+  const node = await startNode(directory, { workspaceRoot });
+  t.after(async () => stopProcess(node.child));
+  await writeAgentConfig(directory, node.port);
+  const client = new AcpClient(join(directory, "agent.json"));
+  t.after(async () => client.stop());
+  await assert.rejects(client.request("initialize", { protocolVersion: 1, clientCapabilities: {} }));
+  assert.match(client.stderr, /Agent workspace rejected/i);
+  assert.match(client.stderr, /symbolic link/i);
+  assert.equal(node.child.exitCode, null, "the node must survive a rejected agent workspace");
+  assert.deepEqual(await readdir(outside), []);
+});
+
+test("a mismatched credential is rejected before any harness starts", { timeout: 15_000 }, async (t) => {
+  const directory = await newDirectory(t, "qenbet-m4-1a-auth-");
   const node = await startNode(directory);
+  t.after(async () => stopProcess(node.child));
+  await writeFile(join(directory, "wrong-token"), `${randomBytes(32).toString("hex")}\n`, { mode: 0o600 });
   const clientConfig = join(directory, "wrong-agent.json");
   await writeFile(clientConfig, JSON.stringify({
     agentId: "dell-fake",
@@ -205,12 +534,10 @@ test("node rejects an invalid connector credential before starting a harness", a
     tokenFile: join(directory, "wrong-token"),
   }));
   const client = new AcpClient(clientConfig);
-  t.after(async () => {
-    await client.stop();
-    await stopProcess(node.child);
-    await rm(directory, { recursive: true, force: true });
-  });
+  t.after(async () => client.stop());
   await assert.rejects(client.request("initialize", { protocolVersion: 1, clientCapabilities: {} }));
   assert.match(client.stderr, /invalid credential/i);
-  assert.equal(existsSync(join(directory, "remote-workspaces/dell-fake/execution-proof.json")), false);
+  assert.equal(node.child.exitCode, null);
+  const nodeWorkspace = join(directory, "remote-workspaces", "dell-fake");
+  assert.equal(existsSync(nodeWorkspace), false, "no agent workspace may be created before the credential is accepted");
 });

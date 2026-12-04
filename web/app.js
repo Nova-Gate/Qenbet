@@ -381,6 +381,14 @@ function executionEvent(event) {
   return card;
 }
 
+function executionNodeLabel(execution, agent) {
+  const message = execution.resultMessageId
+    ? state.messages.find((candidate) => candidate.id === execution.resultMessageId)
+    : null;
+  const event = (execution.events ?? []).find((candidate) => candidate.nodeId);
+  return message?.nodeId ?? event?.nodeId ?? agent?.nodeId ?? "unknown node";
+}
+
 function executionCard(execution) {
   const agent = state.agents.find((candidate) => candidate.id === execution.agentId);
   const card = element("article", `execution-card${execution.parentExecutionId ? " execution-child-card" : ""}`);
@@ -396,7 +404,7 @@ function executionCard(execution) {
     : "";
   identity.append(
     element("strong", "", agent?.name ?? execution.agentId),
-    element("span", "execution-meta", `${agent?.nodeId ?? "unknown node"} · attempt ${execution.attempt} · ${time(execution.updatedAt)}${delegation}`),
+    element("span", "execution-meta", `${executionNodeLabel(execution, agent)} · attempt ${execution.attempt} · ${time(execution.updatedAt)}${delegation}`),
   );
   const status = element("span", `execution-status status-${execution.status}`, execution.status.toUpperCase());
   const controls = element("div", "execution-controls");
@@ -1505,7 +1513,7 @@ function updateTransportFields() {
   const local = transport === "local-fake";
   const acp = transport === "local-acp";
   const remote = transport === "remote-acp";
-  const acpWorkspace = acp || remote;
+  const acpWorkspace = acp;
   const command = acp;
   document.querySelector("#local-agent-fields").hidden = !local;
   document.querySelector("#harness-command-fields").hidden = !command;
@@ -1513,6 +1521,7 @@ function updateTransportFields() {
   document.querySelector("#acp-args-fields").hidden = !acp;
   document.querySelector("#acp-env-fields").hidden = !acp;
   document.querySelector("#remote-agent-fields").hidden = !remote;
+  document.querySelector("#remote-workspace-note").hidden = !remote;
   document.querySelector("#agent-workspace").required = local;
   document.querySelector("#agent-state").required = local;
   document.querySelector("#agent-command").required = command;
@@ -1655,7 +1664,12 @@ document.querySelector("#agent-form").addEventListener("submit", async (event) =
     const trimmedCentral = centralField.value.trim();
     centralField.setCustomValidity("");
     let centralWorkspace;
-    if (transport === "local-fake") {
+    if (transport === "remote-acp") {
+      // The remote node owns its workspace path. Send the field only when it
+      // holds a value so an existing stored value is preserved, and never
+      // block submission on it.
+      centralWorkspace = trimmedCentral || undefined;
+    } else if (transport === "local-fake") {
       centralWorkspace = trimmedCentral || CENTRAL_WORKSPACE_FALLBACK;
     } else if (!trimmedCentral) {
       const message = "ACP workspace cannot be blank.";

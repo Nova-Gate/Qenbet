@@ -745,7 +745,7 @@ try {
     document.querySelector('#agent-transport').value = 'remote-acp';
     document.querySelector('#agent-transport').dispatchEvent(new Event('change'));
   })()`);
-  acpWorkspace.remoteVisible = await cdp.evaluate(`!document.querySelector('#central-workspace-fields').hidden && document.querySelector('#agent-central-workspace').required && document.querySelector('#central-workspace-label').textContent === 'ACP workspace' && document.querySelector('#agent-config').required`);
+  acpWorkspace.remoteOwnsWorkspace = await cdp.evaluate(`document.querySelector('#central-workspace-fields').hidden && getComputedStyle(document.querySelector('#central-workspace-fields')).display === 'none' && !document.querySelector('#agent-central-workspace').required && !document.querySelector('#remote-workspace-note').hidden && document.querySelector('#remote-workspace-note').textContent.includes('resolves this agent') && document.querySelector('#agent-config').required`);
   await cdp.evaluate(`(() => {
     document.querySelector('#agent-transport').value = 'local-acp';
     document.querySelector('#agent-transport').dispatchEvent(new Event('change'));
@@ -900,9 +900,9 @@ try {
     } catch {}
   }
 
-  // Regression: whitespace-only ACP workspaces on the remote and local ACP
-  // transports must be stopped in the browser before the API call. Explicit
-  // values, including values on existing agents, must survive untouched.
+  // Regression: the remote workspace field is hidden and ignored. Editing a
+  // remote agent with a blank value must still save (the stored value is kept),
+  // while the local ACP transport keeps blocking blank workspaces in-browser.
   const centralValidation = {};
   const remoteCentral = 'runtime/ui-validation/remote-central-agent';
   await cdp.evaluate(`document.querySelector('#add-agent-button').click()`);
@@ -935,6 +935,16 @@ try {
     transport.value = 'remote-acp';
     transport.dispatchEvent(new Event('change'));
   })()`);
+  const remoteFieldState = await cdp.evaluate(`({
+    hidden: document.querySelector('#central-workspace-fields').hidden,
+    required: document.querySelector('#agent-central-workspace').required,
+    noteVisible: !document.querySelector('#remote-workspace-note').hidden,
+    note: document.querySelector('#remote-workspace-note').textContent
+  })`);
+  centralValidation.remoteFieldHiddenOnEdit = remoteFieldState.hidden
+    && remoteFieldState.required === false
+    && remoteFieldState.noteVisible
+    && remoteFieldState.note.includes('resolves this agent');
   await cdp.evaluate(`(() => {
     document.querySelector('#toast').hidden = true;
     document.querySelector('#toast').textContent = '';
@@ -943,7 +953,7 @@ try {
     window.fetch = (input, init) => {
       const raw = typeof input === 'string' ? input : input?.url ?? '';
       const requestUrl = new URL(raw, location.href);
-      if (requestUrl.pathname === '/api/agents' && (init?.method ?? 'GET').toUpperCase() !== 'GET') window.__agentWrites += 1;
+      if (requestUrl.pathname.startsWith('/api/agents') && (init?.method ?? 'GET').toUpperCase() !== 'GET') window.__agentWrites += 1;
       return originalFetch.call(window, input, init);
     };
     window.__restoreAgentFetch = () => { window.fetch = originalFetch; };
@@ -952,22 +962,20 @@ try {
     central.dispatchEvent(new Event('input'));
     document.querySelector('#agent-form').requestSubmit();
   })()`);
-  await new Promise((resolveWait) => setTimeout(resolveWait, 400));
+  await cdp.wait(`!document.querySelector('#agent-dialog').open`);
   const remoteWhitespaceUi = await cdp.evaluate(`({
     open: document.querySelector('#agent-dialog').open,
     validation: document.querySelector('#agent-central-workspace').validationMessage,
-    toastVisible: !document.querySelector('#toast').hidden,
     toast: document.querySelector('#toast').textContent,
     writes: window.__agentWrites
   })`);
   const remoteWhitespaceState = await (await fetch(new URL('/api/state', url))).json();
   const remoteAfterWhitespace = remoteWhitespaceState.agents.find((agent) => agent.name === 'Remote Central') ?? null;
-  console.log(`remote whitespace stored central: ${JSON.stringify(remoteAfterWhitespace?.centralWorkspace ?? null)}`);
-  centralValidation.remoteWhitespaceBlocked = remoteWhitespaceUi.open
-    && remoteWhitespaceUi.validation === 'ACP workspace cannot be blank.'
-    && remoteWhitespaceUi.toastVisible
-    && remoteWhitespaceUi.toast.includes('ACP workspace cannot be blank.')
-    && remoteWhitespaceUi.writes === 0
+  console.log(`remote whitespace stored central: ${JSON.stringify(remoteAfterWhitespace?.centralWorkspace ?? null)}; writes: ${remoteWhitespaceUi.writes}`);
+  centralValidation.remoteWhitespaceIgnored = remoteWhitespaceUi.open === false
+    && remoteWhitespaceUi.validation === ''
+    && !remoteWhitespaceUi.toast.includes('cannot be blank')
+    && remoteWhitespaceUi.writes === 1
     && remoteAfterWhitespace?.centralWorkspace === remoteCentral;
   await cdp.evaluate(`window.__restoreAgentFetch()`);
   await cdp.evaluate(`if (document.querySelector('#agent-dialog').open) document.querySelector('#agent-dialog').close()`);
@@ -990,7 +998,7 @@ try {
     window.fetch = (input, init) => {
       const raw = typeof input === 'string' ? input : input?.url ?? '';
       const requestUrl = new URL(raw, location.href);
-      if (requestUrl.pathname === '/api/agents' && (init?.method ?? 'GET').toUpperCase() !== 'GET') window.__agentWrites += 1;
+      if (requestUrl.pathname.startsWith('/api/agents') && (init?.method ?? 'GET').toUpperCase() !== 'GET') window.__agentWrites += 1;
       return originalFetch.call(window, input, init);
     };
     window.__restoreAgentFetch = () => { window.fetch = originalFetch; };
@@ -1104,7 +1112,7 @@ try {
     window.fetch = (input, init) => {
       const raw = typeof input === 'string' ? input : input?.url ?? '';
       const requestUrl = new URL(raw, location.href);
-      if (requestUrl.pathname === '/api/agents' && (init?.method ?? 'GET').toUpperCase() !== 'GET') window.__agentWrites += 1;
+      if (requestUrl.pathname.startsWith('/api/agents') && (init?.method ?? 'GET').toUpperCase() !== 'GET') window.__agentWrites += 1;
       return originalFetch.call(window, input, init);
     };
     window.__restoreAgentFetch = () => { window.fetch = originalFetch; };

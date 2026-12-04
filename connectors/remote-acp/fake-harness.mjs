@@ -142,6 +142,14 @@ function record(session, sessionUpdate, text) {
   saveSession(session);
 }
 
+function recordSessionCwd(kind, request) {
+  const path = join(stateRoot, "session-cwd.json");
+  let data = {};
+  try { data = JSON.parse(readFileSync(path, "utf8")); } catch {}
+  data[kind] = typeof request.params?.cwd === "string" ? request.params.cwd : null;
+  writeFileSync(path, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
+}
+
 const handlers = {
   initialize(request) {
     clientCapabilities = request.params.clientCapabilities ?? {};
@@ -154,11 +162,13 @@ const handlers = {
     });
   },
   "session/new"(request) {
+    recordSessionCwd("new", request);
     const session = { id: randomUUID(), nodeId, workspace, history: [] };
     saveSession(session);
     reply(request, { sessionId: session.id, models });
   },
   "session/load"(request) {
+    recordSessionCwd("load", request);
     const session = loadSession(request.params.sessionId);
     if (!session) return fail(request, -32002, "Resource not found");
     for (const item of session.history) {

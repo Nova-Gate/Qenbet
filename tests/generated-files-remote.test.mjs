@@ -185,10 +185,14 @@ async function startFakeRemoteNode({ onPrepare, onPull, onCleanup, reply = "remo
         return;
       }
       if (handshake.type === "qenbet.control" && handshake.version === 1) {
-        socket.write(`${JSON.stringify({ type: "qenbet.control.ready", version: 1, nodeId: "gate-node", features: ["generated-files/1"] })}\n`);
+        socket.write(`${JSON.stringify({ type: "qenbet.control.ready", version: 1, nodeId: "gate-node", features: ["generated-files/1", "node-identity/1"] })}\n`);
         lineReader(socket, (entry) => {
           const message = JSON.parse(entry);
           if (message.type !== "qenbet.control.request") return;
+          if (message.method === "qenbet/node/describe") {
+            controlResult(socket, message.id, { nodeId: "gate-node", hostname: "gate", agentId: handshake.agentId, workspace: join(tmpdir(), "qenbet-gate-node-workspace") });
+            return;
+          }
           if (message.method === "qenbet/generated/prepare") {
             calls.prepares += 1;
             if (onPrepare) onPrepare(message, socket);
@@ -503,15 +507,20 @@ test("a restart during a pull leaves only an empty incoming directory and no att
   await assertNoProxy(directory);
 });
 
-test("an older connector without the control handshake is a silent no-op", { timeout: 45_000 }, async (t) => {
-  const { app, workspace } = await setupRemote(t, { control: false });
+test("an older connector without node identity fails workspace negotiation explicitly", { timeout: 45_000 }, async (t) => {
+  const { app, workspace, central } = await setupRemote(t, { control: false });
   const posted = await post(app, { text: "@Fake Dell plain", clientMessageId: "remote-old-node" });
-  const { execution, state } = await waitForExecution(app, posted.executions[0].id, "completed");
-  const reply = replyOf(state, execution);
-  assert.match(reply.text, /is online/);
-  assert.equal(reply.attachments, undefined);
-  assert.equal(state.messages.some((message) => message.authorType === "system" && /Generated files not returned/.test(message.text)), false);
-  assert.equal(await exists(join(workspace, "outbox")), false);
+  const { execution, state } = await waitForExecution(app, posted.executions[0].id, "failed");
+  assert.match(execution.error, /CAPABILITY_UNAVAILABLE/);
+  assert.match(execution.error, /workspace negotiation/i);
+  const failure = state.messages.find((message) => message.id === execution.resultMessageId);
+  assert.equal(failure?.authorType, "error");
+  assert.match(failure.text, /workspace negotiation/i);
+  assert.equal(state.messages.some((message) => message.originId === posted.message.id && message.authorType === "agent"), false);
+  assert.equal(await exists(join(workspace, "execution-proof.json")), false, "no prompt may reach the node");
+  assert.equal(await exists(join(workspace, "last-prompt.txt")), false);
+  assert.equal(await exists(join(central, "last-prompt.txt")), false);
+  assert.equal(await exists(central), false, "the Hub central workspace is never created for a remote agent");
 });
 
 const LIMIT_HARNESS = [
