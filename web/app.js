@@ -1729,7 +1729,7 @@ document.querySelector("#node-form").addEventListener("submit", async (event) =>
 
 document.querySelector("#remove-node-button").addEventListener("click", async () => {
   const node = (state.nodes ?? []).find((candidate) => candidate.nodeId === editingNodeId);
-  if (!node || !confirm(`Remove the node record ${node.name} (${node.nodeId})? Its token, server, workspace, and agents are not changed.`)) return;
+  if (!node || !confirm(`Remove the node record ${node.name} (${node.nodeId})? Its token, server, workspace, and agents are not changed. Removing this node does not rewrite message history. If you reuse the Node ID later, old and new history will show the same label.`)) return;
   const remove = document.querySelector("#remove-node-button");
   remove.disabled = true;
   document.querySelector("#node-dialog-error").hidden = true;

@@ -725,7 +725,7 @@
               </tbody>
             </table>
           </div>
-          <p class="table-note"><b>Draw Node as a minimal registry record referenced by Agent.</b> Do not infer endpoints, credentials, or health from it. Removing a node is a hard delete, blocked while any agent references it; historical messages and events keep their raw <code>nodeId</code> strings.</p>
+          <p class="table-note"><b>Draw Node as a minimal registry record referenced by Agent.</b> Do not infer endpoints, credentials, or health from it. Removing a node is a hard delete, blocked while any agent references it; historical messages and events keep their raw <code>nodeId</code> strings, so reusing a deleted ID later makes old and new history share the same label.</p>
         </article>
 
         <article class="tax-block" id="tax-workflows">

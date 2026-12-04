@@ -286,6 +286,8 @@ Common flow: `pending` → exactly one terminal state. At most one pending appro
 
 **Boundary:** the registry is declarative identity plus an observed handshake. It is not node health, not an endpoint directory, and not a credential store. `GET /api/nodes` lists ID, name, configured agent count, configured transport kinds, and the optional verification pair only.
 
+**Label-reuse trade-off:** removing a node does not rewrite message history or events. Because `nodeId` is the only wire identity, reusing the same ID later makes old and new history carry the same label; the registry has no tombstone or `removedAt` field in v10. A tombstone/no-reuse policy is a possible follow-up, not current behavior.
+
 ### 4.9 Workflow / Run / Step (planned only)
 
 | Dimension | Values | Meaning / constraint | UI / usage | Evidence |
