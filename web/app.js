@@ -19,6 +19,7 @@ let toastTimer;
 let firstRender = true;
 let selectedAttachments = [];
 let sending = false;
+let centralWorkspaceAuthored = false;
 const roomDrafts = new Map();
 const questionDrafts = new Map();
 
@@ -975,6 +976,10 @@ document.querySelector("#directory-use").addEventListener("click", () => {
   if (!directoryTargetId || !directorySelectedPath) return;
   const target = document.querySelector(`#${directoryTargetId}`);
   target.value = directorySelectedPath;
+  if (directoryTargetId === "agent-central-workspace") {
+    centralWorkspaceAuthored = true;
+    target.setCustomValidity("");
+  }
   closeDirectoryPicker();
 });
 document.querySelector("#directory-dialog").addEventListener("close", () => {
@@ -1005,6 +1010,8 @@ function openAgentDialog(agent = null) {
   document.querySelector("#agent-acp-args").value = formatArguments(agent?.args ?? []);
   renderEnvironment(agent?.env ?? {});
   document.querySelector("#agent-central-workspace").value = agent?.centralWorkspace ?? "";
+  centralWorkspaceAuthored = false;
+  document.querySelector("#agent-central-workspace").setCustomValidity("");
   document.querySelector("#agent-color").value = agent?.color ?? "yellow";
   document.querySelector("#agent-enabled").checked = agent?.enabled ?? true;
   document.querySelector("#remove-agent-button").hidden = !agent;
@@ -1389,6 +1396,8 @@ document.querySelector("#delete-team-button").addEventListener("click", async ()
 
 function updateTransportFields() {
   const transport = document.querySelector("#agent-transport").value;
+  const centralField = document.querySelector("#agent-central-workspace");
+  centralField.setCustomValidity("");
   const local = transport === "local-fake";
   const acp = transport === "local-acp";
   const remote = transport === "remote-acp";
@@ -1419,13 +1428,18 @@ function updateTransportFields() {
   updateArgumentsPreview();
 }
 let workspaceRoot = null;
+const ROOT_LOOKUP_WARNING = "Workspace uniqueness check unavailable; the Hub will reject a duplicate.";
 async function workspaceRootPath() {
   if (workspaceRoot) return workspaceRoot;
   try {
     const listing = await api("/api/fs/dirs?path=");
-    if (typeof listing.path === "string" && listing.path.startsWith("/")) workspaceRoot = listing.path;
+    if (typeof listing.path === "string" && listing.path.startsWith("/")) {
+      workspaceRoot = listing.path;
+      return workspaceRoot;
+    }
   } catch {}
-  return workspaceRoot;
+  showToast(ROOT_LOOKUP_WARNING);
+  return null;
 }
 function normalizeWorkspacePath(value, rootPath) {
   let path = typeof value === "string" ? value.trim() : "";
@@ -1476,10 +1490,21 @@ async function applyDshPreset() {
   if (!document.querySelector("#agent-name-input").value.trim()) document.querySelector("#agent-name-input").value = "DeepSeek Harness";
   if (!document.querySelector("#agent-node-input").value.trim()) document.querySelector("#agent-node-input").value = "mac-mini";
   const centralField = document.querySelector("#agent-central-workspace");
-  if (!centralField.value.trim()) {
+  const editedId = document.querySelector("#agent-id").value;
+  const editedAgent = editedId ? (state.agents ?? []).find((agent) => agent.id === editedId) : null;
+  const fallbackDefault = editedAgent?.transport === "local-fake"
+    && editedAgent.centralWorkspace === CENTRAL_WORKSPACE_FALLBACK;
+  const needsWorkspace = !centralField.value.trim()
+    || (!centralWorkspaceAuthored && fallbackDefault && centralField.value.trim() === CENTRAL_WORKSPACE_FALLBACK);
+  if (needsWorkspace) {
     const rootPath = await workspaceRootPath();
-    if (document.querySelector("#agent-dialog").open && document.querySelector("#agent-transport").value === "local-acp" && !centralField.value.trim()) {
+    const stillFallback = fallbackDefault && !centralWorkspaceAuthored
+      && centralField.value.trim() === CENTRAL_WORKSPACE_FALLBACK;
+    if (document.querySelector("#agent-dialog").open
+      && document.querySelector("#agent-transport").value === "local-acp"
+      && (!centralField.value.trim() || stillFallback)) {
       centralField.value = generatedAcpWorkspace(rootPath);
+      centralField.setCustomValidity("");
     }
   }
   updateArgumentsPreview();
@@ -1503,6 +1528,10 @@ function updateArgumentsPreview() {
   }
 }
 document.querySelector("#agent-acp-args").addEventListener("input", updateArgumentsPreview);
+document.querySelector("#agent-central-workspace").addEventListener("input", () => {
+  centralWorkspaceAuthored = true;
+  document.querySelector("#agent-central-workspace").setCustomValidity("");
+});
 document.querySelector("#dsh-preset-button").addEventListener("click", () => {
   applyDshPreset().catch((error) => showToast(error.message));
 });
@@ -1519,9 +1548,20 @@ document.querySelector("#agent-form").addEventListener("submit", async (event) =
     const args = transport === "local-acp" ? parseArguments(document.querySelector("#agent-acp-args").value) : [];
     const env = transport === "local-acp" ? collectEnvironment() : {};
     const centralField = document.querySelector("#agent-central-workspace");
-    const centralWorkspace = transport === "local-fake" && !centralField.value.trim()
-      ? CENTRAL_WORKSPACE_FALLBACK
-      : centralField.value;
+    const trimmedCentral = centralField.value.trim();
+    centralField.setCustomValidity("");
+    let centralWorkspace;
+    if (transport === "local-fake") {
+      centralWorkspace = trimmedCentral || CENTRAL_WORKSPACE_FALLBACK;
+    } else if (!trimmedCentral) {
+      const message = "ACP workspace cannot be blank.";
+      centralField.setCustomValidity(message);
+      centralField.reportValidity();
+      showToast(message);
+      return;
+    } else {
+      centralWorkspace = trimmedCentral;
+    }
     await api(id ? `/api/agents/${encodeURIComponent(id)}` : "/api/agents", {
       method: id ? "PATCH" : "POST",
       headers: { "Content-Type": "application/json" },

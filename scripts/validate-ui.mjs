@@ -543,81 +543,140 @@ try {
   const collisionName = "Workspace Collision Holder";
   const rootListing = await (await fetch(new URL("/api/fs/dirs?path=", url))).json();
   const collisionAbsolute = join(rootListing.path, "runtime/hub/agents/browser-helper-acp");
-  const collisionResponse = await fetch(new URL("/api/agents", url), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      name: collisionName,
-      nodeId: "mac-mini",
-      transport: "local-acp",
-      centralWorkspace: collisionAbsolute,
-      command: process.execPath,
-      args: [],
-      env: {},
-      color: "yellow",
-      enabled: false,
-    }),
-  });
-  if (!collisionResponse.ok) throw new Error(`Collision fixture agent failed: ${collisionResponse.status} ${await collisionResponse.text()}`);
-  const collisionAgent = await collisionResponse.json();
-  await cdp.wait(`document.querySelectorAll('#agent-list .agent-row').length === 3 && document.querySelector('#agent-list').textContent.includes(${JSON.stringify(collisionName)})`);
-
-  await cdp.evaluate(`(() => {
-    document.querySelector('#agent-name-input').value = 'Browser Helper';
-    document.querySelector('#agent-node-input').value = 'mac-mini';
-    document.querySelector('#agent-transport').value = 'local-acp';
-    document.querySelector('#agent-transport').dispatchEvent(new Event('change'));
-    document.querySelector('#dsh-preset-button').click();
-  })()`);
-  const dshPreset = await cdp.evaluate(`({
-    commandVisible: !document.querySelector('#harness-command-fields').hidden,
-    presetVisible: !document.querySelector('#acp-preset-fields').hidden,
-    commandRequired: document.querySelector('#agent-command').required,
-    workspaceRequired: document.querySelector('#agent-central-workspace').required,
-    commandLabel: document.querySelector('#command-label').textContent === 'Command',
-    workspaceLabel: document.querySelector('#central-workspace-label').textContent === 'ACP workspace',
-    command: document.querySelector('#agent-command').value,
-    preview: document.querySelector('#acp-args-preview').textContent,
-    envRows: [...document.querySelectorAll('#acp-env-rows .env-row')].map((row) => [...row.querySelectorAll('input')].map((input) => input.value))
-  })`);
-  const expectedCommand = '/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness';
-  if (!dshPreset.commandVisible || !dshPreset.presetVisible || !dshPreset.commandRequired || !dshPreset.workspaceRequired || !dshPreset.commandLabel || !dshPreset.workspaceLabel || dshPreset.command !== expectedCommand || dshPreset.preview !== '3 arguments' || dshPreset.envRows.length !== 1 || dshPreset.envRows[0][0] !== 'ELECTRON_RUN_AS_NODE' || dshPreset.envRows[0][1] !== '1') {
-    throw new Error(`DSH preset agent form acceptance failed: ${JSON.stringify(dshPreset)}`);
-  }
-  const acpWorkspace = await cdp.evaluate(`(() => {
-    const fields = document.querySelector('#central-workspace-fields');
-    const browse = fields.querySelector('[data-directory-target="agent-central-workspace"]');
-    return {
-      visible: !fields.hidden,
-      required: document.querySelector('#agent-central-workspace').required,
-      label: document.querySelector('#central-workspace-label').textContent === 'ACP workspace',
-      browseLabel: browse.getAttribute('aria-label') === 'Browse for ACP workspace',
-      explicitPickerPreserved: document.querySelector('#agent-central-workspace').value === ${JSON.stringify(pickerSelected.central)},
-    };
-  })()`);
-  await cdp.evaluate(`document.querySelector('#agent-central-workspace').value = ''`);
-  await cdp.evaluate(`document.querySelector('#dsh-preset-button').click()`);
-  await cdp.wait(`document.querySelector('#agent-central-workspace').value.length > 0`);
-  const generatedCentral = await cdp.evaluate(`document.querySelector('#agent-central-workspace').value`);
-  await cdp.evaluate(`document.querySelector('#agent-central-workspace').value = ''`);
-  await cdp.evaluate(`document.querySelector('#dsh-preset-button').click()`);
-  await cdp.wait(`document.querySelector('#agent-central-workspace').value === ${JSON.stringify(generatedCentral)}`);
-  const regeneratedCentral = await cdp.evaluate(`document.querySelector('#agent-central-workspace').value`);
-  const centralState = await (await fetch(new URL('/api/state', url))).json();
-  acpWorkspace.generated = /^runtime\/hub\/agents\/[a-z0-9-]+-acp$/.test(generatedCentral);
-  acpWorkspace.deterministic = regeneratedCentral === generatedCentral;
-  acpWorkspace.collisionSuffixed = generatedCentral === 'runtime/hub/agents/browser-helper-2-acp';
-  console.log(`collision candidate: ${generatedCentral} (fixture ${collisionAbsolute})`);
-  acpWorkspace.unique = !centralState.agents.some((agent) => agent.centralWorkspace === generatedCentral);
-  acpWorkspace.saveReady = await cdp.evaluate(`document.querySelector('#agent-form').checkValidity() && !document.querySelector('#save-agent-button').disabled`);
+  let collisionAgent = null;
+  let collisionCleaned = false;
+  let acpWorkspace = null;
   const explicitWorkspace = 'runtime/ui-validation/explicit-acp-workspace';
-  await cdp.evaluate(`document.querySelector('#agent-central-workspace').value = ${JSON.stringify(explicitWorkspace)}`);
-  await cdp.evaluate(`document.querySelector('#dsh-preset-button').click()`);
-  acpWorkspace.explicitPreserved = await cdp.evaluate(`document.querySelector('#agent-central-workspace').value === ${JSON.stringify(explicitWorkspace)}`);
-  const collisionDelete = await fetch(new URL(`/api/agents/${encodeURIComponent(collisionAgent.id)}`, url), { method: "DELETE" });
-  if (!collisionDelete.ok) throw new Error(`Collision fixture cleanup failed: ${collisionDelete.status} ${await collisionDelete.text()}`);
-  await cdp.wait(`document.querySelectorAll('#agent-list .agent-row').length === 2 && !document.querySelector('#agent-list').textContent.includes(${JSON.stringify(collisionName)})`);
-  acpWorkspace.collisionCleaned = true;
+  const rootLookup = {};
+  try {
+    const collisionResponse = await fetch(new URL("/api/agents", url), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: collisionName,
+        nodeId: "mac-mini",
+        transport: "local-acp",
+        centralWorkspace: collisionAbsolute,
+        command: process.execPath,
+        args: [],
+        env: {},
+        color: "yellow",
+        enabled: false,
+      }),
+    });
+    if (!collisionResponse.ok) throw new Error(`Collision fixture agent failed: ${collisionResponse.status} ${await collisionResponse.text()}`);
+    collisionAgent = await collisionResponse.json();
+    await cdp.wait(`document.querySelectorAll('#agent-list .agent-row').length === 3 && document.querySelector('#agent-list').textContent.includes(${JSON.stringify(collisionName)})`);
+
+    await cdp.evaluate(`(() => {
+      document.querySelector('#agent-name-input').value = 'Browser Helper';
+      document.querySelector('#agent-node-input').value = 'mac-mini';
+      document.querySelector('#agent-transport').value = 'local-acp';
+      document.querySelector('#agent-transport').dispatchEvent(new Event('change'));
+      document.querySelector('#dsh-preset-button').click();
+    })()`);
+    const dshPreset = await cdp.evaluate(`({
+      commandVisible: !document.querySelector('#harness-command-fields').hidden,
+      presetVisible: !document.querySelector('#acp-preset-fields').hidden,
+      commandRequired: document.querySelector('#agent-command').required,
+      workspaceRequired: document.querySelector('#agent-central-workspace').required,
+      commandLabel: document.querySelector('#command-label').textContent === 'Command',
+      workspaceLabel: document.querySelector('#central-workspace-label').textContent === 'ACP workspace',
+      command: document.querySelector('#agent-command').value,
+      preview: document.querySelector('#acp-args-preview').textContent,
+      envRows: [...document.querySelectorAll('#acp-env-rows .env-row')].map((row) => [...row.querySelectorAll('input')].map((input) => input.value))
+    })`);
+    const expectedCommand = '/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness';
+    if (!dshPreset.commandVisible || !dshPreset.presetVisible || !dshPreset.commandRequired || !dshPreset.workspaceRequired || !dshPreset.commandLabel || !dshPreset.workspaceLabel || dshPreset.command !== expectedCommand || dshPreset.preview !== '3 arguments' || dshPreset.envRows.length !== 1 || dshPreset.envRows[0][0] !== 'ELECTRON_RUN_AS_NODE' || dshPreset.envRows[0][1] !== '1') {
+      throw new Error(`DSH preset agent form acceptance failed: ${JSON.stringify(dshPreset)}`);
+    }
+    const acpWorkspaceUi = await cdp.evaluate(`(() => {
+      const fields = document.querySelector('#central-workspace-fields');
+      const browse = fields.querySelector('[data-directory-target="agent-central-workspace"]');
+      return {
+        visible: !fields.hidden,
+        required: document.querySelector('#agent-central-workspace').required,
+        label: document.querySelector('#central-workspace-label').textContent === 'ACP workspace',
+        browseLabel: browse.getAttribute('aria-label') === 'Browse for ACP workspace',
+        explicitPickerPreserved: document.querySelector('#agent-central-workspace').value === ${JSON.stringify(pickerSelected.central)},
+      };
+    })()`);
+    acpWorkspace = acpWorkspaceUi;
+
+    // Regression: a failed root lookup must still generate a path, warn the
+    // operator, and leave the server 409 as the backstop. Reject only the root
+    // probe so the later save still reaches the Hub.
+    await cdp.evaluate(`(() => {
+      const originalFetch = window.fetch;
+      window.__rootLookupFailures = 0;
+      window.fetch = (input, init) => {
+        const raw = typeof input === 'string' ? input : input?.url ?? '';
+        const requestUrl = new URL(raw, location.href);
+        if (requestUrl.pathname === '/api/fs/dirs' && requestUrl.search === '?path=') {
+          window.__rootLookupFailures += 1;
+          return Promise.reject(new TypeError('root lookup unavailable'));
+        }
+        return originalFetch.call(window, input, init);
+      };
+      window.__restoreRootLookupFetch = () => { window.fetch = originalFetch; };
+    })()`);
+    const failuresBeforeRoot = failures.length;
+    await cdp.evaluate(`document.querySelector('#agent-central-workspace').value = ''`);
+    await cdp.evaluate(`document.querySelector('#dsh-preset-button').click()`);
+    await cdp.wait(`document.querySelector('#agent-central-workspace').value.length > 0 && window.__rootLookupFailures > 0`);
+    await new Promise((resolveWait) => setTimeout(resolveWait, 350));
+    const rootFailure = await cdp.evaluate(`({
+      value: document.querySelector('#agent-central-workspace').value,
+      failures: window.__rootLookupFailures,
+      toastVisible: !document.querySelector('#toast').hidden,
+      toast: document.querySelector('#toast').textContent
+    })`);
+    rootLookup.failedToast = rootFailure.toastVisible && rootFailure.toast.includes('Workspace uniqueness check unavailable');
+    rootLookup.presetFilled = rootFailure.value.length > 0;
+    rootLookup.degradedGenerated = rootFailure.value === 'runtime/hub/agents/browser-helper-acp';
+    console.log(`root lookup failure generated: ${rootFailure.value}; toast: ${JSON.stringify(rootFailure.toast)}`);
+
+    await cdp.evaluate(`document.querySelector('#agent-form').requestSubmit()`);
+    await cdp.wait(`document.querySelector('#toast').textContent.includes('Another ACP agent already owns that workspace.') && !document.querySelector('#save-agent-button').disabled`);
+    const conflictUi = await cdp.evaluate(`({
+      open: document.querySelector('#agent-dialog').open,
+      saveEnabled: !document.querySelector('#save-agent-button').disabled
+    })`);
+    const conflictState = await (await fetch(new URL('/api/state', url))).json();
+    rootLookup.serverRejected = conflictUi.open && conflictUi.saveEnabled
+      && !conflictState.agents.some((agent) => agent.name === 'Browser Helper');
+    rootLookup.noUnhandledRejection = failures.length === failuresBeforeRoot;
+    await cdp.evaluate(`window.__restoreRootLookupFetch()`);
+
+    await cdp.evaluate(`document.querySelector('#agent-central-workspace').value = ''`);
+    await cdp.evaluate(`document.querySelector('#dsh-preset-button').click()`);
+    await cdp.wait(`document.querySelector('#agent-central-workspace').value === 'runtime/hub/agents/browser-helper-2-acp'`);
+    rootLookup.recovered = true;
+
+    const generatedCentral = await cdp.evaluate(`document.querySelector('#agent-central-workspace').value`);
+    await cdp.evaluate(`document.querySelector('#agent-central-workspace').value = ''`);
+    await cdp.evaluate(`document.querySelector('#dsh-preset-button').click()`);
+    await cdp.wait(`document.querySelector('#agent-central-workspace').value === ${JSON.stringify(generatedCentral)}`);
+    const regeneratedCentral = await cdp.evaluate(`document.querySelector('#agent-central-workspace').value`);
+    const centralState = await (await fetch(new URL('/api/state', url))).json();
+    acpWorkspace.generated = /^runtime\/hub\/agents\/[a-z0-9-]+-acp$/.test(generatedCentral);
+    acpWorkspace.deterministic = regeneratedCentral === generatedCentral;
+    acpWorkspace.collisionSuffixed = generatedCentral === 'runtime/hub/agents/browser-helper-2-acp';
+    console.log(`collision candidate: ${generatedCentral} (fixture ${collisionAbsolute})`);
+    acpWorkspace.unique = !centralState.agents.some((agent) => agent.centralWorkspace === generatedCentral);
+    acpWorkspace.saveReady = await cdp.evaluate(`document.querySelector('#agent-form').checkValidity() && !document.querySelector('#save-agent-button').disabled`);
+    await cdp.evaluate(`document.querySelector('#agent-central-workspace').value = ${JSON.stringify(explicitWorkspace)}`);
+    await cdp.evaluate(`document.querySelector('#dsh-preset-button').click()`);
+    acpWorkspace.explicitPreserved = await cdp.evaluate(`document.querySelector('#agent-central-workspace').value === ${JSON.stringify(explicitWorkspace)}`);
+  } finally {
+    if (collisionAgent) {
+      const collisionDelete = await fetch(new URL(`/api/agents/${encodeURIComponent(collisionAgent.id)}`, url), { method: "DELETE" });
+      if (!collisionDelete.ok) throw new Error(`Collision fixture cleanup failed: ${collisionDelete.status} ${await collisionDelete.text()}`);
+      await cdp.wait(`document.querySelectorAll('#agent-list .agent-row').length === 2 && !document.querySelector('#agent-list').textContent.includes(${JSON.stringify(collisionName)})`);
+      collisionCleaned = true;
+    }
+  }
+  acpWorkspace.collisionCleaned = collisionCleaned;
   await cdp.evaluate(`(() => {
     document.querySelector('#agent-transport').value = 'local-fake';
     document.querySelector('#agent-transport').dispatchEvent(new Event('change'));
@@ -649,62 +708,283 @@ try {
     throw new Error(`Custom ACP agent form acceptance failed: ${JSON.stringify(customAcpForm)}`);
   }
   await cdp.evaluate(`document.querySelector('#agent-dialog').close()`);
+  const presetConversion = {};
+  let registered = false;
+  let storedFallback = null;
+  let storedExplicit = null;
+  let disabled = false;
+  let removed = false;
+  const localFakeCentral = {};
+  try {
+    await cdp.evaluate(`document.querySelector('#add-agent-button').click()`);
+    await cdp.wait(`document.querySelector('#agent-dialog').open`);
+    const localFakeBlank = await cdp.evaluate(`({
+      hidden: document.querySelector('#central-workspace-fields').hidden,
+      value: document.querySelector('#agent-central-workspace').value,
+      required: document.querySelector('#agent-central-workspace').required
+    })`);
+    await cdp.evaluate(`(() => {
+      document.querySelector('#agent-name-input').value = 'Browser Helper';
+      document.querySelector('#agent-node-input').value = 'mac-mini';
+      document.querySelector('#agent-transport').value = 'local-fake';
+      document.querySelector('#agent-transport').dispatchEvent(new Event('change'));
+      document.querySelector('#agent-workspace').value = ${JSON.stringify(pickerSelected.workspace)};
+      document.querySelector('#agent-state').value = ${JSON.stringify(pickerSelected.state)};
+    })()`);
+    await cdp.screenshot("agent-dialog");
+    await cdp.evaluate(`document.querySelector('#agent-form').requestSubmit()`);
+    await cdp.wait(`document.querySelectorAll('#agent-list .agent-row').length === 3 && !document.querySelector('#agent-dialog').open`);
+    registered = await cdp.evaluate(`document.querySelector('#agent-list').textContent.includes('Browser Helper')`);
+    const fallbackState = await (await fetch(new URL('/api/state', url))).json();
+    storedFallback = fallbackState.agents.find((agent) => agent.name === 'Browser Helper')?.centralWorkspace ?? null;
+
+    // Regression: converting a saved local-fake fallback to ACP must treat the
+    // stored fallback as an auto value and generate a per-agent path. Explicit
+    // typed and picker-selected values must still win.
+    await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Browser Helper')).querySelector('.agent-edit').click()`);
+    await cdp.wait(`document.querySelector('#agent-dialog').open && document.querySelector('#agent-transport').value === 'local-fake'`);
+    await cdp.evaluate(`(() => {
+      document.querySelector('#agent-transport').value = 'local-acp';
+      document.querySelector('#agent-transport').dispatchEvent(new Event('change'));
+      document.querySelector('#dsh-preset-button').click();
+    })()`);
+    await new Promise((resolveWait) => setTimeout(resolveWait, 600));
+    const conversionValue = await cdp.evaluate(`document.querySelector('#agent-central-workspace').value`);
+    console.log(`preset conversion value: ${JSON.stringify(conversionValue)}`);
+    presetConversion.generated = conversionValue === 'runtime/hub/agents/browser-helper-acp';
+    presetConversion.generatedUnique = !(await (await fetch(new URL('/api/state', url))).json()).agents.some((agent) => agent.centralWorkspace === 'runtime/hub/agents/browser-helper-acp');
+
+    const typedConversion = 'runtime/ui-validation/browser-helper-typed-acp';
+    await cdp.evaluate(`(() => {
+      const field = document.querySelector('#agent-central-workspace');
+      field.value = ${JSON.stringify(typedConversion)};
+      field.dispatchEvent(new Event('input'));
+      document.querySelector('#dsh-preset-button').click();
+    })()`);
+    await new Promise((resolveWait) => setTimeout(resolveWait, 150));
+    presetConversion.typedPreserved = await cdp.evaluate(`document.querySelector('#agent-central-workspace').value === ${JSON.stringify(typedConversion)}`);
+
+    await cdp.evaluate(`(() => {
+      const field = document.querySelector('#agent-central-workspace');
+      field.value = '';
+      field.dispatchEvent(new Event('input'));
+      document.querySelector('[data-directory-target="agent-central-workspace"]').click();
+    })()`);
+    await cdp.wait(`document.querySelector('#directory-dialog').open`);
+    await cdp.evaluate(`(() => {
+      document.querySelector('#directory-path').value = ${JSON.stringify(pickerBases.central)};
+      document.querySelector('#directory-go').click();
+    })()`);
+    await cdp.wait(`document.querySelector('#directory-path').value === ${JSON.stringify(pickerBases.central)} && [...document.querySelectorAll('#directory-list .directory-entry')].some((entry) => entry.querySelector('.directory-entry-name')?.textContent === 'child')`);
+    await cdp.evaluate(`[...document.querySelectorAll('#directory-list .directory-entry')].find((entry) => entry.querySelector('.directory-entry-name').textContent === 'child').click()`);
+    await cdp.evaluate(`document.querySelector('#directory-use').click()`);
+    await cdp.wait(`!document.querySelector('#directory-dialog').open`);
+    await cdp.evaluate(`document.querySelector('#dsh-preset-button').click()`);
+    await new Promise((resolveWait) => setTimeout(resolveWait, 150));
+    presetConversion.pickerPreserved = await cdp.evaluate(`document.querySelector('#agent-central-workspace').value === ${JSON.stringify(pickerSelected.central)}`);
+    await cdp.evaluate(`document.querySelector('#agent-dialog').close()`);
+
+    const explicitCentral = 'runtime/ui-validation/browser-helper-explicit-central';
+    await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Browser Helper')).querySelector('.agent-edit').click()`);
+    await cdp.wait(`document.querySelector('#agent-dialog').open`);
+    await cdp.evaluate(`document.querySelector('#agent-central-workspace').value = ${JSON.stringify(explicitCentral)}; document.querySelector('#agent-form').requestSubmit()`);
+    await cdp.wait(`!document.querySelector('#agent-dialog').open`);
+    const explicitState = await (await fetch(new URL('/api/state', url))).json();
+    storedExplicit = explicitState.agents.find((agent) => agent.name === 'Browser Helper')?.centralWorkspace ?? null;
+    localFakeCentral.blankHidden = localFakeBlank.hidden && localFakeBlank.value === '' && !localFakeBlank.required;
+    localFakeCentral.fallback = storedFallback === 'runtime/hub/central';
+    localFakeCentral.explicit = storedExplicit === explicitCentral;
+    console.log(`local-fake stored central: ${JSON.stringify({ fallback: storedFallback, explicit: storedExplicit })}`);
+
+    await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Browser Helper')).querySelector('.agent-edit').click()`);
+    await cdp.wait(`document.querySelector('#agent-dialog').open`);
+    await cdp.evaluate(`(() => {
+      document.querySelector('#agent-name-input').value = 'Browser Helper Pro';
+      document.querySelector('#agent-enabled').checked = false;
+      document.querySelector('#agent-form').requestSubmit();
+    })()`);
+    await cdp.wait(`document.querySelector('#agent-list').textContent.includes('DISABLED')`);
+    disabled = await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Browser Helper Pro')).querySelector('.agent-address').disabled`);
+
+    await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Browser Helper Pro')).querySelector('.agent-edit').click()`);
+    await cdp.evaluate(`(() => {
+      document.querySelector('#agent-enabled').checked = true;
+      document.querySelector('#agent-form').requestSubmit();
+    })()`);
+    await cdp.wait(`!document.querySelector('#agent-list').textContent.includes('DISABLED') && !document.querySelector('#agent-dialog').open`);
+    await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Browser Helper Pro')).querySelector('.agent-edit').click()`);
+    await cdp.evaluate(`window.confirm = () => true; document.querySelector('#remove-agent-button').click()`);
+    await cdp.wait(`document.querySelectorAll('#agent-list .agent-row').length === 2 && !document.querySelector('#agent-dialog').open`);
+    removed = await cdp.evaluate(`!document.querySelector('#agent-list').textContent.includes('Browser Helper')`);
+  } finally {
+    try {
+      const latest = await (await fetch(new URL('/api/state', url))).json();
+      const leftovers = latest.agents.filter((agent) => agent.name === 'Browser Helper' || agent.name === 'Browser Helper Pro');
+      for (const agent of leftovers) {
+        await fetch(new URL(`/api/agents/${encodeURIComponent(agent.id)}`, url), { method: 'DELETE' });
+      }
+    } catch {}
+  }
+
+  // Regression: whitespace-only ACP workspaces on the remote and local ACP
+  // transports must be stopped in the browser before the API call. Explicit
+  // values, including values on existing agents, must survive untouched.
+  const centralValidation = {};
+  const remoteCentral = 'runtime/ui-validation/remote-central-agent';
   await cdp.evaluate(`document.querySelector('#add-agent-button').click()`);
   await cdp.wait(`document.querySelector('#agent-dialog').open`);
-  const localFakeBlank = await cdp.evaluate(`({
-    hidden: document.querySelector('#central-workspace-fields').hidden,
-    value: document.querySelector('#agent-central-workspace').value,
-    required: document.querySelector('#agent-central-workspace').required
-  })`);
   await cdp.evaluate(`(() => {
-    document.querySelector('#agent-name-input').value = 'Browser Helper';
+    document.querySelector('#agent-name-input').value = 'Remote Central';
     document.querySelector('#agent-node-input').value = 'mac-mini';
-    document.querySelector('#agent-transport').value = 'local-fake';
+    document.querySelector('#agent-transport').value = 'remote-acp';
     document.querySelector('#agent-transport').dispatchEvent(new Event('change'));
-    document.querySelector('#agent-workspace').value = ${JSON.stringify(pickerSelected.workspace)};
-    document.querySelector('#agent-state').value = ${JSON.stringify(pickerSelected.state)};
+    document.querySelector('#agent-config').value = 'runtime/ui-validation/remote-connector.json';
+    const central = document.querySelector('#agent-central-workspace');
+    central.value = ${JSON.stringify(remoteCentral)};
+    central.dispatchEvent(new Event('input'));
+    document.querySelector('#agent-form').requestSubmit();
   })()`);
-  await cdp.screenshot("agent-dialog");
-  await cdp.evaluate(`document.querySelector('#agent-form').requestSubmit()`);
   await cdp.wait(`document.querySelectorAll('#agent-list .agent-row').length === 3 && !document.querySelector('#agent-dialog').open`);
-  const registered = await cdp.evaluate(`document.querySelector('#agent-list').textContent.includes('Browser Helper')`);
-  const fallbackState = await (await fetch(new URL('/api/state', url))).json();
-  const storedFallback = fallbackState.agents.find((agent) => agent.name === 'Browser Helper')?.centralWorkspace ?? null;
+  const remoteState = await (await fetch(new URL('/api/state', url))).json();
+  const remoteAgent = remoteState.agents.find((agent) => agent.name === 'Remote Central') ?? null;
+  if (!remoteAgent) throw new Error('Remote ACP fixture was not created');
+  centralValidation.explicitRemotePreserved = remoteAgent.centralWorkspace === remoteCentral;
 
-  const explicitCentral = 'runtime/ui-validation/browser-helper-explicit-central';
-  await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Browser Helper')).querySelector('.agent-edit').click()`);
+  await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Remote Central')).querySelector('.agent-edit').click()`);
   await cdp.wait(`document.querySelector('#agent-dialog').open`);
-  await cdp.evaluate(`document.querySelector('#agent-central-workspace').value = ${JSON.stringify(explicitCentral)}; document.querySelector('#agent-form').requestSubmit()`);
-  await cdp.wait(`!document.querySelector('#agent-dialog').open`);
-  const explicitState = await (await fetch(new URL('/api/state', url))).json();
-  const storedExplicit = explicitState.agents.find((agent) => agent.name === 'Browser Helper')?.centralWorkspace ?? null;
-  const localFakeCentral = {
-    blankHidden: localFakeBlank.hidden && localFakeBlank.value === '' && !localFakeBlank.required,
-    fallback: storedFallback === 'runtime/hub/central',
-    explicit: storedExplicit === explicitCentral,
-  };
-  console.log(`local-fake stored central: ${JSON.stringify({ fallback: storedFallback, explicit: storedExplicit })}`);
+  await cdp.evaluate(`document.querySelector('#dsh-preset-button').click()`);
+  await new Promise((resolveWait) => setTimeout(resolveWait, 250));
+  presetConversion.remoteExistingPreserved = await cdp.evaluate(`document.querySelector('#agent-central-workspace').value === ${JSON.stringify(remoteCentral)}`);
 
-  await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Browser Helper')).querySelector('.agent-edit').click()`);
-  await cdp.wait(`document.querySelector('#agent-dialog').open`);
   await cdp.evaluate(`(() => {
-    document.querySelector('#agent-name-input').value = 'Browser Helper Pro';
-    document.querySelector('#agent-enabled').checked = false;
+    const transport = document.querySelector('#agent-transport');
+    transport.value = 'remote-acp';
+    transport.dispatchEvent(new Event('change'));
+  })()`);
+  await cdp.evaluate(`(() => {
+    document.querySelector('#toast').hidden = true;
+    document.querySelector('#toast').textContent = '';
+    const originalFetch = window.fetch;
+    window.__agentWrites = 0;
+    window.fetch = (input, init) => {
+      const raw = typeof input === 'string' ? input : input?.url ?? '';
+      const requestUrl = new URL(raw, location.href);
+      if (requestUrl.pathname === '/api/agents' && (init?.method ?? 'GET').toUpperCase() !== 'GET') window.__agentWrites += 1;
+      return originalFetch.call(window, input, init);
+    };
+    window.__restoreAgentFetch = () => { window.fetch = originalFetch; };
+    const central = document.querySelector('#agent-central-workspace');
+    central.value = '   ';
+    central.dispatchEvent(new Event('input'));
     document.querySelector('#agent-form').requestSubmit();
   })()`);
-  await cdp.wait(`document.querySelector('#agent-list').textContent.includes('DISABLED')`);
-  const disabled = await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Browser Helper Pro')).querySelector('.agent-address').disabled`);
+  await new Promise((resolveWait) => setTimeout(resolveWait, 400));
+  const remoteWhitespaceUi = await cdp.evaluate(`({
+    open: document.querySelector('#agent-dialog').open,
+    validation: document.querySelector('#agent-central-workspace').validationMessage,
+    toastVisible: !document.querySelector('#toast').hidden,
+    toast: document.querySelector('#toast').textContent,
+    writes: window.__agentWrites
+  })`);
+  const remoteWhitespaceState = await (await fetch(new URL('/api/state', url))).json();
+  const remoteAfterWhitespace = remoteWhitespaceState.agents.find((agent) => agent.name === 'Remote Central') ?? null;
+  console.log(`remote whitespace stored central: ${JSON.stringify(remoteAfterWhitespace?.centralWorkspace ?? null)}`);
+  centralValidation.remoteWhitespaceBlocked = remoteWhitespaceUi.open
+    && remoteWhitespaceUi.validation === 'ACP workspace cannot be blank.'
+    && remoteWhitespaceUi.toastVisible
+    && remoteWhitespaceUi.toast.includes('ACP workspace cannot be blank.')
+    && remoteWhitespaceUi.writes === 0
+    && remoteAfterWhitespace?.centralWorkspace === remoteCentral;
+  await cdp.evaluate(`window.__restoreAgentFetch()`);
+  await cdp.evaluate(`if (document.querySelector('#agent-dialog').open) document.querySelector('#agent-dialog').close()`);
+  const remoteDelete = await fetch(new URL(`/api/agents/${encodeURIComponent(remoteAgent.id)}`, url), { method: 'DELETE' });
+  if (!remoteDelete.ok) throw new Error(`Remote fixture cleanup failed: ${remoteDelete.status} ${await remoteDelete.text()}`);
+  await cdp.wait(`document.querySelectorAll('#agent-list .agent-row').length === 2`);
 
-  await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Browser Helper Pro')).querySelector('.agent-edit').click()`);
+  await cdp.evaluate(`document.querySelector('#add-agent-button').click()`);
+  await cdp.wait(`document.querySelector('#agent-dialog').open`);
   await cdp.evaluate(`(() => {
-    document.querySelector('#agent-enabled').checked = true;
+    document.querySelector('#agent-name-input').value = 'Local Whitespace';
+    document.querySelector('#agent-node-input').value = 'mac-mini';
+    document.querySelector('#agent-transport').value = 'local-acp';
+    document.querySelector('#agent-transport').dispatchEvent(new Event('change'));
+    document.querySelector('#agent-command').value = ${JSON.stringify(process.execPath)};
+    document.querySelector('#toast').hidden = true;
+    document.querySelector('#toast').textContent = '';
+    const originalFetch = window.fetch;
+    window.__agentWrites = 0;
+    window.fetch = (input, init) => {
+      const raw = typeof input === 'string' ? input : input?.url ?? '';
+      const requestUrl = new URL(raw, location.href);
+      if (requestUrl.pathname === '/api/agents' && (init?.method ?? 'GET').toUpperCase() !== 'GET') window.__agentWrites += 1;
+      return originalFetch.call(window, input, init);
+    };
+    window.__restoreAgentFetch = () => { window.fetch = originalFetch; };
+    const central = document.querySelector('#agent-central-workspace');
+    central.value = '   ';
+    central.dispatchEvent(new Event('input'));
     document.querySelector('#agent-form').requestSubmit();
   })()`);
-  await cdp.wait(`!document.querySelector('#agent-list').textContent.includes('DISABLED') && !document.querySelector('#agent-dialog').open`);
-  await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Browser Helper Pro')).querySelector('.agent-edit').click()`);
-  await cdp.evaluate(`window.confirm = () => true; document.querySelector('#remove-agent-button').click()`);
-  await cdp.wait(`document.querySelectorAll('#agent-list .agent-row').length === 2 && !document.querySelector('#agent-dialog').open`);
-  const removed = await cdp.evaluate(`!document.querySelector('#agent-list').textContent.includes('Browser Helper')`);
+  await new Promise((resolveWait) => setTimeout(resolveWait, 400));
+  const localWhitespaceUi = await cdp.evaluate(`({
+    open: document.querySelector('#agent-dialog').open,
+    validation: document.querySelector('#agent-central-workspace').validationMessage,
+    toastVisible: !document.querySelector('#toast').hidden,
+    toast: document.querySelector('#toast').textContent,
+    writes: window.__agentWrites
+  })`);
+  const localWhitespaceState = await (await fetch(new URL('/api/state', url))).json();
+  console.log(`local whitespace writes: ${localWhitespaceUi.writes}; validation: ${JSON.stringify(localWhitespaceUi.validation)}`);
+  centralValidation.localAcpWhitespaceBlocked = localWhitespaceUi.open
+    && localWhitespaceUi.validation === 'ACP workspace cannot be blank.'
+    && localWhitespaceUi.toastVisible
+    && localWhitespaceUi.toast.includes('ACP workspace cannot be blank.')
+    && localWhitespaceUi.writes === 0
+    && !localWhitespaceState.agents.some((agent) => agent.name === 'Local Whitespace');
+  await cdp.evaluate(`window.__restoreAgentFetch()`);
+  await cdp.evaluate(`if (document.querySelector('#agent-dialog').open) document.querySelector('#agent-dialog').close()`);
+
+  const selfName = 'Self Collision';
+  const selfCentral = 'runtime/hub/agents/self-collision-acp';
+  let selfAgent = null;
+  try {
+    const selfResponse = await fetch(new URL('/api/agents', url), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: selfName,
+        nodeId: 'mac-mini',
+        transport: 'local-acp',
+        centralWorkspace: selfCentral,
+        command: process.execPath,
+        args: [],
+        env: {},
+        color: 'yellow',
+        enabled: false,
+      }),
+    });
+    if (!selfResponse.ok) throw new Error(`Self-collision fixture failed: ${selfResponse.status} ${await selfResponse.text()}`);
+    selfAgent = await selfResponse.json();
+    await cdp.wait(`document.querySelectorAll('#agent-list .agent-row').length === 3 && document.querySelector('#agent-list').textContent.includes(${JSON.stringify(selfName)})`);
+    await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes(${JSON.stringify(selfName)})).querySelector('.agent-edit').click()`);
+    await cdp.wait(`document.querySelector('#agent-dialog').open`);
+    await cdp.evaluate(`(() => {
+      const central = document.querySelector('#agent-central-workspace');
+      central.value = '';
+      central.dispatchEvent(new Event('input'));
+      document.querySelector('#dsh-preset-button').click();
+    })()`);
+    await new Promise((resolveWait) => setTimeout(resolveWait, 600));
+    const selfValue = await cdp.evaluate(`document.querySelector('#agent-central-workspace').value`);
+    presetConversion.selfExcluded = selfValue === selfCentral;
+    await cdp.evaluate(`document.querySelector('#agent-dialog').close()`);
+  } finally {
+    if (selfAgent) {
+      const selfDelete = await fetch(new URL(`/api/agents/${encodeURIComponent(selfAgent.id)}`, url), { method: 'DELETE' });
+      if (!selfDelete.ok) throw new Error(`Self-collision cleanup failed: ${selfDelete.status} ${await selfDelete.text()}`);
+      await cdp.wait(`document.querySelectorAll('#agent-list .agent-row').length === 2`);
+    }
+  }
 
   const customHarness = resolve(root, "connectors/remote-acp/fake-harness.mjs");
   const customWorkspace = resolve(root, "runtime/ui-validation/custom-workspace");
@@ -738,6 +1018,49 @@ try {
   const customAgent = await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Custom UI')).textContent.includes('custom-acp')`);
   await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Custom UI')).querySelector('.agent-edit').click()`);
   await cdp.wait(`document.querySelector('#agent-dialog').open`);
+  await cdp.evaluate(`document.querySelector('#dsh-preset-button').click()`);
+  await new Promise((resolveWait) => setTimeout(resolveWait, 250));
+  presetConversion.localAcpExistingPreserved = await cdp.evaluate(`document.querySelector('#agent-central-workspace').value === ${JSON.stringify(customWorkspace)}`);
+
+  await cdp.evaluate(`(() => {
+    document.querySelector('#toast').hidden = true;
+    document.querySelector('#toast').textContent = '';
+    const originalFetch = window.fetch;
+    window.__agentWrites = 0;
+    window.fetch = (input, init) => {
+      const raw = typeof input === 'string' ? input : input?.url ?? '';
+      const requestUrl = new URL(raw, location.href);
+      if (requestUrl.pathname === '/api/agents' && (init?.method ?? 'GET').toUpperCase() !== 'GET') window.__agentWrites += 1;
+      return originalFetch.call(window, input, init);
+    };
+    window.__restoreAgentFetch = () => { window.fetch = originalFetch; };
+    const central = document.querySelector('#agent-central-workspace');
+    central.value = '   ';
+    central.dispatchEvent(new Event('input'));
+    document.querySelector('#agent-form').requestSubmit();
+  })()`);
+  await new Promise((resolveWait) => setTimeout(resolveWait, 400));
+  const customWhitespaceUi = await cdp.evaluate(`({
+    open: document.querySelector('#agent-dialog').open,
+    validation: document.querySelector('#agent-central-workspace').validationMessage,
+    toastVisible: !document.querySelector('#toast').hidden,
+    toast: document.querySelector('#toast').textContent,
+    writes: window.__agentWrites
+  })`);
+  const customWhitespaceState = await (await fetch(new URL('/api/state', url))).json();
+  const customAfterWhitespace = customWhitespaceState.agents.find((agent) => agent.name === 'Custom UI') ?? null;
+  console.log(`local existing stored central: ${JSON.stringify(customAfterWhitespace?.centralWorkspace ?? null)}`);
+  centralValidation.localAcpExistingPreserved = customWhitespaceUi.open
+    && customWhitespaceUi.validation === 'ACP workspace cannot be blank.'
+    && customWhitespaceUi.toastVisible
+    && customWhitespaceUi.toast.includes('ACP workspace cannot be blank.')
+    && customWhitespaceUi.writes === 0
+    && customAfterWhitespace?.centralWorkspace === customWorkspace;
+  await cdp.evaluate(`window.__restoreAgentFetch()`);
+  if (!customWhitespaceUi.open) {
+    await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Custom UI')).querySelector('.agent-edit').click()`);
+    await cdp.wait(`document.querySelector('#agent-dialog').open`);
+  }
   await cdp.evaluate(`window.confirm = () => true; document.querySelector('#remove-agent-button').click()`);
   await cdp.wait(`document.querySelectorAll('#agent-list .agent-row').length === 2 && !document.querySelector('#agent-dialog').open`);
 
@@ -1093,13 +1416,16 @@ try {
     composer: parseFloat(getComputedStyle(document.querySelector('#message-input')).fontSize),
     field: parseFloat(getComputedStyle(document.querySelector('#agent-name-input')).fontSize)
   })`);
-  const report = { url, desktop, attachmentUi, generated, supervision, directoryPicker, acpWorkspace, localFakeCentral, approvalDrafts, registered, disabled, removed, customAgent, roomScoped, roomReply, roomDrafts, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, taskUi, budgetUi, links, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTask, mobileTeam, mobileForm, mobilePicker, inputFont, runtimeExceptions: failures };
+  const report = { url, desktop, attachmentUi, generated, supervision, directoryPicker, acpWorkspace, rootLookup, centralValidation, presetConversion, localFakeCentral, approvalDrafts, registered, disabled, removed, customAgent, roomScoped, roomReply, roomDrafts, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, taskUi, budgetUi, links, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTask, mobileTeam, mobileForm, mobilePicker, inputFont, runtimeExceptions: failures };
   await writeFile(join(artifacts, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
   console.log(JSON.stringify(report, null, 2));
   if (desktop.rooms !== 1 || desktop.agents !== 2 || !desktop.railVisible || !desktop.inspectorVisible || desktop.horizontalOverflow || !desktop.replyVisible) throw new Error("Desktop acceptance failed");
   if (!Object.values(attachmentUi).every(Boolean)) throw new Error("Browser attachment acceptance failed");
   if (!Object.values(supervision).every(Boolean)) throw new Error("Browser supervision acceptance failed");
   if (!Object.values(acpWorkspace).every(Boolean)) throw new Error(`ACP workspace acceptance failed: ${JSON.stringify(acpWorkspace)}`);
+  if (!Object.values(rootLookup).every(Boolean)) throw new Error(`Root lookup acceptance failed: ${JSON.stringify(rootLookup)}`);
+  if (!Object.values(centralValidation).every(Boolean)) throw new Error(`Central workspace validation acceptance failed: ${JSON.stringify(centralValidation)}`);
+  if (!Object.values(presetConversion).every(Boolean)) throw new Error(`ACP conversion acceptance failed: ${JSON.stringify(presetConversion)}`);
   if (!Object.values(localFakeCentral).every(Boolean)) throw new Error(`Local fake central workspace acceptance failed: ${JSON.stringify(localFakeCentral)}`);
   if (!Object.values(approvalDrafts).every(Boolean)) throw new Error(`Approval draft acceptance failed: ${JSON.stringify(approvalDrafts)}`);
   if (!Object.values(links).every(Boolean)) throw new Error(`Field guide link acceptance failed: ${JSON.stringify(links)}`);
