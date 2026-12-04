@@ -30,6 +30,16 @@ let chrome;
 let socket;
 const failures = [];
 
+async function cleanupAfter(primaryError, cleanup) {
+  try {
+    await cleanup();
+  } catch (cleanupError) {
+    if (!primaryError) throw cleanupError;
+    primaryError.cleanupError = cleanupError;
+  }
+  if (primaryError) throw primaryError;
+}
+
 function waitOutput(child, stream, pattern, timeout = 10_000) {
   return new Promise((resolveEvent, reject) => {
     let text = "";
@@ -607,6 +617,7 @@ try {
   let acpWorkspace = null;
   const explicitWorkspace = 'runtime/ui-validation/explicit-acp-workspace';
   const rootLookup = {};
+  let collisionFailure = null;
   try {
     const collisionResponse = await fetch(new URL("/api/agents", url), {
       method: "POST",
@@ -763,14 +774,18 @@ try {
     await cdp.evaluate(`document.querySelector('#agent-central-workspace').value = ${JSON.stringify(explicitWorkspace)}`);
     await cdp.evaluate(`document.querySelector('#dsh-preset-button').click()`);
     acpWorkspace.explicitPreserved = await cdp.evaluate(`document.querySelector('#agent-central-workspace').value === ${JSON.stringify(explicitWorkspace)}`);
-  } finally {
+  } catch (error) {
+    collisionFailure = error;
+  }
+  await cleanupAfter(collisionFailure, async () => {
+    await cdp.evaluate(`(() => { if (window.__restoreRootLookupFetch) window.__restoreRootLookupFetch(); })()`);
     if (collisionAgent) {
       const collisionDelete = await fetch(new URL(`/api/agents/${encodeURIComponent(collisionAgent.id)}`, url), { method: "DELETE" });
       if (!collisionDelete.ok) throw new Error(`Collision fixture cleanup failed: ${collisionDelete.status} ${await collisionDelete.text()}`);
       await cdp.wait(`document.querySelectorAll('#agent-list .agent-row').length === 2 && !document.querySelector('#agent-list').textContent.includes(${JSON.stringify(collisionName)})`);
       collisionCleaned = true;
     }
-  }
+  });
   acpWorkspace.collisionCleaned = collisionCleaned;
   await cdp.evaluate(`(() => {
     document.querySelector('#agent-transport').value = 'local-fake';
@@ -811,6 +826,7 @@ try {
   let removed = false;
   const disabledHealth = { hidden: false, enabledShown: false };
   const localFakeCentral = {};
+  let lifecycleFailure = null;
   try {
     await cdp.evaluate(`document.querySelector('#add-agent-button').click()`);
     await cdp.wait(`document.querySelector('#agent-dialog').open`);
@@ -933,137 +949,157 @@ try {
     await cdp.evaluate(`window.confirm = () => true; document.querySelector('#remove-agent-button').click()`);
     await cdp.wait(`document.querySelectorAll('#agent-list .agent-row').length === 2 && !document.querySelector('#agent-dialog').open`);
     removed = await cdp.evaluate(`!document.querySelector('#agent-list').textContent.includes('Browser Helper')`);
-  } finally {
-    try {
-      const latest = await (await fetch(new URL('/api/state', url))).json();
-      const leftovers = latest.agents.filter((agent) => agent.name === 'Browser Helper' || agent.name === 'Browser Helper Pro');
-      for (const agent of leftovers) {
-        await fetch(new URL(`/api/agents/${encodeURIComponent(agent.id)}`, url), { method: 'DELETE' });
-      }
-    } catch {}
+  } catch (error) {
+    lifecycleFailure = error;
   }
+  await cleanupAfter(lifecycleFailure, async () => {
+    const latest = await (await fetch(new URL('/api/state', url))).json();
+    const leftovers = latest.agents.filter((agent) => agent.name === 'Browser Helper' || agent.name === 'Browser Helper Pro');
+    for (const agent of leftovers) {
+      const response = await fetch(new URL(`/api/agents/${encodeURIComponent(agent.id)}`, url), { method: 'DELETE' });
+      if (!response.ok && response.status !== 404) throw new Error(`Agent lifecycle cleanup failed: ${response.status} ${await response.text()}`);
+    }
+  });
 
   // Regression: whitespace-only ACP workspaces on the remote and local ACP
   // transports must be stopped in the browser before the API call. Explicit
   // values, including values on existing agents, must survive untouched.
   const centralValidation = {};
   const remoteCentral = 'runtime/ui-validation/remote-central-agent';
-  await cdp.evaluate(`document.querySelector('#add-agent-button').click()`);
-  await cdp.wait(`document.querySelector('#agent-dialog').open`);
-  await cdp.evaluate(`(() => {
-    document.querySelector('#agent-name-input').value = 'Remote Central';
-    document.querySelector('#agent-node-input').value = 'mac-mini';
-    document.querySelector('#agent-transport').value = 'remote-acp';
-    document.querySelector('#agent-transport').dispatchEvent(new Event('change'));
-    document.querySelector('#agent-config').value = 'runtime/ui-validation/remote-connector.json';
-    const central = document.querySelector('#agent-central-workspace');
-    central.value = ${JSON.stringify(remoteCentral)};
-    central.dispatchEvent(new Event('input'));
-    document.querySelector('#agent-form').requestSubmit();
-  })()`);
-  await cdp.wait(`document.querySelectorAll('#agent-list .agent-row').length === 3 && !document.querySelector('#agent-dialog').open`);
-  const remoteState = await (await fetch(new URL('/api/state', url))).json();
-  const remoteAgent = remoteState.agents.find((agent) => agent.name === 'Remote Central') ?? null;
-  if (!remoteAgent) throw new Error('Remote ACP fixture was not created');
-  centralValidation.explicitRemotePreserved = remoteAgent.centralWorkspace === remoteCentral;
+  let remoteAgent = null;
+  let remoteFailure = null;
+  try {
+    await cdp.evaluate(`document.querySelector('#add-agent-button').click()`);
+    await cdp.wait(`document.querySelector('#agent-dialog').open`);
+    await cdp.evaluate(`(() => {
+      document.querySelector('#agent-name-input').value = 'Remote Central';
+      document.querySelector('#agent-node-input').value = 'mac-mini';
+      document.querySelector('#agent-transport').value = 'remote-acp';
+      document.querySelector('#agent-transport').dispatchEvent(new Event('change'));
+      document.querySelector('#agent-config').value = 'runtime/ui-validation/remote-connector.json';
+      const central = document.querySelector('#agent-central-workspace');
+      central.value = ${JSON.stringify(remoteCentral)};
+      central.dispatchEvent(new Event('input'));
+      document.querySelector('#agent-form').requestSubmit();
+    })()`);
+    await cdp.wait(`document.querySelectorAll('#agent-list .agent-row').length === 3 && !document.querySelector('#agent-dialog').open`);
+    const remoteState = await (await fetch(new URL('/api/state', url))).json();
+    remoteAgent = remoteState.agents.find((agent) => agent.name === 'Remote Central') ?? null;
+    if (!remoteAgent) throw new Error('Remote ACP fixture was not created');
+    centralValidation.explicitRemotePreserved = remoteAgent.centralWorkspace === remoteCentral;
 
-  await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Remote Central')).querySelector('.agent-edit').click()`);
-  await cdp.wait(`document.querySelector('#agent-dialog').open`);
-  await cdp.evaluate(`document.querySelector('#dsh-preset-button').click()`);
-  await new Promise((resolveWait) => setTimeout(resolveWait, 250));
-  presetConversion.remoteExistingPreserved = await cdp.evaluate(`document.querySelector('#agent-central-workspace').value === ${JSON.stringify(remoteCentral)}`);
+    await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Remote Central')).querySelector('.agent-edit').click()`);
+    await cdp.wait(`document.querySelector('#agent-dialog').open`);
+    await cdp.evaluate(`document.querySelector('#dsh-preset-button').click()`);
+    await new Promise((resolveWait) => setTimeout(resolveWait, 250));
+    presetConversion.remoteExistingPreserved = await cdp.evaluate(`document.querySelector('#agent-central-workspace').value === ${JSON.stringify(remoteCentral)}`);
 
-  await cdp.evaluate(`(() => {
-    const transport = document.querySelector('#agent-transport');
-    transport.value = 'remote-acp';
-    transport.dispatchEvent(new Event('change'));
-  })()`);
-  await cdp.evaluate(`(() => {
-    document.querySelector('#toast').hidden = true;
-    document.querySelector('#toast').textContent = '';
-    const originalFetch = window.fetch;
-    window.__agentWrites = 0;
-    window.fetch = (input, init) => {
-      const raw = typeof input === 'string' ? input : input?.url ?? '';
-      const requestUrl = new URL(raw, location.href);
-      if (requestUrl.pathname === '/api/agents' && (init?.method ?? 'GET').toUpperCase() !== 'GET') window.__agentWrites += 1;
-      return originalFetch.call(window, input, init);
-    };
-    window.__restoreAgentFetch = () => { window.fetch = originalFetch; };
-    const central = document.querySelector('#agent-central-workspace');
-    central.value = '   ';
-    central.dispatchEvent(new Event('input'));
-    document.querySelector('#agent-form').requestSubmit();
-  })()`);
-  await new Promise((resolveWait) => setTimeout(resolveWait, 400));
-  const remoteWhitespaceUi = await cdp.evaluate(`({
-    open: document.querySelector('#agent-dialog').open,
-    validation: document.querySelector('#agent-central-workspace').validationMessage,
-    toastVisible: !document.querySelector('#toast').hidden,
-    toast: document.querySelector('#toast').textContent,
-    writes: window.__agentWrites
-  })`);
-  const remoteWhitespaceState = await (await fetch(new URL('/api/state', url))).json();
-  const remoteAfterWhitespace = remoteWhitespaceState.agents.find((agent) => agent.name === 'Remote Central') ?? null;
-  console.log(`remote whitespace stored central: ${JSON.stringify(remoteAfterWhitespace?.centralWorkspace ?? null)}`);
-  centralValidation.remoteWhitespaceBlocked = remoteWhitespaceUi.open
-    && remoteWhitespaceUi.validation === 'ACP workspace cannot be blank.'
-    && remoteWhitespaceUi.toastVisible
-    && remoteWhitespaceUi.toast.includes('ACP workspace cannot be blank.')
-    && remoteWhitespaceUi.writes === 0
-    && remoteAfterWhitespace?.centralWorkspace === remoteCentral;
-  await cdp.evaluate(`window.__restoreAgentFetch()`);
-  await cdp.evaluate(`if (document.querySelector('#agent-dialog').open) document.querySelector('#agent-dialog').close()`);
-  const remoteDelete = await fetch(new URL(`/api/agents/${encodeURIComponent(remoteAgent.id)}`, url), { method: 'DELETE' });
-  if (!remoteDelete.ok) throw new Error(`Remote fixture cleanup failed: ${remoteDelete.status} ${await remoteDelete.text()}`);
-  await cdp.wait(`document.querySelectorAll('#agent-list .agent-row').length === 2`);
+    await cdp.evaluate(`(() => {
+      const transport = document.querySelector('#agent-transport');
+      transport.value = 'remote-acp';
+      transport.dispatchEvent(new Event('change'));
+    })()`);
+    await cdp.evaluate(`(() => {
+      document.querySelector('#toast').hidden = true;
+      document.querySelector('#toast').textContent = '';
+      const originalFetch = window.fetch;
+      window.__agentWrites = 0;
+      window.fetch = (input, init) => {
+        const raw = typeof input === 'string' ? input : input?.url ?? '';
+        const requestUrl = new URL(raw, location.href);
+        if (requestUrl.pathname === '/api/agents' && (init?.method ?? 'GET').toUpperCase() !== 'GET') window.__agentWrites += 1;
+        return originalFetch.call(window, input, init);
+      };
+      window.__restoreAgentFetch = () => { window.fetch = originalFetch; };
+      const central = document.querySelector('#agent-central-workspace');
+      central.value = '   ';
+      central.dispatchEvent(new Event('input'));
+      document.querySelector('#agent-form').requestSubmit();
+    })()`);
+    await new Promise((resolveWait) => setTimeout(resolveWait, 400));
+    const remoteWhitespaceUi = await cdp.evaluate(`({
+      open: document.querySelector('#agent-dialog').open,
+      validation: document.querySelector('#agent-central-workspace').validationMessage,
+      toastVisible: !document.querySelector('#toast').hidden,
+      toast: document.querySelector('#toast').textContent,
+      writes: window.__agentWrites
+    })`);
+    const remoteWhitespaceState = await (await fetch(new URL('/api/state', url))).json();
+    const remoteAfterWhitespace = remoteWhitespaceState.agents.find((agent) => agent.name === 'Remote Central') ?? null;
+    console.log(`remote whitespace stored central: ${JSON.stringify(remoteAfterWhitespace?.centralWorkspace ?? null)}`);
+    centralValidation.remoteWhitespaceBlocked = remoteWhitespaceUi.open
+      && remoteWhitespaceUi.validation === 'ACP workspace cannot be blank.'
+      && remoteWhitespaceUi.toastVisible
+      && remoteWhitespaceUi.toast.includes('ACP workspace cannot be blank.')
+      && remoteWhitespaceUi.writes === 0
+      && remoteAfterWhitespace?.centralWorkspace === remoteCentral;
+  } catch (error) {
+    remoteFailure = error;
+  }
+  await cleanupAfter(remoteFailure, async () => {
+    await cdp.evaluate(`(() => { if (window.__restoreAgentFetch) window.__restoreAgentFetch(); })()`);
+    await cdp.evaluate(`if (document.querySelector('#agent-dialog').open) document.querySelector('#agent-dialog').close()`);
+    if (remoteAgent?.id) {
+      const remoteDelete = await fetch(new URL(`/api/agents/${encodeURIComponent(remoteAgent.id)}`, url), { method: 'DELETE' });
+      if (!remoteDelete.ok && remoteDelete.status !== 404) throw new Error(`Remote fixture cleanup failed: ${remoteDelete.status} ${await remoteDelete.text()}`);
+      await cdp.wait(`document.querySelectorAll('#agent-list .agent-row').length === 2`);
+    }
+  });
 
-  await cdp.evaluate(`document.querySelector('#add-agent-button').click()`);
-  await cdp.wait(`document.querySelector('#agent-dialog').open`);
-  await cdp.evaluate(`(() => {
-    document.querySelector('#agent-name-input').value = 'Local Whitespace';
-    document.querySelector('#agent-node-input').value = 'mac-mini';
-    document.querySelector('#agent-transport').value = 'local-acp';
-    document.querySelector('#agent-transport').dispatchEvent(new Event('change'));
-    document.querySelector('#agent-command').value = ${JSON.stringify(process.execPath)};
-    document.querySelector('#toast').hidden = true;
-    document.querySelector('#toast').textContent = '';
-    const originalFetch = window.fetch;
-    window.__agentWrites = 0;
-    window.fetch = (input, init) => {
-      const raw = typeof input === 'string' ? input : input?.url ?? '';
-      const requestUrl = new URL(raw, location.href);
-      if (requestUrl.pathname === '/api/agents' && (init?.method ?? 'GET').toUpperCase() !== 'GET') window.__agentWrites += 1;
-      return originalFetch.call(window, input, init);
-    };
-    window.__restoreAgentFetch = () => { window.fetch = originalFetch; };
-    const central = document.querySelector('#agent-central-workspace');
-    central.value = '   ';
-    central.dispatchEvent(new Event('input'));
-    document.querySelector('#agent-form').requestSubmit();
-  })()`);
-  await new Promise((resolveWait) => setTimeout(resolveWait, 400));
-  const localWhitespaceUi = await cdp.evaluate(`({
-    open: document.querySelector('#agent-dialog').open,
-    validation: document.querySelector('#agent-central-workspace').validationMessage,
-    toastVisible: !document.querySelector('#toast').hidden,
-    toast: document.querySelector('#toast').textContent,
-    writes: window.__agentWrites
-  })`);
-  const localWhitespaceState = await (await fetch(new URL('/api/state', url))).json();
-  console.log(`local whitespace writes: ${localWhitespaceUi.writes}; validation: ${JSON.stringify(localWhitespaceUi.validation)}`);
-  centralValidation.localAcpWhitespaceBlocked = localWhitespaceUi.open
-    && localWhitespaceUi.validation === 'ACP workspace cannot be blank.'
-    && localWhitespaceUi.toastVisible
-    && localWhitespaceUi.toast.includes('ACP workspace cannot be blank.')
-    && localWhitespaceUi.writes === 0
-    && !localWhitespaceState.agents.some((agent) => agent.name === 'Local Whitespace');
-  await cdp.evaluate(`window.__restoreAgentFetch()`);
-  await cdp.evaluate(`if (document.querySelector('#agent-dialog').open) document.querySelector('#agent-dialog').close()`);
+  let localWhitespaceFailure = null;
+  try {
+    await cdp.evaluate(`document.querySelector('#add-agent-button').click()`);
+    await cdp.wait(`document.querySelector('#agent-dialog').open`);
+    await cdp.evaluate(`(() => {
+      document.querySelector('#agent-name-input').value = 'Local Whitespace';
+      document.querySelector('#agent-node-input').value = 'mac-mini';
+      document.querySelector('#agent-transport').value = 'local-acp';
+      document.querySelector('#agent-transport').dispatchEvent(new Event('change'));
+      document.querySelector('#agent-command').value = ${JSON.stringify(process.execPath)};
+      document.querySelector('#toast').hidden = true;
+      document.querySelector('#toast').textContent = '';
+      const originalFetch = window.fetch;
+      window.__agentWrites = 0;
+      window.fetch = (input, init) => {
+        const raw = typeof input === 'string' ? input : input?.url ?? '';
+        const requestUrl = new URL(raw, location.href);
+        if (requestUrl.pathname === '/api/agents' && (init?.method ?? 'GET').toUpperCase() !== 'GET') window.__agentWrites += 1;
+        return originalFetch.call(window, input, init);
+      };
+      window.__restoreAgentFetch = () => { window.fetch = originalFetch; };
+      const central = document.querySelector('#agent-central-workspace');
+      central.value = '   ';
+      central.dispatchEvent(new Event('input'));
+      document.querySelector('#agent-form').requestSubmit();
+    })()`);
+    await new Promise((resolveWait) => setTimeout(resolveWait, 400));
+    const localWhitespaceUi = await cdp.evaluate(`({
+      open: document.querySelector('#agent-dialog').open,
+      validation: document.querySelector('#agent-central-workspace').validationMessage,
+      toastVisible: !document.querySelector('#toast').hidden,
+      toast: document.querySelector('#toast').textContent,
+      writes: window.__agentWrites
+    })`);
+    const localWhitespaceState = await (await fetch(new URL('/api/state', url))).json();
+    console.log(`local whitespace writes: ${localWhitespaceUi.writes}; validation: ${JSON.stringify(localWhitespaceUi.validation)}`);
+    centralValidation.localAcpWhitespaceBlocked = localWhitespaceUi.open
+      && localWhitespaceUi.validation === 'ACP workspace cannot be blank.'
+      && localWhitespaceUi.toastVisible
+      && localWhitespaceUi.toast.includes('ACP workspace cannot be blank.')
+      && localWhitespaceUi.writes === 0
+      && !localWhitespaceState.agents.some((agent) => agent.name === 'Local Whitespace');
+  } catch (error) {
+    localWhitespaceFailure = error;
+  }
+  await cleanupAfter(localWhitespaceFailure, async () => {
+    await cdp.evaluate(`(() => { if (window.__restoreAgentFetch) window.__restoreAgentFetch(); })()`);
+    await cdp.evaluate(`if (document.querySelector('#agent-dialog').open) document.querySelector('#agent-dialog').close()`);
+  });
 
   const selfName = 'Self Collision';
   const selfCentral = 'runtime/hub/agents/self-collision-acp';
   let selfAgent = null;
+  let selfFailure = null;
   try {
     const selfResponse = await fetch(new URL('/api/agents', url), {
       method: 'POST',
@@ -1095,13 +1131,16 @@ try {
     const selfValue = await cdp.evaluate(`document.querySelector('#agent-central-workspace').value`);
     presetConversion.selfExcluded = selfValue === selfCentral;
     await cdp.evaluate(`document.querySelector('#agent-dialog').close()`);
-  } finally {
+  } catch (error) {
+    selfFailure = error;
+  }
+  await cleanupAfter(selfFailure, async () => {
     if (selfAgent) {
       const selfDelete = await fetch(new URL(`/api/agents/${encodeURIComponent(selfAgent.id)}`, url), { method: 'DELETE' });
-      if (!selfDelete.ok) throw new Error(`Self-collision cleanup failed: ${selfDelete.status} ${await selfDelete.text()}`);
+      if (!selfDelete.ok && selfDelete.status !== 404) throw new Error(`Self-collision cleanup failed: ${selfDelete.status} ${await selfDelete.text()}`);
       await cdp.wait(`document.querySelectorAll('#agent-list .agent-row').length === 2`);
     }
-  }
+  });
 
   const customHarness = resolve(root, "connectors/remote-acp/fake-harness.mjs");
   const customWorkspace = resolve(root, "runtime/ui-validation/custom-workspace");
@@ -1587,7 +1626,9 @@ try {
       const chain = card.querySelector('.execution-history');
       return {
         steps: [...(chain?.querySelectorAll('.execution-history-step') ?? [])].map((step) => step.textContent),
+        stepTitles: [...(chain?.querySelectorAll('.execution-history-step') ?? [])].map((step) => step.title),
         title: chain?.title ?? '',
+        titleLines: (chain?.title ?? '').split('\\n').filter(Boolean),
         visible: Boolean(chain) && getComputedStyle(chain).display !== 'none' && chain.offsetHeight > 0,
         maxHeight: chain ? Number.parseFloat(getComputedStyle(chain).maxHeight) : 0,
         overflowY: chain ? getComputedStyle(chain).overflowY : ''
@@ -1597,6 +1638,9 @@ try {
       && historyCard.maxHeight > 0
       && historyCard.maxHeight <= 120
       && ['auto', 'scroll'].includes(historyCard.overflowY));
+    executionHistory.historyFrom = Boolean(historyCard
+      && historyCard.stepTitles.length === retryExecution.history.length
+      && retryExecution.history.every((entry, index) => historyCard.stepTitles[index] === `${entry.from ?? 'new'} → ${entry.to} · ${entry.at}`));
     executionHistory.historyChain = Boolean(historyCard
       && historyCard.visible
       && historyCard.steps.join('|') === retryExecution.history.map((entry) => entry.to).join('|')
@@ -1612,6 +1656,22 @@ try {
       const card = [...document.querySelectorAll('.execution-card')].find((candidate) => candidate.dataset.executionId === ${JSON.stringify(retryOrigin.id)});
       return Boolean(card?.querySelector('.execution-retry-unavailable')?.textContent === 'Retry already used' && !card.querySelector('.retry-execution'));
     })()`);
+    const interruptedExecution = historyState.executions.find((execution) => execution.status === 'interrupted' && execution.error === 'Stopped by Mo.');
+    if (!interruptedExecution) throw new Error('Interrupted fixture is missing');
+    await cdp.wait(`document.querySelector('.execution-card[data-execution-id="${interruptedExecution.id}"]')`);
+    const interruptedErrorEntries = interruptedExecution.history.filter((entry) => entry.error);
+    const interruptedUi = await cdp.evaluate(`(() => {
+      const card = [...document.querySelectorAll('.execution-card')].find((candidate) => candidate.dataset.executionId === ${JSON.stringify(interruptedExecution.id)});
+      const lines = (card?.querySelector('.execution-history')?.title ?? '').split('\\n').filter(Boolean);
+      const expected = ${JSON.stringify(interruptedErrorEntries.map((entry) => `${entry.from ?? 'new'} → ${entry.to} · ${entry.at} · ${entry.error}`))};
+      return {
+        label: Boolean(card?.querySelector('.execution-retry-unavailable')?.textContent === 'Not retryable' && !card.querySelector('.retry-execution')),
+        transitionError: expected.every((line) => lines.includes(line))
+      };
+    })()`);
+    executionHistory.interruptedLabel = interruptedUi.label;
+    executionHistory.transitionError = interruptedErrorEntries.length > 0 && interruptedUi.transitionError;
+    executionHistory.transitionDiagnostic = { entries: interruptedErrorEntries.length, lines: interruptedUi };
   } finally {
     if (patchedScroll) {
       await cdp.evaluate(`(() => { if (window.__qenbetScrollOriginal) Element.prototype.scrollIntoView = window.__qenbetScrollOriginal; })()`).catch(() => {});
@@ -1728,8 +1788,20 @@ try {
     };
   })()`);
 
+  // Seed an explicit Army purpose so the header assertion cannot pass just
+  // because the seeded value was an empty string.
+  const armyPurposeFixture = 'Army purpose acceptance fixture';
+  const armyPurposeResponse = await fetch(new URL(`/api/rooms/${encodeURIComponent(armyRoleRoom.id)}`, url), {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ purpose: armyPurposeFixture }),
+  });
+  if (!armyPurposeResponse.ok) throw new Error(`Army purpose seed failed: ${armyPurposeResponse.status} ${await armyPurposeResponse.text()}`);
+  await stateUntil(url, (snapshot) => snapshot.rooms.find((room) => room.global)?.purpose === armyPurposeFixture);
+  await cdp.wait(`document.querySelector('#room-purpose-text').textContent === ${JSON.stringify(armyPurposeFixture)}`);
   const purposeState = await (await fetch(new URL('/api/state', url))).json();
   const armyPurpose = purposeState.rooms.find((room) => room.global)?.purpose ?? '';
+  purposeVisibility.seeded = armyPurpose === armyPurposeFixture;
   Object.assign(purposeVisibility, await cdp.evaluate(`(() => {
     const line = document.querySelector('#room-purpose-text');
     const header = document.querySelector('.channel-header');
@@ -1795,6 +1867,7 @@ try {
     purpose: dormantRow.purpose === 'Disabled team acceptance',
   };
   let dormantUuidPatched = false;
+  let dormantFailure = null;
   try {
     await cdp.evaluate(`(() => {
       window.__dormantUuidOriginal = crypto.randomUUID;
@@ -1833,16 +1906,21 @@ try {
     disabledTeam.duplicate = duplicateToastText === duplicateToastCopy;
     disabledTeam.duplicateNoMessage = afterDuplicateDormant.messages.length === afterFirstDormant.messages.length;
     disabledTeam.duplicateNoExecution = afterDuplicateDormant.executions.length === beforeDormant.executions.length && afterDuplicateDormant.tasks.length === beforeDormant.tasks.length;
-  } finally {
-    if (dormantUuidPatched) {
-      await cdp.evaluate(`Object.defineProperty(crypto, 'randomUUID', { configurable: true, value: window.__dormantUuidOriginal })`).catch(() => {});
-    }
-    await fetch(new URL(`/api/teams/${encodeURIComponent(dormantTeam.id)}`, url), { method: 'DELETE' }).catch(() => {});
-    await cdp.wait(`!document.querySelector('#team-list').textContent.includes('Dormant Squad')`).catch(() => {});
+  } catch (error) {
+    dormantFailure = error;
   }
+  await cleanupAfter(dormantFailure, async () => {
+    if (dormantUuidPatched) {
+      await cdp.evaluate(`Object.defineProperty(crypto, 'randomUUID', { configurable: true, value: window.__dormantUuidOriginal })`);
+    }
+    const dormantDelete = await fetch(new URL(`/api/teams/${encodeURIComponent(dormantTeam.id)}`, url), { method: 'DELETE' });
+    if (!dormantDelete.ok && dormantDelete.status !== 404) throw new Error(`Disabled team cleanup failed: ${dormantDelete.status} ${await dormantDelete.text()}`);
+    await cdp.wait(`!document.querySelector('#team-list').textContent.includes('Dormant Squad')`);
+  });
 
   let healthProbe = null;
   const healthDetail = {};
+  let healthFailure = null;
   try {
     const healthResponse = await fetch(new URL('/api/agents', url), {
       method: 'POST',
@@ -1895,12 +1973,16 @@ try {
     healthDetail.errorVisible = healthUi.errorVisible && healthUi.errorText.startsWith('Why: ') && healthUi.errorTitle.length > 0 && healthUi.errorAria.startsWith('Health error: ');
     healthDetail.errorChecked = Boolean(healthAgentState?.health?.checkedAt) && healthUi.errorChecked.startsWith('LAST CHECK · ');
     healthDetail.errorStatus = ['misconfigured', 'unavailable'].includes(healthAgentState?.health?.status);
-  } finally {
-    if (healthProbe?.id) {
-      await fetch(new URL(`/api/agents/${encodeURIComponent(healthProbe.id)}`, url), { method: 'DELETE' }).catch(() => {});
-      await cdp.wait(`!document.querySelector('#agent-list').textContent.includes('Health Probe')`).catch(() => {});
-    }
+  } catch (error) {
+    healthFailure = error;
   }
+  await cleanupAfter(healthFailure, async () => {
+    if (healthProbe?.id) {
+      const healthDelete = await fetch(new URL(`/api/agents/${encodeURIComponent(healthProbe.id)}`, url), { method: 'DELETE' });
+      if (!healthDelete.ok && healthDelete.status !== 404) throw new Error(`Health probe cleanup failed: ${healthDelete.status} ${await healthDelete.text()}`);
+      await cdp.wait(`!document.querySelector('#agent-list').textContent.includes('Health Probe')`);
+    }
+  });
 
   await cdp.evaluate(`(() => {
     document.querySelector('#message-input').value = '@Mini Fake approval mobile decision';
@@ -2083,6 +2165,55 @@ try {
       && !card.querySelector('.retry-execution')
       && card.querySelector('.execution-error')?.textContent.includes('malformed JSON'));
   })()`);
+
+  // A pre-dispatch failure is retrySafe:false. The card must say Not
+  // retryable rather than offering a retry that the Hub would reject.
+  const deadProbeName = 'Dead Probe';
+  let deadProbe = null;
+  let deadProbeFailure = null;
+  try {
+    const deadResponse = await fetch(new URL('/api/agents', url), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: deadProbeName,
+        nodeId: 'mac-mini',
+        transport: 'local-acp',
+        command: '/nonexistent/qenbet-dead-probe',
+        args: ['acp'],
+        env: {},
+        centralWorkspace: 'runtime/ui-validation/dead-probe-central',
+        color: 'lavender',
+        enabled: true,
+      }),
+    });
+    if (!deadResponse.ok) throw new Error(`Failed-execution fixture creation failed: ${deadResponse.status} ${await deadResponse.text()}`);
+    deadProbe = await deadResponse.json();
+    await cdp.wait(`document.querySelector('#agent-list').textContent.includes(${JSON.stringify(deadProbeName)})`);
+    await cdp.evaluate(`(() => {
+      document.querySelector('#message-input').value = ${JSON.stringify(`@${deadProbeName} pre-dispatch failure acceptance`)};
+      document.querySelector('#composer').requestSubmit();
+    })()`);
+    const deadState = await stateUntil(url, (snapshot) => snapshot.executions.some((execution) => execution.agentId === deadProbe.id && execution.status === 'failed' && execution.retrySafe === false));
+    const deadExecution = deadState.executions.find((execution) => execution.agentId === deadProbe.id && execution.status === 'failed');
+    await cdp.wait(`document.querySelector('.execution-card[data-execution-id="${deadExecution.id}"]')`);
+    executionHistory.failedNotRetryable = await cdp.evaluate(`(() => {
+      const card = [...document.querySelectorAll('.execution-card')].find((candidate) => candidate.dataset.executionId === ${JSON.stringify(deadExecution.id)});
+      return Boolean(card?.querySelector('.execution-retry-unavailable')?.textContent === 'Not retryable'
+        && !card.querySelector('.retry-execution')
+        && card.querySelector('.execution-error')?.textContent.includes('Execution failed'));
+    })()`);
+  } catch (error) {
+    deadProbeFailure = error;
+  }
+  await cleanupAfter(deadProbeFailure, async () => {
+    if (deadProbe?.id) {
+      const deadDelete = await fetch(new URL(`/api/agents/${encodeURIComponent(deadProbe.id)}`, url), { method: 'DELETE' });
+      if (!deadDelete.ok && deadDelete.status !== 404) throw new Error(`Failed-execution fixture cleanup failed: ${deadDelete.status} ${await deadDelete.text()}`);
+      await cdp.wait(`!document.querySelector('#agent-list').textContent.includes(${JSON.stringify(deadProbeName)})`);
+    }
+  });
+
   const report = { url, desktop, attachmentUi, generated, supervision, directoryPicker, acpWorkspace, rootLookup, centralValidation, presetConversion, localFakeCentral, approvalDrafts, registered, disabled, removed, customAgent, roomScoped, roomReply, roomDrafts, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, taskUi, taskNavigation, delegatedInstruction, executionHistory, systemRoles, delegationHint, disabledTeam, disabledHealth, healthDetail, purposeVisibility, pickerOpen, budgetUi, links, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTask, mobileTeam, mobileForm, mobilePicker, inputFont, runtimeExceptions: failures };
   await writeFile(join(artifacts, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
   console.log(JSON.stringify(report, null, 2));
@@ -2092,10 +2223,10 @@ try {
     disabledTeam: ["addressDisabled", "editEnabled", "editOpens", "row", "noChip", "addressLabel", "purpose", "messageAdded", "noExecution", "toast", "duplicate", "duplicateNoMessage", "duplicateNoExecution"],
     disabledHealth: ["hidden", "enabledShown"],
     healthDetail: ["sessionSaved", "miniChecked", "errorVisible", "errorChecked", "errorStatus"],
-    purposeVisibility: ["roomEdited", "team", "header", "placeholder", "headerFits", "headerMobile"],
+    purposeVisibility: ["seeded", "roomEdited", "team", "header", "placeholder", "headerFits", "headerMobile"],
     pickerOpen: ["openControl", "disabledUntilSelection", "selectionPreserved", "descends", "notNested", "useStillWorks", "mobileFit"],
     taskNavigation: ["parentScoped", "parentDiagnostic", "openControls", "rootOpen", "childOpen", "openDiagnostic", "copySuccessToast", "copyTrace", "copyDiagnostic", "copyFailureToast", "copyFallback", "copyUnsupported", "copyRefreshed"],
-    executionHistory: ["heightBound", "historyChain", "historyDiagnostic", "retryProvenance", "retryAlreadyUsed", "notRetryable"],
+    executionHistory: ["heightBound", "historyFrom", "historyChain", "historyDiagnostic", "retryProvenance", "retryAlreadyUsed", "interruptedLabel", "transitionError", "transitionDiagnostic", "notRetryable", "failedNotRetryable"],
   };
   const gateGroups = { systemRoles, delegationHint, disabledTeam, disabledHealth, healthDetail, purposeVisibility, pickerOpen, taskNavigation, executionHistory };
   for (const [name, keys] of Object.entries(gateKeys)) {
