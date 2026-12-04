@@ -662,9 +662,9 @@ try {
     })()`);
     acpWorkspace = acpWorkspaceUi;
 
-    // Regression: a failed root lookup must still generate a path, warn the
-    // operator, and leave the server 409 as the backstop. Reject only the root
-    // probe so the later save still reaches the Hub.
+    // Regression: a failed or non-absolute root lookup must not auto-fill an
+    // unchecked candidate. The field stays required for manual entry and the
+    // notice must not promise that the Hub will reject a duplicate.
     await cdp.evaluate(`(() => {
       const originalFetch = window.fetch;
       window.__rootLookupFailures = 0;
@@ -680,30 +680,65 @@ try {
       window.__restoreRootLookupFetch = () => { window.fetch = originalFetch; };
     })()`);
     const failuresBeforeRoot = failures.length;
-    await cdp.evaluate(`document.querySelector('#agent-central-workspace').value = ''`);
+    await cdp.evaluate(`document.querySelector('#toast').hidden = true; document.querySelector('#toast').textContent = ''; document.querySelector('#agent-central-workspace').value = ''`);
     await cdp.evaluate(`document.querySelector('#dsh-preset-button').click()`);
-    await cdp.wait(`document.querySelector('#agent-central-workspace').value.length > 0 && window.__rootLookupFailures > 0`);
+    await cdp.wait(`window.__rootLookupFailures > 0`);
     await new Promise((resolveWait) => setTimeout(resolveWait, 350));
     const rootFailure = await cdp.evaluate(`({
       value: document.querySelector('#agent-central-workspace').value,
       failures: window.__rootLookupFailures,
+      required: document.querySelector('#agent-central-workspace').required,
+      formValid: document.querySelector('#agent-form').checkValidity(),
       toastVisible: !document.querySelector('#toast').hidden,
       toast: document.querySelector('#toast').textContent
     })`);
-    rootLookup.failedToast = rootFailure.toastVisible && rootFailure.toast.includes('Workspace uniqueness check unavailable');
-    rootLookup.presetFilled = rootFailure.value.length > 0;
-    rootLookup.degradedGenerated = rootFailure.value === 'runtime/hub/agents/browser-helper-acp';
-    console.log(`root lookup failure generated: ${rootFailure.value}; toast: ${JSON.stringify(rootFailure.toast)}`);
-
+    rootLookup.noAutofill = rootFailure.value === '';
+    rootLookup.truthfulToast = rootFailure.toastVisible
+      && rootFailure.toast.includes('cannot verify')
+      && rootFailure.toast.includes('manually')
+      && !rootFailure.toast.includes('will reject');
+    rootLookup.required = rootFailure.required;
+    rootLookup.manualEntryBlocked = !rootFailure.formValid;
+    console.log(`root lookup failure value: ${JSON.stringify(rootFailure.value)}; toast: ${JSON.stringify(rootFailure.toast)}`);
     await cdp.evaluate(`document.querySelector('#agent-form').requestSubmit()`);
-    await cdp.wait(`document.querySelector('#toast').textContent.includes('Another ACP agent already owns that workspace.') && !document.querySelector('#save-agent-button').disabled`);
-    const conflictUi = await cdp.evaluate(`({
+    await new Promise((resolveWait) => setTimeout(resolveWait, 250));
+    const blockedSubmit = await cdp.evaluate(`({
       open: document.querySelector('#agent-dialog').open,
       saveEnabled: !document.querySelector('#save-agent-button').disabled
     })`);
-    const conflictState = await (await fetch(new URL('/api/state', url))).json();
-    rootLookup.serverRejected = conflictUi.open && conflictUi.saveEnabled
-      && !conflictState.agents.some((agent) => agent.name === 'Browser Helper');
+    rootLookup.noPartialAgent = blockedSubmit.open && blockedSubmit.saveEnabled
+      && !(await (await fetch(new URL('/api/state', url))).json()).agents.some((agent) => agent.name === 'Browser Helper');
+
+    // A non-absolute payload is the same degraded lookup, not a usable root.
+    await cdp.evaluate(`(() => {
+      const originalFetch = window.fetch;
+      window.__rootLookupFailures = 0;
+      window.fetch = (input, init) => {
+        const raw = typeof input === 'string' ? input : input?.url ?? '';
+        const requestUrl = new URL(raw, location.href);
+        if (requestUrl.pathname === '/api/fs/dirs' && requestUrl.search === '?path=') {
+          window.__rootLookupFailures += 1;
+          return Promise.resolve(new Response(JSON.stringify({ path: 'relative/root' }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+        }
+        return originalFetch.call(window, input, init);
+      };
+      window.__restoreRootLookupFetch = () => { window.fetch = originalFetch; };
+      document.querySelector('#toast').hidden = true;
+      document.querySelector('#toast').textContent = '';
+    })()`);
+    await cdp.evaluate(`document.querySelector('#agent-central-workspace').value = ''`);
+    await cdp.evaluate(`document.querySelector('#dsh-preset-button').click()`);
+    await cdp.wait(`window.__rootLookupFailures > 0`);
+    await new Promise((resolveWait) => setTimeout(resolveWait, 350));
+    const nonAbsolute = await cdp.evaluate(`({
+      value: document.querySelector('#agent-central-workspace').value,
+      toastVisible: !document.querySelector('#toast').hidden,
+      toast: document.querySelector('#toast').textContent
+    })`);
+    rootLookup.nonAbsoluteNoAutofill = nonAbsolute.value === ''
+      && nonAbsolute.toastVisible
+      && nonAbsolute.toast.includes('cannot verify')
+      && nonAbsolute.toast.includes('manually');
     rootLookup.noUnhandledRejection = failures.length === failuresBeforeRoot;
     await cdp.evaluate(`window.__restoreRootLookupFetch()`);
 

@@ -1532,7 +1532,7 @@ function updateTransportFields() {
   updateArgumentsPreview();
 }
 let workspaceRoot = null;
-const ROOT_LOOKUP_WARNING = "Workspace uniqueness check unavailable; the Hub will reject a duplicate.";
+const ROOT_LOOKUP_WARNING = "The Hub cannot verify ACP workspace uniqueness here; enter the ACP workspace path manually.";
 async function workspaceRootPath() {
   if (workspaceRoot) return workspaceRoot;
   try {
@@ -1542,7 +1542,6 @@ async function workspaceRootPath() {
       return workspaceRoot;
     }
   } catch {}
-  showToast(ROOT_LOOKUP_WARNING);
   return null;
 }
 function normalizeWorkspacePath(value, rootPath) {
@@ -1607,8 +1606,13 @@ async function applyDshPreset() {
     if (document.querySelector("#agent-dialog").open
       && document.querySelector("#agent-transport").value === "local-acp"
       && (!centralField.value.trim() || stillFallback)) {
-      centralField.value = generatedAcpWorkspace(rootPath);
-      centralField.setCustomValidity("");
+      if (rootPath) {
+        centralField.value = generatedAcpWorkspace(rootPath);
+        centralField.setCustomValidity("");
+      } else {
+        if (stillFallback) centralField.value = "";
+        showToast(ROOT_LOOKUP_WARNING);
+      }
     }
   }
   updateArgumentsPreview();
