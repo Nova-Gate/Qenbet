@@ -37,6 +37,14 @@ function element(tag, className, text) {
   return node;
 }
 
+const SYSTEM_ROLE_LABELS = { system: "SYSTEM", synthesis: "SYNTHESIS", delegationWarning: "DELEGATION WARNING" };
+
+function systemRole(message) {
+  if (message.synthesis === true) return "synthesis";
+  if (message.delegationWarning === true) return "delegationWarning";
+  return "system";
+}
+
 async function api(path, options = {}) {
   const response = await fetch(path, { cache: "no-store", ...options });
   const result = await response.json();
@@ -243,6 +251,9 @@ function renderHeader() {
   document.querySelector("#room-name").textContent = room.name;
   document.querySelector("#room-eyebrow").textContent = room.global ? "GLOBAL ARMY ROOM" : "PROJECT ROOM";
   document.querySelector("#room-membership").textContent = room.global ? "/ all agents" : `/ ${members(room).length} active members`;
+  const purposeText = document.querySelector("#room-purpose-text");
+  purposeText.textContent = room.purpose?.trim() || "No purpose set";
+  purposeText.title = room.purpose?.trim() || "";
   document.querySelector("#add-room-button").disabled = selectedAttachments.length > 0;
   document.querySelector("#edit-room-button").disabled = selectedAttachments.length > 0;
   const pending = state.approvals.filter((approval) => approval.status === "pending").length;
@@ -787,8 +798,15 @@ function renderMessages() {
   const visible = state.messages.filter((message) => message.roomId === currentRoomId);
   for (const message of visible) {
     if (message.authorType === "system") {
-      const system = element("div", "message message-system", message.text);
+      const role = systemRole(message);
+      const system = element("div", "message message-system");
       system.dataset.messageId = message.id;
+      system.dataset.role = role;
+      system.append(
+        element("span", "message-role", SYSTEM_ROLE_LABELS[role]),
+        element("span", "message-role-separator", "·"),
+        element("span", "message-system-text", message.text),
+      );
       messagesElement.append(system);
       continue;
     }
@@ -914,6 +932,8 @@ function selectDirectoryEntry(button, path) {
   for (const row of document.querySelectorAll("#directory-list .directory-entry")) {
     row.setAttribute("aria-pressed", String(row === button));
   }
+  const open = document.querySelector("#directory-open");
+  if (open) open.disabled = false;
   setDirectoryStatus(`Selected ${button.querySelector(".directory-entry-name").textContent}.`);
 }
 
@@ -952,10 +972,12 @@ async function loadDirectory(pathValue, { quiet = false } = {}) {
   const list = document.querySelector("#directory-list");
   const use = document.querySelector("#directory-use");
   const up = document.querySelector("#directory-up");
+  const open = document.querySelector("#directory-open");
   directorySelectedPath = null;
   directoryParentPath = null;
   use.disabled = true;
   up.disabled = true;
+  if (open) open.disabled = true;
   list.replaceChildren();
   setDirectoryStatus("Loading folders…");
   try {
@@ -1017,6 +1039,9 @@ document.querySelector("#directory-form").addEventListener("submit", (event) => 
 document.querySelector("#directory-go").addEventListener("click", goDirectory);
 document.querySelector("#directory-up").addEventListener("click", () => {
   if (directoryParentPath) void loadDirectory(directoryParentPath);
+});
+document.querySelector("#directory-open").addEventListener("click", () => {
+  if (directorySelectedPath) void loadDirectory(directorySelectedPath);
 });
 document.querySelectorAll("[data-directory-shortcut]").forEach((button) => {
   const shortcuts = { repo: "", home: "~", runtime: "runtime" };
@@ -1124,9 +1149,29 @@ function renderAgents() {
     const health = agent.enabled ? agent.health?.status ?? "unknown" : "disabled";
     const labels = { unknown: "UNTESTED", checking: "CHECKING", available: "AVAILABLE", unavailable: "OFFLINE", misconfigured: "CONFIG", disabled: "DISABLED" };
     const badge = element("span", `agent-status health-${health}`, labels[health] ?? health.toUpperCase());
-    if (agent.health?.error) badge.title = agent.health.error;
+    const healthError = typeof agent.health?.error === "string" ? agent.health.error.trim() : "";
+    if (healthError) badge.title = healthError;
     name.append(badge);
-    identity.append(name, element("span", "agent-node", `${agent.nodeId}${agent.sessionReady ? " · session saved" : ""}`));
+    const nodeLine = `${agent.nodeId}${agent.sessionReady ? " · session saved" : ""}`;
+    const node = element("span", "agent-node", nodeLine);
+    if (agent.sessionReady) {
+      node.title = "Session saved: this agent can resume its stored ACP session.";
+      node.setAttribute("aria-label", `${nodeLine}. Session saved; this agent can resume its stored ACP session.`);
+    }
+    identity.append(name, node);
+    if (healthError) {
+      const detail = element("span", "agent-health-error", `Why: ${healthError}`);
+      detail.title = healthError;
+      detail.setAttribute("aria-label", `Health error: ${healthError}`);
+      identity.append(detail);
+    }
+    const healthChecked = agent.health?.checkedAt;
+    if (healthChecked) {
+      const checkedLabel = `LAST CHECK · ${time(healthChecked)}`;
+      const checked = element("span", "agent-health-checked", checkedLabel);
+      checked.title = `Last checked ${new Date(healthChecked).toLocaleString()}`;
+      identity.append(checked);
+    }
     addressButton.append(identity, element("span", "agent-transport", TRANSPORT_LABELS[agent.transport] ?? agent.transport));
     addressButton.addEventListener("click", () => address(agent.name));
     const actions = element("div", "agent-actions");
@@ -1161,9 +1206,13 @@ function renderTeams() {
     const row = element("div", "team-row");
     const addressButton = element("button", "team-address");
     addressButton.type = "button";
-    addressButton.setAttribute("aria-label", `Mention team ${team.name}`);
+    addressButton.disabled = !team.enabled;
+    addressButton.setAttribute("aria-label", team.enabled ? `Mention team ${team.name}` : `${team.name} is disabled and cannot be addressed`);
+    const teamPurpose = element("span", "team-purpose", team.purpose?.trim() || "No purpose set");
+    if (team.purpose?.trim()) teamPurpose.title = team.purpose.trim();
     addressButton.append(
       element("span", "team-name", team.name),
+      teamPurpose,
       element("span", "team-meta", `${team.memberIds.length} member${team.memberIds.length === 1 ? "" : "s"} · lead ${teamLeadName(team)}${team.enabled ? "" : " · disabled"}`),
     );
     addressButton.addEventListener("click", () => address(team.name));
@@ -1175,6 +1224,10 @@ function renderTeams() {
     row.append(addressButton, edit);
     list.append(row);
   }
+  const depth = state.limits?.maxDelegationDepth;
+  const fanout = state.limits?.maxDelegationFanout;
+  document.querySelector("#delegation-depth").textContent = Number.isFinite(depth) ? String(depth) : "—";
+  document.querySelector("#delegation-fanout").textContent = Number.isFinite(fanout) ? String(fanout) : "—";
 }
 
 function renderMentions() {
@@ -1276,7 +1329,8 @@ composer.addEventListener("submit", async (event) => {
     }
     selectedAttachments = [];
     await refresh();
-    if (result.recipients.length === 0) showToast("Message posted. Mention an enabled room member or @everyone to start execution.");
+    if (result.duplicate) showToast("Message already posted. No new execution started.");
+    else if (result.recipients.length === 0) showToast("Message posted. No execution started: no enabled room member was addressed.");
   } catch (error) {
     showToast(error.message);
   } finally {

@@ -486,6 +486,55 @@ try {
     if (selectedValue !== pickerSelected[key]) pickerSelectedAll = false;
   }
 
+  // Explicit Open control: selection stays distinct from navigation, and the
+  // footer control descends into the selected folder without touching Use.
+  const pickerOpen = { openControl: false, disabledUntilSelection: false, selectionPreserved: false, descends: false, notNested: false, useStillWorks: false, mobileFit: false };
+  if (await cdp.evaluate(`Boolean(document.querySelector('#directory-open'))`)) {
+    await cdp.evaluate(`document.querySelector('#agent-workspace').value = ${JSON.stringify(pickerBases.workspace)}`);
+    await cdp.evaluate(`document.querySelector('[data-directory-target="agent-workspace"]').click()`);
+    await cdp.wait(`document.querySelector('#directory-dialog').open && document.querySelector('#directory-path').value === ${JSON.stringify(pickerBases.workspace)} && [...document.querySelectorAll('#directory-list .directory-entry')].some((entry) => entry.querySelector('.directory-entry-name')?.textContent === 'child')`);
+    const pickerOpenInitial = await cdp.evaluate(`({
+      disabled: document.querySelector('#directory-open').disabled,
+      label: document.querySelector('#directory-open').textContent.trim(),
+      nestedButtons: document.querySelectorAll('#directory-list button button').length,
+      allUnpressed: [...document.querySelectorAll('#directory-list .directory-entry')].every((entry) => entry.getAttribute('aria-pressed') === 'false')
+    })`);
+    await cdp.evaluate(`[...document.querySelectorAll('#directory-list .directory-entry')].find((entry) => entry.querySelector('.directory-entry-name').textContent === 'child').click()`);
+    const pickerOpenSelected = await cdp.evaluate(`(() => {
+      const entries = [...document.querySelectorAll('#directory-list .directory-entry')];
+      const child = entries.find((entry) => entry.querySelector('.directory-entry-name').textContent === 'child');
+      return {
+        enabled: !document.querySelector('#directory-open').disabled,
+        pressed: child?.getAttribute('aria-pressed') === 'true',
+        othersUnpressed: entries.filter((entry) => entry !== child).every((entry) => entry.getAttribute('aria-pressed') === 'false')
+      };
+    })()`);
+    await cdp.evaluate(`document.querySelector('#directory-open').click()`);
+    await cdp.wait(`document.querySelector('#directory-path').value === ${JSON.stringify(pickerSelected.workspace)}`);
+    const pickerOpenDescended = await cdp.evaluate(`({
+      path: document.querySelector('#directory-path').value,
+      disabled: document.querySelector('#directory-open').disabled,
+      upEnabled: !document.querySelector('#directory-up').disabled
+    })`);
+    await cdp.evaluate(`document.querySelector('#directory-up').click()`);
+    await cdp.wait(`document.querySelector('#directory-path').value === ${JSON.stringify(pickerBases.workspace)} && [...document.querySelectorAll('#directory-list .directory-entry')].some((entry) => entry.querySelector('.directory-entry-name')?.textContent === 'child')`);
+    const pickerOpenBack = await cdp.evaluate(`({
+      path: document.querySelector('#directory-path').value,
+      child: [...document.querySelectorAll('#directory-list .directory-entry')].some((entry) => entry.querySelector('.directory-entry-name')?.textContent === 'child'),
+      openDisabled: document.querySelector('#directory-open').disabled
+    })`);
+    await cdp.evaluate(`[...document.querySelectorAll('#directory-list .directory-entry')].find((entry) => entry.querySelector('.directory-entry-name').textContent === 'child').click()`);
+    await cdp.evaluate(`document.querySelector('#directory-use').click()`);
+    await cdp.wait(`!document.querySelector('#directory-dialog').open`);
+    const pickerOpenUsed = await cdp.evaluate(`document.querySelector('#agent-workspace').value === ${JSON.stringify(pickerSelected.workspace)}`);
+    pickerOpen.openControl = pickerOpenInitial.label === 'Open';
+    pickerOpen.disabledUntilSelection = pickerOpenInitial.disabled && pickerOpenSelected.enabled;
+    pickerOpen.selectionPreserved = pickerOpenInitial.allUnpressed && pickerOpenSelected.pressed && pickerOpenSelected.othersUnpressed;
+    pickerOpen.descends = pickerOpenDescended.path === pickerSelected.workspace && pickerOpenDescended.disabled && pickerOpenDescended.upEnabled && pickerOpenBack.path === pickerBases.workspace && pickerOpenBack.child && pickerOpenBack.openDisabled;
+    pickerOpen.notNested = pickerOpenInitial.nestedButtons === 0;
+    pickerOpen.useStillWorks = pickerOpenUsed;
+  }
+
   const sentinel = join(validationState, "picker-cancel-sentinel");
   await cdp.evaluate(`document.querySelector('#agent-workspace').value = ${JSON.stringify(sentinel)}`);
   await cdp.evaluate(`document.querySelector('[data-directory-target="agent-workspace"]').click()`);
@@ -1074,6 +1123,7 @@ try {
   await cdp.evaluate(`window.confirm = () => true; document.querySelector('#remove-agent-button').click()`);
   await cdp.wait(`document.querySelectorAll('#agent-list .agent-row').length === 2 && !document.querySelector('#agent-dialog').open`);
 
+  const purposeVisibility = {};
   await cdp.evaluate(`document.querySelector('#add-room-button').click()`);
   await cdp.wait(`document.querySelector('#room-dialog').open`);
   await cdp.evaluate(`(() => {
@@ -1158,6 +1208,7 @@ try {
   await cdp.evaluate(`document.querySelector('#edit-room-button').click()`);
   await cdp.wait(`document.querySelector('#room-dialog').open`);
   const roomEdited = await cdp.evaluate(`document.querySelector('#room-name').textContent === 'Browser Ops Pro' && document.querySelector('#room-purpose-input').value === 'Edited room lifecycle acceptance' && document.querySelector('#mention-row').textContent.includes('@Dell Fake')`);
+  purposeVisibility.roomEdited = await cdp.evaluate(`document.querySelector('#room-purpose-text')?.textContent === 'Edited room lifecycle acceptance'`);
   await cdp.evaluate(`document.querySelector('#delete-room-button').click()`);
   await cdp.wait(`document.querySelector('#room-name').textContent === 'Army' && document.querySelectorAll('#room-list .room-row').length === 1 && !document.querySelector('#room-dialog').open`);
   const roomDeleted = await cdp.evaluate(`document.querySelectorAll('#room-list .room-row').length === 1 && document.querySelector('#room-name').textContent === 'Army'`);
@@ -1209,6 +1260,10 @@ try {
     members: document.querySelector('#team-list').textContent.includes('1 member'),
     chip: [...document.querySelectorAll('#mention-row .team-chip')].some((chip) => chip.textContent === '@Browser Team Pro')
   })`);
+  purposeVisibility.team = await cdp.evaluate(`(() => {
+    const row = [...document.querySelectorAll('#team-list .team-row')].find((candidate) => candidate.textContent.includes('Browser Team Pro'));
+    return row?.querySelector('.team-purpose')?.textContent === 'Edited team acceptance';
+  })()`);
 
   const helperResponse = await fetch(new URL('/api/agents', url), {
     method: 'POST',
@@ -1486,6 +1541,232 @@ try {
   await cdp.evaluate(`document.querySelector('.task-card[data-budget-exhausted="true"]').scrollIntoView({ block: 'center' })`);
   await cdp.screenshot("desktop-budget");
 
+  const roleState = await (await fetch(new URL('/api/state', url))).json();
+  const armyRoleRoom = roleState.rooms.find((room) => room.global);
+  const expectedSystemMessages = roleState.messages
+    .filter((message) => message.roomId === armyRoleRoom?.id && message.authorType === 'system')
+    .map((message) => ({
+      id: message.id,
+      role: message.synthesis === true ? 'synthesis' : message.delegationWarning === true ? 'delegationWarning' : 'system',
+      text: message.text,
+    }));
+  const systemRoles = await cdp.evaluate(`(() => {
+    const expected = ${JSON.stringify(expectedSystemMessages)};
+    const rendered = [...document.querySelectorAll('#messages .message-system')].map((node) => ({
+      id: node.dataset.messageId,
+      role: node.dataset.role ?? null,
+      label: node.querySelector('.message-role')?.textContent ?? null,
+      text: node.querySelector('.message-system-text')?.textContent ?? null,
+      total: node.textContent
+    }));
+    const byId = new Map(rendered.map((item) => [item.id, item]));
+    const labelMatches = (role, label) => expected
+      .filter((item) => item.role === role)
+      .every((item) => byId.get(item.id)?.label === label);
+    return {
+      mapped: expected.length > 0 && expected.every((item) => {
+        const node = byId.get(item.id);
+        return node && node.role === item.role && node.text === item.text;
+      }),
+      ids: rendered.length === expected.length,
+      synthesis: expected.some((item) => item.role === 'synthesis') && labelMatches('synthesis', 'SYNTHESIS'),
+      delegationWarning: expected.some((item) => item.role === 'delegationWarning') && labelMatches('delegationWarning', 'DELEGATION WARNING'),
+      generic: expected.some((item) => item.role === 'system') && labelMatches('system', 'SYSTEM'),
+      textPreserved: rendered.every((item) => item.total.includes(item.text))
+    };
+  })()`);
+  systemRoles.noMessageKind = roleState.messages.every((message) => !Object.hasOwn(message, 'kind'));
+
+  const delegationHint = await cdp.evaluate(`(() => {
+    const note = document.querySelector('#delegation-note');
+    const text = note?.textContent ?? '';
+    const bounds = note?.getBoundingClientRect();
+    const depth = note?.querySelector('#delegation-depth')?.textContent ?? null;
+    const fanout = note?.querySelector('#delegation-fanout')?.textContent ?? null;
+    return {
+      note: Boolean(note),
+      syntax: text.includes('@delegate') && text.includes('@AgentName: instruction'),
+      depth: depth === ${JSON.stringify(String(roleState.limits?.maxDelegationDepth ?? ''))},
+      fanout: fanout === ${JSON.stringify(String(roleState.limits?.maxDelegationFanout ?? ''))},
+      taskScope: text.includes('Tasks are created only for team-origin requests'),
+      fits: Boolean(bounds && bounds.width > 0 && bounds.right <= innerWidth)
+    };
+  })()`);
+
+  const purposeState = await (await fetch(new URL('/api/state', url))).json();
+  const armyPurpose = purposeState.rooms.find((room) => room.global)?.purpose ?? '';
+  Object.assign(purposeVisibility, await cdp.evaluate(`(() => {
+    const line = document.querySelector('#room-purpose-text');
+    const header = document.querySelector('.channel-header');
+    const title = document.querySelector('.channel-title');
+    const lineBox = line?.getBoundingClientRect();
+    const headerBox = header.getBoundingClientRect();
+    const titleBox = title.getBoundingClientRect();
+    const teamRow = [...document.querySelectorAll('#team-list .team-row')].find((row) => row.textContent.includes('Browser Team Pro'));
+    return {
+      header: line?.textContent === ${JSON.stringify(armyPurpose)},
+      team: teamRow?.querySelector('.team-purpose')?.textContent === 'Edited team acceptance',
+      placeholder: document.querySelector('#room-purpose-input')?.placeholder === 'What is this room for?' && document.querySelector('#team-purpose-input')?.placeholder === 'What does this team coordinate?',
+      headerFits: Boolean(lineBox && lineBox.width > 0 && lineBox.top >= headerBox.top - 0.5 && lineBox.bottom <= headerBox.bottom + 0.5 && titleBox.top >= headerBox.top - 0.5 && titleBox.bottom <= headerBox.bottom + 0.5 && header.scrollHeight <= header.clientHeight + 1)
+    };
+  })()`));
+
+  const dormantResponse = await fetch(new URL('/api/teams', url), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Dormant Squad',
+      purpose: 'Disabled team acceptance',
+      leadAgentId: 'mini-fake',
+      memberIds: ['mini-fake'],
+    }),
+  });
+  if (!dormantResponse.ok) throw new Error(`Disabled team creation failed: ${dormantResponse.status}`);
+  const dormantTeam = await dormantResponse.json();
+  const dormantDisableResponse = await fetch(new URL(`/api/teams/${encodeURIComponent(dormantTeam.id)}`, url), {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled: false }),
+  });
+  if (!dormantDisableResponse.ok) throw new Error(`Disabled team update failed: ${dormantDisableResponse.status}`);
+  await cdp.wait(`document.querySelector('#team-list').textContent.includes('Dormant Squad')`);
+  const dormantRow = await cdp.evaluate(`(() => {
+    const row = [...document.querySelectorAll('#team-list .team-row')].find((candidate) => candidate.textContent.includes('Dormant Squad'));
+    return {
+      addressDisabled: row?.querySelector('.team-address')?.disabled === true,
+      editEnabled: row?.querySelector('.team-edit')?.disabled === false,
+      editOpens: false,
+      row: Boolean(row),
+      noChip: ![...document.querySelectorAll('#mention-row .team-chip')].some((chip) => chip.textContent === '@Dormant Squad'),
+      addressLabel: row?.querySelector('.team-address')?.getAttribute('aria-label') ?? '',
+      purpose: row?.querySelector('.team-purpose')?.textContent ?? ''
+    };
+  })()`);
+  await cdp.evaluate(`[...document.querySelectorAll('#team-list .team-row')].find((row) => row.textContent.includes('Dormant Squad')).querySelector('.team-edit').click()`);
+  await cdp.wait(`document.querySelector('#team-dialog').open`);
+  dormantRow.editOpens = await cdp.evaluate(`document.querySelector('#team-name-input').value === 'Dormant Squad'`);
+  await cdp.evaluate(`document.querySelector('[data-dialog-close="team-dialog"]').click()`);
+  await cdp.wait(`!document.querySelector('#team-dialog').open`);
+  const beforeDormant = await (await fetch(new URL('/api/state', url))).json();
+  const dormantToastCopy = 'Message posted. No execution started: no enabled room member was addressed.';
+  const duplicateToastCopy = 'Message already posted. No new execution started.';
+  const disabledTeam = {
+    addressDisabled: dormantRow.addressDisabled,
+    editEnabled: dormantRow.editEnabled,
+    editOpens: dormantRow.editOpens,
+    row: dormantRow.row,
+    noChip: dormantRow.noChip,
+    addressLabel: dormantRow.addressLabel.includes('disabled'),
+    purpose: dormantRow.purpose === 'Disabled team acceptance',
+  };
+  let dormantUuidPatched = false;
+  try {
+    await cdp.evaluate(`(() => {
+      window.__dormantUuidOriginal = crypto.randomUUID;
+      Object.defineProperty(crypto, 'randomUUID', { configurable: true, value: () => 'dormant-team-duplicate-proof' });
+      document.querySelector('#toast').hidden = true;
+      document.querySelector('#toast').textContent = '';
+    })()`);
+    dormantUuidPatched = true;
+    await cdp.evaluate(`(() => {
+      document.querySelector('#message-input').value = '@Dormant Squad disabled acceptance';
+      document.querySelector('#composer').requestSubmit();
+    })()`);
+    await cdp.wait(`document.querySelector('#messages').textContent.includes('@Dormant Squad disabled acceptance')`);
+    await new Promise((resolveWait) => setTimeout(resolveWait, 350));
+    const firstDormantToast = await cdp.evaluate(`({ hidden: document.querySelector('#toast').hidden, text: document.querySelector('#toast').textContent })`);
+    const afterFirstDormant = await (await fetch(new URL('/api/state', url))).json();
+    await cdp.evaluate(`(() => {
+      document.querySelector('#message-input').value = '@Dormant Squad disabled acceptance';
+      document.querySelector('#composer').requestSubmit();
+    })()`);
+    const duplicateToastText = await cdp.evaluate(`(async () => {
+      const initial = document.querySelector('#toast').textContent;
+      const deadline = Date.now() + 2500;
+      while (Date.now() < deadline) {
+        const toast = document.querySelector('#toast');
+        if (!toast.hidden && toast.textContent !== initial) return toast.textContent;
+        await new Promise((resolveWait) => setTimeout(resolveWait, 60));
+      }
+      return document.querySelector('#toast').textContent;
+    })()`);
+    await new Promise((resolveWait) => setTimeout(resolveWait, 150));
+    const afterDuplicateDormant = await (await fetch(new URL('/api/state', url))).json();
+    disabledTeam.messageAdded = afterFirstDormant.messages.length === beforeDormant.messages.length + 1;
+    disabledTeam.noExecution = afterFirstDormant.executions.length === beforeDormant.executions.length && afterFirstDormant.tasks.length === beforeDormant.tasks.length;
+    disabledTeam.toast = !firstDormantToast.hidden && firstDormantToast.text === dormantToastCopy;
+    disabledTeam.duplicate = duplicateToastText === duplicateToastCopy;
+    disabledTeam.duplicateNoMessage = afterDuplicateDormant.messages.length === afterFirstDormant.messages.length;
+    disabledTeam.duplicateNoExecution = afterDuplicateDormant.executions.length === beforeDormant.executions.length && afterDuplicateDormant.tasks.length === beforeDormant.tasks.length;
+  } finally {
+    if (dormantUuidPatched) {
+      await cdp.evaluate(`Object.defineProperty(crypto, 'randomUUID', { configurable: true, value: window.__dormantUuidOriginal })`).catch(() => {});
+    }
+    await fetch(new URL(`/api/teams/${encodeURIComponent(dormantTeam.id)}`, url), { method: 'DELETE' }).catch(() => {});
+    await cdp.wait(`!document.querySelector('#team-list').textContent.includes('Dormant Squad')`).catch(() => {});
+  }
+
+  let healthProbe = null;
+  const healthDetail = {};
+  try {
+    const healthResponse = await fetch(new URL('/api/agents', url), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Health Probe',
+        nodeId: 'mac-mini',
+        transport: 'local-acp',
+        command: '/nonexistent/qenbet-health-probe',
+        args: ['acp'],
+        env: {},
+        centralWorkspace: 'runtime/ui-validation/health-probe-central',
+        color: 'pink',
+        enabled: true,
+      }),
+    });
+    if (!healthResponse.ok) throw new Error(`Health probe creation failed: ${healthResponse.status}`);
+    healthProbe = await healthResponse.json();
+    await cdp.wait(`document.querySelector('#agent-list').textContent.includes('Health Probe')`);
+    await cdp.evaluate(`[...document.querySelectorAll('#agent-list .agent-row')].find((row) => row.textContent.includes('Health Probe')).querySelector('.agent-test').click()`);
+    const healthState = await stateUntil(url, (snapshot) => {
+      const agent = snapshot.agents.find((candidate) => candidate.name === 'Health Probe');
+      return Boolean(agent?.health?.checkedAt && agent.health.error && !['unknown', 'checking'].includes(agent.health.status));
+    });
+    const healthAgentState = healthState.agents.find((candidate) => candidate.name === 'Health Probe');
+    const miniState = healthState.agents.find((candidate) => candidate.name === 'Mini Fake');
+    await new Promise((resolveWait) => setTimeout(resolveWait, 300));
+    const healthUi = await cdp.evaluate(`(() => {
+      const findRow = (name) => [...document.querySelectorAll('#agent-list .agent-row')].find((row) => row.textContent.includes(name));
+      const mini = findRow('Mini Fake');
+      const probe = findRow('Health Probe');
+      const miniNode = mini?.querySelector('.agent-node');
+      const error = probe?.querySelector('.agent-health-error');
+      const probeChecked = probe?.querySelector('.agent-health-checked');
+      const miniChecked = mini?.querySelector('.agent-health-checked');
+      return {
+        sessionText: miniNode?.textContent ?? '',
+        sessionTitle: miniNode?.title ?? '',
+        sessionAria: miniNode?.getAttribute('aria-label') ?? '',
+        errorVisible: Boolean(error),
+        errorText: error?.textContent ?? '',
+        errorTitle: error?.title ?? '',
+        errorAria: error?.getAttribute('aria-label') ?? '',
+        errorChecked: probeChecked?.textContent ?? '',
+        miniChecked: miniChecked?.textContent ?? ''
+      };
+    })()`);
+    healthDetail.sessionSaved = healthUi.sessionText.includes('session saved') && healthUi.sessionTitle.includes('Session saved') && healthUi.sessionAria.includes('Session saved');
+    healthDetail.miniChecked = Boolean(miniState?.health?.checkedAt) && healthUi.miniChecked.startsWith('LAST CHECK · ');
+    healthDetail.errorVisible = healthUi.errorVisible && healthUi.errorText.startsWith('Why: ') && healthUi.errorTitle.length > 0 && healthUi.errorAria.startsWith('Health error: ');
+    healthDetail.errorChecked = Boolean(healthAgentState?.health?.checkedAt) && healthUi.errorChecked.startsWith('LAST CHECK · ');
+    healthDetail.errorStatus = ['misconfigured', 'unavailable'].includes(healthAgentState?.health?.status);
+  } finally {
+    if (healthProbe?.id) {
+      await fetch(new URL(`/api/agents/${encodeURIComponent(healthProbe.id)}`, url), { method: 'DELETE' }).catch(() => {});
+      await cdp.wait(`!document.querySelector('#agent-list').textContent.includes('Health Probe')`).catch(() => {});
+    }
+  }
+
   await cdp.evaluate(`(() => {
     document.querySelector('#message-input').value = '@Mini Fake approval mobile decision';
     document.querySelector('#composer').requestSubmit();
@@ -1582,8 +1863,22 @@ try {
     return {
       fitsViewport: bounds.left >= 0 && bounds.right <= innerWidth,
       listFits: document.querySelector('#directory-list').getBoundingClientRect().right <= innerWidth,
+      footerFits: [...document.querySelectorAll('#directory-dialog .dialog-actions button')].every((button) => {
+        const buttonBounds = button.getBoundingClientRect();
+        return buttonBounds.left >= 0 && buttonBounds.right <= innerWidth;
+      }),
       horizontalOverflow: document.documentElement.scrollWidth > innerWidth
     };
+  })()`);
+  pickerOpen.mobileFit = mobilePicker.footerFits;
+  purposeVisibility.headerMobile = await cdp.evaluate(`(() => {
+    const header = document.querySelector('.channel-header');
+    const title = document.querySelector('.channel-title');
+    const line = document.querySelector('#room-purpose-text');
+    const headerBox = header.getBoundingClientRect();
+    const titleBox = title.getBoundingClientRect();
+    const lineBox = line?.getBoundingClientRect();
+    return Boolean(line && line.textContent === ${JSON.stringify(armyPurpose)} && lineBox.width > 0 && lineBox.top >= headerBox.top - 0.5 && lineBox.bottom <= headerBox.bottom + 0.5 && titleBox.top >= headerBox.top - 0.5 && titleBox.bottom <= headerBox.bottom + 0.5 && header.scrollHeight <= header.clientHeight + 1);
   })()`);
   await cdp.screenshot("mobile-directory-picker");
   await cdp.evaluate(`document.querySelector('[data-directory-cancel]:not(.icon-button)').click()`);
@@ -1606,7 +1901,7 @@ try {
     composer: parseFloat(getComputedStyle(document.querySelector('#message-input')).fontSize),
     field: parseFloat(getComputedStyle(document.querySelector('#agent-name-input')).fontSize)
   })`);
-  const report = { url, desktop, attachmentUi, generated, supervision, directoryPicker, acpWorkspace, rootLookup, centralValidation, presetConversion, localFakeCentral, approvalDrafts, registered, disabled, removed, customAgent, roomScoped, roomReply, roomDrafts, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, taskUi, taskNavigation, delegatedInstruction, executionHistory, budgetUi, links, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTask, mobileTeam, mobileForm, mobilePicker, inputFont, runtimeExceptions: failures };
+  const report = { url, desktop, attachmentUi, generated, supervision, directoryPicker, acpWorkspace, rootLookup, centralValidation, presetConversion, localFakeCentral, approvalDrafts, registered, disabled, removed, customAgent, roomScoped, roomReply, roomDrafts, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, taskUi, taskNavigation, delegatedInstruction, executionHistory, systemRoles, delegationHint, disabledTeam, healthDetail, purposeVisibility, pickerOpen, budgetUi, links, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTask, mobileTeam, mobileForm, mobilePicker, inputFont, runtimeExceptions: failures };
   await writeFile(join(artifacts, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
   console.log(JSON.stringify(report, null, 2));
   if (desktop.rooms !== 1 || desktop.agents !== 2 || !desktop.railVisible || !desktop.inspectorVisible || desktop.horizontalOverflow || !desktop.replyVisible) throw new Error("Desktop acceptance failed");
@@ -1627,6 +1922,12 @@ try {
   if (!Object.values(taskNavigation).every(Boolean)) throw new Error(`Task navigation acceptance failed: ${JSON.stringify(taskNavigation)}`);
   if (!Object.values(delegatedInstruction).every(Boolean)) throw new Error(`Delegated instruction acceptance failed: ${JSON.stringify(delegatedInstruction)}`);
   if (!Object.values(executionHistory).every(Boolean)) throw new Error(`Execution history acceptance failed: ${JSON.stringify(executionHistory)}`);
+  if (!Object.values(systemRoles).every(Boolean)) throw new Error(`System role acceptance failed: ${JSON.stringify(systemRoles)}`);
+  if (!Object.values(delegationHint).every(Boolean)) throw new Error(`Delegation hint acceptance failed: ${JSON.stringify(delegationHint)}`);
+  if (!Object.values(disabledTeam).every(Boolean)) throw new Error(`Disabled team acceptance failed: ${JSON.stringify(disabledTeam)}`);
+  if (!Object.values(healthDetail).every(Boolean)) throw new Error(`Health detail acceptance failed: ${JSON.stringify(healthDetail)}`);
+  if (!Object.values(purposeVisibility).every(Boolean)) throw new Error(`Purpose visibility acceptance failed: ${JSON.stringify(purposeVisibility)}`);
+  if (!Object.values(pickerOpen).every(Boolean)) throw new Error(`Directory open acceptance failed: ${JSON.stringify(pickerOpen)}`);
   if (!budgetUi.usage || !budgetUi.exhausted || !budgetUi.warning || !budgetUi.rows || !budgetUi.synthesis || !budgetUi.fitsViewport || budgetUi.horizontalOverflow) throw new Error("Task budget acceptance failed");
   if (!drawer.inspectorOpen || !drawer.backdropVisible || drawer.horizontalOverflow) throw new Error("Mobile drawer acceptance failed");
   if (!mobile.railHidden || !mobile.inspectorClosed || !mobile.armySelected || !mobile.addressed || mobile.horizontalOverflow) throw new Error("Mobile acceptance failed");

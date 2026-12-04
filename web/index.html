@@ -45,6 +45,7 @@
         <div class="channel-title">
           <div class="eyebrow" id="room-eyebrow">GLOBAL ARMY ROOM</div>
           <h1><span id="room-name">Army</span> <span class="channel-hash" id="room-membership">/ all agents</span></h1>
+          <p class="channel-purpose" id="room-purpose-text"></p>
         </div>
         <button class="icon-button" id="edit-room-button" type="button" aria-label="Edit current room">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16-1 5 5-1L19 9l-4-4L4 16ZM13.5 6.5l4 4"/></svg>
@@ -94,6 +95,7 @@
           <button class="text-button" id="add-team-button" type="button">+ NEW</button>
         </div>
         <p class="teams-intro">Reusable groups. Mention a team to address its enabled room members.</p>
+        <p class="teams-hint" id="delegation-note">Delegate with <code>@delegate @AgentName: instruction</code> at the start of a line. Limits: depth <span id="delegation-depth">—</span>, fan-out <span id="delegation-fanout">—</span> accepted delegates per reply. Tasks are created only for team-origin requests.</p>
         <div class="team-list" id="team-list"></div>
       </div>
       <div class="proof-note">
@@ -115,7 +117,7 @@
       </header>
       <div class="dialog-body">
         <label class="field"><span>Room name</span><input id="room-name-input" maxlength="80" required placeholder="Lablooba launch"></label>
-        <label class="field"><span>Purpose</span><textarea id="room-purpose-input" maxlength="240" rows="2" placeholder="What should this team accomplish?"></textarea></label>
+        <label class="field"><span>Purpose</span><textarea id="room-purpose-input" maxlength="240" rows="2" placeholder="What is this room for?"></textarea></label>
         <fieldset class="members-field"><legend>Agent members</legend><div class="member-options" id="room-member-options"></div></fieldset>
       </div>
       <footer class="dialog-actions"><button class="button-danger" id="delete-room-button" type="button" hidden>Delete room</button><span class="action-spacer"></span><button class="button-secondary" type="button" data-dialog-close="room-dialog">Cancel</button><button class="button-primary" id="save-room-button" type="submit">Create room</button></footer>
@@ -203,6 +205,7 @@
       </div>
       <footer class="dialog-actions">
         <span class="action-spacer"></span>
+        <button class="button-secondary" id="directory-open" type="button" disabled>Open</button>
         <button class="button-secondary" type="button" data-directory-cancel>Cancel</button>
         <button class="button-primary" id="directory-use" type="button" disabled>Use this folder</button>
       </footer>
