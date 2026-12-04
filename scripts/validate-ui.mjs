@@ -290,6 +290,64 @@ try {
   }
   await cdp.screenshot("desktop-generated");
 
+  // F-06: an unrelated SSE refresh must reuse the cached blob URL instead of
+  // revoking it and refetching the generated thumbnail bytes.
+  const thumbnailProbe = await cdp.evaluate(`(() => {
+    const image = document.querySelector('img.generated-thumbnail');
+    const card = image?.closest('.generated-attachment');
+    return { attachmentId: card?.dataset.attachmentId ?? null, url: image?.src ?? '', loaded: image?.dataset.loaded === 'true' };
+  })()`);
+  if (!thumbnailProbe.attachmentId || !thumbnailProbe.url.startsWith('blob:') || !thumbnailProbe.loaded) {
+    throw new Error(`Generated thumbnail probe failed: ${JSON.stringify(thumbnailProbe)}`);
+  }
+  const thumbnailState = await (await fetch(new URL('/api/state', url))).json();
+  const thumbnailRoom = thumbnailState.rooms.find((room) => room.global) ?? thumbnailState.rooms[0];
+  await cdp.evaluate(`(() => {
+    const originalFetch = window.fetch;
+    const originalRevoke = URL.revokeObjectURL;
+    window.__thumbFetches = 0;
+    window.__thumbRevokes = 0;
+    window.__thumbImage = document.querySelector('img.generated-thumbnail');
+    window.__thumbUrl = window.__thumbImage?.src ?? '';
+    window.fetch = (input, init) => {
+      const raw = typeof input === 'string' ? input : input?.url ?? '';
+      if (new URL(raw, location.href).pathname === '/api/attachments/${thumbnailProbe.attachmentId}/content') window.__thumbFetches += 1;
+      return originalFetch.call(window, input, init);
+    };
+    URL.revokeObjectURL = (target) => { window.__thumbRevokes += 1; return originalRevoke.call(URL, target); };
+    window.__restoreThumbProbe = () => { window.fetch = originalFetch; URL.revokeObjectURL = originalRevoke; };
+  })()`);
+  let thumbnailStability = null;
+  let thumbnailFailure = null;
+  try {
+    const thumbnailPatch = await fetch(new URL(`/api/rooms/${encodeURIComponent(thumbnailRoom.id)}`, url), {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ purpose: 'Thumbnail refresh acceptance probe' }),
+    });
+    if (!thumbnailPatch.ok) throw new Error(`Thumbnail refresh probe failed: ${thumbnailPatch.status} ${await thumbnailPatch.text()}`);
+    await cdp.wait(`(() => {
+      const image = document.querySelector('img.generated-thumbnail');
+      return image && image !== window.__thumbImage && image.src.startsWith('blob:');
+    })()`);
+    thumbnailStability = await cdp.evaluate(`(() => {
+      const image = document.querySelector('img.generated-thumbnail');
+      const stable = {
+        rendered: Boolean(image?.isConnected) && image !== window.__thumbImage,
+        sameUrl: image?.src === window.__thumbUrl,
+        noRefetch: window.__thumbFetches === 0,
+        noRevoke: window.__thumbRevokes === 0
+      };
+      window.__restoreThumbProbe();
+      return stable;
+    })()`);
+  } catch (error) {
+    thumbnailFailure = error;
+  }
+  await cleanupAfter(thumbnailFailure, async () => {
+    await cdp.evaluate(`window.__restoreThumbProbe?.()`);
+  });
+
   const executionVisible = await cdp.evaluate(`[...document.querySelectorAll('.execution-card')].some((card) => card.dataset.status === 'completed')`);
   await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Mini Fake')).querySelector('.agent-test').click()`);
   await cdp.wait(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Mini Fake')).textContent.includes('AVAILABLE')`);
@@ -2317,13 +2375,14 @@ try {
     }
   });
 
-  const report = { url, desktop, attachmentUi, generated, supervision, directoryPicker, acpWorkspace, rootLookup, centralValidation, presetConversion, localFakeCentral, approvalDrafts, registered, disabled, removed, customAgent, roomScoped, roomReply, roomDrafts, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, taskUi, taskNavigation, delegatedInstruction, executionHistory, systemRoles, synthesisIds, labels, delegationHint, disabledTeam, disabledHealth, healthDetail, purposeVisibility, pickerOpen, budgetUi, links, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTask, mobileTeam, mobileForm, mobilePicker, inputFont, runtimeExceptions: failures };
+  const report = { url, desktop, attachmentUi, generated, thumbnailStability, supervision, directoryPicker, acpWorkspace, rootLookup, centralValidation, presetConversion, localFakeCentral, approvalDrafts, registered, disabled, removed, customAgent, roomScoped, roomReply, roomDrafts, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, taskUi, taskNavigation, delegatedInstruction, executionHistory, systemRoles, synthesisIds, labels, delegationHint, disabledTeam, disabledHealth, healthDetail, purposeVisibility, pickerOpen, budgetUi, links, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTask, mobileTeam, mobileForm, mobilePicker, inputFont, runtimeExceptions: failures };
   await writeFile(join(artifacts, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
   console.log(JSON.stringify(report, null, 2));
   const gateKeys = {
     systemRoles: ["mapped", "ids", "synthesis", "delegationWarning", "generic", "textPreserved", "noMessageKind"],
     synthesisIds: ["chips", "fullReachable", "noRawUuid", "taskCard", "labelChip", "jump"],
     labels: ["eyebrow", "stateLabel", "stateBrowse"],
+    thumbnailStability: ["rendered", "sameUrl", "noRefetch", "noRevoke"],
     delegationHint: ["note", "syntax", "depth", "fanout", "taskScope", "fits"],
     disabledTeam: ["addressDisabled", "editEnabled", "editOpens", "row", "noChip", "addressLabel", "purpose", "messageAdded", "noExecution", "toast", "duplicate", "duplicateNoMessage", "duplicateNoExecution"],
     disabledHealth: ["hidden", "enabledShown"],
@@ -2333,7 +2392,7 @@ try {
     taskNavigation: ["parentScoped", "parentDiagnostic", "openControls", "rootOpen", "childOpen", "openDiagnostic", "copySuccessToast", "copyTrace", "copyDiagnostic", "copyFailureToast", "copyFallback", "copyUnsupported", "copyRefreshed"],
     executionHistory: ["heightBound", "historyFrom", "historyChain", "historyDiagnostic", "retryProvenance", "retryAlreadyUsed", "interruptedLabel", "transitionError", "transitionDiagnostic", "notRetryable", "failedNotRetryable"],
   };
-  const gateGroups = { systemRoles, synthesisIds, labels, delegationHint, disabledTeam, disabledHealth, healthDetail, purposeVisibility, pickerOpen, taskNavigation, executionHistory };
+  const gateGroups = { systemRoles, synthesisIds, labels, thumbnailStability, delegationHint, disabledTeam, disabledHealth, healthDetail, purposeVisibility, pickerOpen, taskNavigation, executionHistory };
   for (const [name, keys] of Object.entries(gateKeys)) {
     const missing = keys.filter((key) => !Object.hasOwn(gateGroups[name], key));
     if (missing.length > 0) throw new Error(`Acceptance group ${name} is incomplete: missing ${missing.join(", ")}`);
@@ -2359,6 +2418,7 @@ try {
   if (!Object.values(systemRoles).every(Boolean)) throw new Error(`System role acceptance failed: ${JSON.stringify(systemRoles)}`);
   if (!Object.values(synthesisIds).every(Boolean)) throw new Error(`Synthesis identifier acceptance failed: ${JSON.stringify(synthesisIds)}`);
   if (!Object.values(labels).every(Boolean)) throw new Error(`Label acceptance failed: ${JSON.stringify(labels)}`);
+  if (!Object.values(thumbnailStability).every(Boolean)) throw new Error(`Thumbnail stability acceptance failed: ${JSON.stringify(thumbnailStability)}`);
   if (!Object.values(delegationHint).every(Boolean)) throw new Error(`Delegation hint acceptance failed: ${JSON.stringify(delegationHint)}`);
   if (!Object.values(disabledTeam).every(Boolean)) throw new Error(`Disabled team acceptance failed: ${JSON.stringify(disabledTeam)}`);
   if (!Object.values(disabledHealth).every(Boolean)) throw new Error(`Disabled agent health acceptance failed: ${JSON.stringify(disabledHealth)}`);

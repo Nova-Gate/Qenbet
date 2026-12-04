@@ -581,21 +581,37 @@ function executionCard(execution) {
   return card;
 }
 
-const generatedObjectUrls = new Set();
-function revokeGeneratedObjectUrls() {
-  for (const url of generatedObjectUrls) URL.revokeObjectURL(url);
-  generatedObjectUrls.clear();
+const generatedObjectUrls = new Map();
+function pruneGeneratedObjectUrls() {
+  const attachedIds = new Set((state.attachments ?? []).map((attachment) => attachment.id));
+  for (const [id, url] of generatedObjectUrls) {
+    if (attachedIds.has(id)) continue;
+    URL.revokeObjectURL(url);
+    generatedObjectUrls.delete(id);
+  }
 }
 
 function lazyGeneratedImage(image, attachment) {
+  const cached = generatedObjectUrls.get(attachment.id);
+  if (cached) {
+    image.dataset.loaded = "true";
+    image.src = cached;
+    return;
+  }
   const load = () => {
     if (image.dataset.loaded || !image.isConnected) return;
     image.dataset.loaded = "true";
     fetch(`/api/attachments/${encodeURIComponent(attachment.id)}/content`)
       .then(async (response) => {
         if (!response.ok) throw new Error("Thumbnail unavailable.");
-        const url = URL.createObjectURL(await response.blob());
-        generatedObjectUrls.add(url);
+        const blob = await response.blob();
+        const current = generatedObjectUrls.get(attachment.id);
+        if (current) {
+          image.src = current;
+          return;
+        }
+        const url = URL.createObjectURL(blob);
+        generatedObjectUrls.set(attachment.id, url);
         image.src = url;
       })
       .catch(() => { image.alt = `${attachment.name} (thumbnail unavailable)`; });
@@ -872,7 +888,7 @@ function restoreQuestionDrafts() {
 function renderMessages() {
   const nearBottom = messagesElement.scrollHeight - messagesElement.scrollTop - messagesElement.clientHeight < 160;
   harvestQuestionDrafts();
-  revokeGeneratedObjectUrls();
+  pruneGeneratedObjectUrls();
   messagesElement.replaceChildren();
   const visible = state.messages.filter((message) => message.roomId === currentRoomId);
   for (const message of visible) {
