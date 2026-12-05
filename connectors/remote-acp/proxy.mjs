@@ -11,7 +11,15 @@ const MAX_FILES = 4;
 const MAX_CHUNK_BYTES = 64 * 1024;
 const PULL_IDLE_MS = Number(process.env.QENBET_PULL_IDLE_MS ?? 15_000);
 const PULL_TOTAL_MS = Number(process.env.QENBET_PULL_TOTAL_MS ?? 120_000);
-const CONTROL_TIMEOUTS = { prepare: 10_000, pull: 150_000, cleanup: 10_000 };
+const CONTROL_TIMEOUTS = {
+  prepare: 10_000,
+  pull: 150_000,
+  cleanup: 10_000,
+  "qenbet/agents/list": 15_000,
+  "qenbet/agents/register": 15_000,
+  "qenbet/agents/unregister": 15_000,
+};
+const REGISTRATION_METHODS = new Set(["qenbet/agents/list", "qenbet/agents/register", "qenbet/agents/unregister"]);
 const MEDIA_TYPES = new Set(["text/plain", "text/markdown", "text/csv", "application/json", "application/pdf", "image/png", "image/jpeg"]);
 
 const args = process.argv.slice(2);
@@ -290,7 +298,11 @@ async function openControl() {
               return;
             }
             const features = Array.isArray(message.features) ? message.features.filter((feature) => typeof feature === "string") : [];
-            if (!features.includes("generated-files/1") && !features.includes("node-identity/1")) {
+            if (
+              !features.includes("generated-files/1")
+              && !features.includes("node-identity/1")
+              && !features.includes("agent-registration/1")
+            ) {
               connection.destroy();
               finish(null);
               return;
@@ -615,6 +627,31 @@ async function handleSideband(message) {
   if (method === "qenbet/node/describe") {
     try {
       controlReply(id, { result: await describeNode() });
+    } catch (error) {
+      controlReply(id, controlFailure(error));
+    }
+    return;
+  }
+  // Self-service registration is feature-gated. An older node must receive no
+  // unknown method at all: the proxy answers with a string-coded unsupported
+  // error locally and writes nothing on the node.
+  if (REGISTRATION_METHODS.has(method)) {
+    if (controlError) {
+      controlReply(id, controlFailure(controlError));
+      return;
+    }
+    if (controlUnsupported || !controlFeatures.has("agent-registration/1")) {
+      controlReply(id, {
+        error: {
+          code: "NODE_FEATURE_UNSUPPORTED",
+          message: `The node does not support agent registration (agent-registration/1); ${method} was not sent.`,
+        },
+      });
+      return;
+    }
+    try {
+      const result = await controlRequest(method, params);
+      controlReply(id, { result });
     } catch (error) {
       controlReply(id, controlFailure(error));
     }

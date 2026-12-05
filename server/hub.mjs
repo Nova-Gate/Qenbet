@@ -1,7 +1,7 @@
-import { copyFile, cp, lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { access, copyFile, cp, link, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { constants as FS_CONSTANTS } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { randomUUID } from "node:crypto";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { randomBytes, randomUUID } from "node:crypto";
 import { AgentRuntime } from "./agent-runtime.mjs";
 import { acpAttachmentBlock, allowedAttachmentTypes, AttachmentStore, attachmentMediaType, attachmentName, deliverAttachmentToWorkspace, isPreviewableMediaType, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE, needsWorkspaceDelivery, publicAttachment, workspaceDeliveryText } from "./attachments.mjs";
 import { collectGeneratedFiles, prepareManagedOutbox, sweepGeneratedStaleRoot } from "./generated-files.mjs";
@@ -74,6 +74,48 @@ function looksLikeCredentialFlag(argument) {
 }
 const problem = (message, status = 400) => Object.assign(new Error(message), { status });
 const clean = (value, fallback = "") => typeof value === "string" ? value.trim() : fallback;
+const GENERATED_CONFIG_MARKER = "qenbet-hub/1";
+const GENERATED_NODE_AGENT_ID = /^a[0-9a-f]{32}$/;
+const REGISTRATION_TITLE_LIMIT = 120;
+const CONTROL_STATUS = {
+  NODE_FEATURE_UNSUPPORTED: 501,
+  REGISTRATION_DISABLED: 501,
+  REGISTRATION_INVALID: 400,
+  REGISTRATION_FAILED: 502,
+  REGISTRATION_IO: 500,
+  REGISTRATION_BUSY: 503,
+  REGISTRATION_TIMEOUT: 504,
+  REGISTRATION_ROLLED_BACK: 400,
+  ROLLBACK_FAILED: 500,
+  BOOTSTRAP_UNAVAILABLE: 409,
+  BOOTSTRAP_INVALID: 409,
+  GENERATED_CONFIG_IO: 500,
+  GENERATED_CONFIG_EXISTS: 500,
+  AGENT_NAME_TAKEN: 409,
+  AGENT_EXISTS: 409,
+  AGENT_STATIC: 409,
+  AGENT_UNKNOWN: 409,
+  AGENT_REMOVED: 409,
+  AGENT_LIMIT: 409,
+  AGENT_BUSY: 409,
+  SOURCE_UNAVAILABLE: 409,
+  NODE_UNREACHABLE: 502,
+};
+const controlProblem = (message, code, status = CONTROL_STATUS[code] ?? 502, details = undefined) => {
+  const error = problem(message, status);
+  error.code = code;
+  if (details) error.details = details;
+  return error;
+};
+const registrationTitleIssue = (value) => {
+  if (typeof value !== "string" || !value) return "Agent title is required.";
+  if (value !== value.trim()) return "Agent title must not have leading or trailing whitespace.";
+  if (value.length > REGISTRATION_TITLE_LIMIT) return `Agent title must be at most ${REGISTRATION_TITLE_LIMIT} characters.`;
+  if (/[\u0000-\u001F\u007F\u2028\u2029]/.test(value)) return "Agent title must be one line without control characters.";
+  return null;
+};
+const nodeLooksUnreachable = (error) => /ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EHOSTUNREACH|could not connect|timed out|no handshake response/i.test(String(error?.message ?? ""))
+  || ["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "ENOTFOUND", "EHOSTUNREACH"].includes(error?.code);
 const MAX_WARNING_ENTRIES = 20;
 const MAX_WARNING_PATH = 120;
 const MAX_WARNING_REASON = 200;
@@ -759,6 +801,366 @@ export class Hub {
     return true;
   }
 
+  // ---- Self-service node agents -------------------------------------------
+  // A registration is two records: the node's identity file and the Hub's
+  // agent definition with a generated connector config. The node bearer token
+  // stays the only authority; the Hub never supplies a command, arguments,
+  // environment, workspace, or state path. The generated config lives beside
+  // the operator's existing bootstrap connector config, never in a directory
+  // derived from the raw node ID.
+
+  async bootstrapForNode(nodeId, { excludeAgentId = null } = {}) {
+    this.node(nodeId);
+    const candidates = this.state.agentDefinitions.filter((agent) => agent.nodeId === nodeId
+      && agent.transport === "remote-acp"
+      && typeof agent.config === "string"
+      && agent.config
+      && agent.id !== excludeAgentId);
+    const ordered = [
+      ...candidates.filter((agent) => agent.enabled !== false),
+      ...candidates.filter((agent) => agent.enabled === false),
+    ];
+    if (!ordered.length) {
+      throw controlProblem(`Node "${nodeId}" has no remote ACP agent to use as a connection source. Add one manually first.`, "BOOTSTRAP_UNAVAILABLE", 409);
+    }
+    const failures = [];
+    for (const agent of ordered) {
+      const configPath = resolve(this.root, agent.config);
+      let config;
+      try {
+        config = JSON.parse(await readFile(configPath, "utf8"));
+      } catch (error) {
+        failures.push(`${agent.name}: ${error.code === "ENOENT" ? "connector config does not exist" : "connector config is not readable JSON"}`);
+        continue;
+      }
+      if (!config || typeof config !== "object" || Array.isArray(config)) {
+        failures.push(`${agent.name}: connector config must be a JSON object`);
+        continue;
+      }
+      if (typeof config.host !== "string" || !config.host || config.host !== config.host.trim()
+        || /[\u0000-\u001F\u007F]/.test(config.host)
+        || !Number.isInteger(config.port) || config.port < 1 || config.port > 65_535) {
+        failures.push(`${agent.name}: connector config must declare host and port (an endpoints-only bootstrap is not supported for registration)`);
+        continue;
+      }
+      if (typeof config.tokenFile !== "string" || !config.tokenFile || config.tokenFile.includes("\u0000")) {
+        failures.push(`${agent.name}: connector config must declare tokenFile`);
+        continue;
+      }
+      const tokenFile = resolve(dirname(configPath), "..", config.tokenFile);
+      try {
+        await access(tokenFile, FS_CONSTANTS.R_OK);
+      } catch {
+        failures.push(`${agent.name}: token file is not readable`);
+        continue;
+      }
+      return {
+        agent,
+        config,
+        configPath,
+        configDir: dirname(configPath),
+        tokenFile,
+        nodeAgentId: typeof config.agentId === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(config.agentId) ? config.agentId : null,
+      };
+    }
+    throw controlProblem(`Node "${nodeId}" has no usable remote ACP connection source for self-service registration: ${failures.join("; ")}.`, "BOOTSTRAP_INVALID", 409);
+  }
+
+  async listNodeAgents(nodeId) {
+    this.node(nodeId);
+    const base = {
+      nodeId,
+      reachable: false,
+      supported: false,
+      registrationEnabled: false,
+      maxAgents: null,
+      sources: [],
+      agents: [],
+      bootstrapAgentId: null,
+      error: null,
+    };
+    let bootstrap;
+    try {
+      bootstrap = await this.bootstrapForNode(nodeId);
+    } catch (error) {
+      return { ...base, error: { code: error.code ?? "BOOTSTRAP_UNAVAILABLE", message: error.message } };
+    }
+    base.bootstrapAgentId = bootstrap.nodeAgentId;
+    let result;
+    try {
+      result = await this.runtime.controlRequest(bootstrap.agent.id, "qenbet/agents/list", {}, 20_000);
+    } catch (error) {
+      if (error.code === "NODE_FEATURE_UNSUPPORTED" || error.code === "REGISTRATION_DISABLED") {
+        return { ...base, reachable: true, error: { code: error.code, message: error.message } };
+      }
+      if (nodeLooksUnreachable(error)) {
+        return {
+          ...base,
+          error: { code: "NODE_UNREACHABLE", message: `Node "${nodeId}" is unreachable. Check that it is running and retry.` },
+        };
+      }
+      return {
+        ...base,
+        reachable: true,
+        error: { code: typeof error.code === "string" ? error.code : "NODE_CONTROL_FAILED", message: redactError(error.message) },
+      };
+    }
+    if (!result || result.supported === false) {
+      return {
+        ...base,
+        reachable: true,
+        error: {
+          code: "NODE_FEATURE_UNSUPPORTED",
+          message: "This node's software does not support self-service registration; upgrade the node or add an agent manually.",
+        },
+      };
+    }
+    return {
+      ...base,
+      reachable: true,
+      supported: true,
+      registrationEnabled: true,
+      maxAgents: Number.isInteger(result.maxAgents) ? result.maxAgents : null,
+      sources: Array.isArray(result.sources) ? result.sources.filter((source) => typeof source === "string") : [],
+      agents: Array.isArray(result.agents) ? result.agents : [],
+    };
+  }
+
+  async prepareGeneratedDir(configDir) {
+    let base;
+    try {
+      base = await realpath(configDir);
+    } catch {
+      throw controlProblem("The connector config directory is not accessible.", "BOOTSTRAP_INVALID", 409);
+    }
+    const directory = join(base, "generated");
+    const existing = await lstat(directory).catch((error) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (existing?.isSymbolicLink()) {
+      throw controlProblem("The generated config directory must not be a symbolic link.", "GENERATED_CONFIG_IO", 500);
+    }
+    if (existing && !existing.isDirectory()) {
+      throw controlProblem("The generated config path is not a directory.", "GENERATED_CONFIG_IO", 500);
+    }
+    if (!existing) {
+      try {
+        await mkdir(directory, { mode: 0o700 });
+      } catch (error) {
+        throw controlProblem(`The generated config directory could not be created (${error.code ?? "error"}).`, "GENERATED_CONFIG_IO", 500);
+      }
+    }
+    const real = await realpath(directory);
+    if (real !== directory) {
+      throw controlProblem("The generated config directory must resolve directly beside the bootstrap config.", "GENERATED_CONFIG_IO", 500);
+    }
+    return real;
+  }
+
+  async writeGeneratedConfig(path, value) {
+    const temporary = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`);
+    let handle;
+    try {
+      handle = await open(temporary, "wx", 0o600);
+      await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`);
+      await handle.sync();
+    } catch (error) {
+      throw controlProblem(`The generated connector config could not be written (${error.code ?? "error"}).`, "GENERATED_CONFIG_IO", 500);
+    } finally {
+      await handle?.close().catch(() => {});
+    }
+    try {
+      await link(temporary, path);
+    } catch (error) {
+      if (error.code === "EEXIST") {
+        throw controlProblem("A generated connector config already exists for the allocated agent ID.", "GENERATED_CONFIG_EXISTS", 500);
+      }
+      throw controlProblem(`The generated connector config could not be published (${error.code ?? "error"}).`, "GENERATED_CONFIG_IO", 500);
+    } finally {
+      await rm(temporary, { force: true }).catch(() => {});
+    }
+  }
+
+  storableConfigPath(path) {
+    const stored = relative(this.root, path);
+    return stored && !stored.startsWith("..") && !isAbsolute(stored) ? stored : path;
+  }
+
+  async rollbackNodeRegistration(bootstrap, nodeAgentId, finalPath) {
+    let node = false;
+    let config = false;
+    try {
+      await this.runtime.controlRequest(bootstrap.agent.id, "qenbet/agents/unregister", { agentId: nodeAgentId }, 10_000);
+      node = true;
+    } catch (error) {
+      if (error.code === "AGENT_UNKNOWN") node = true;
+    }
+    if (node) {
+      try {
+        await rm(finalPath, { force: true });
+        config = true;
+      } catch {
+        config = false;
+      }
+    }
+    return { node, config };
+  }
+
+  async registerNodeAgent(nodeId, input) {
+    this.node(nodeId);
+    if (!input || typeof input !== "object" || Array.isArray(input)) throw problem("A registration body is required.");
+    const name = clean(input.name);
+    if (!name) throw problem("Agent name is required.");
+    if (name.length > 60) throw problem("Agent name must be at most 60 characters.");
+    if (/[\u0000-\u001F\u007F]/.test(name)) throw problem("Agent name must be a single line.");
+    if (this.state.agentDefinitions.some((agent) => agent.name.toLowerCase() === name.toLowerCase())) {
+      throw controlProblem("An agent with that name already exists.", "AGENT_NAME_TAKEN", 409);
+    }
+    const title = input.title === undefined ? name : clean(input.title);
+    const titleIssue = registrationTitleIssue(title);
+    if (titleIssue) throw controlProblem(titleIssue, "REGISTRATION_INVALID", 400);
+    if (input.sourceAgentId !== undefined && typeof input.sourceAgentId !== "string") {
+      throw controlProblem("sourceAgentId must be text.", "REGISTRATION_INVALID", 400);
+    }
+
+    const listing = await this.listNodeAgents(nodeId);
+    if (!listing.supported) {
+      const code = listing.error?.code ?? "NODE_FEATURE_UNSUPPORTED";
+      throw controlProblem(listing.error?.message ?? "This node does not support self-service registration.", code);
+    }
+    const sources = new Set(listing.sources);
+    const staticAgents = new Map(listing.agents.filter((agent) => agent?.managed === false).map((agent) => [agent.agentId, agent]));
+    const requestedSource = input.sourceAgentId === undefined ? null : clean(input.sourceAgentId);
+    let sourceAgentId = requestedSource;
+    if (sourceAgentId) {
+      if (!sources.has(sourceAgentId) || !staticAgents.has(sourceAgentId)) {
+        throw controlProblem(`The source agent "${sourceAgentId}" is not an available static source on node "${nodeId}".`, "SOURCE_UNAVAILABLE", 409);
+      }
+    } else {
+      const preferred = [listing.bootstrapAgentId, ...listing.sources]
+        .find((candidate) => candidate && sources.has(candidate) && staticAgents.get(candidate)?.available !== false);
+      if (!preferred) {
+        throw controlProblem(`Node "${nodeId}" exposes no available source agent for registration.`, "SOURCE_UNAVAILABLE", 409);
+      }
+      sourceAgentId = preferred;
+    }
+
+    const bootstrap = await this.bootstrapForNode(nodeId);
+    const generatedDir = await this.prepareGeneratedDir(bootstrap.configDir);
+
+    let lastError = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const nodeAgentId = `a${randomBytes(16).toString("hex")}`;
+      const finalPath = join(generatedDir, `${nodeAgentId}.json`);
+      const generated = {
+        agentId: nodeAgentId,
+        host: bootstrap.config.host,
+        port: bootstrap.config.port,
+        tokenFile: bootstrap.tokenFile,
+        generatedBy: GENERATED_CONFIG_MARKER,
+        nodeId,
+        createdAt: new Date().toISOString(),
+      };
+      const storedConfig = this.storableConfigPath(finalPath);
+      await this.writeGeneratedConfig(finalPath, generated);
+
+      let nodeAgent;
+      try {
+        const result = await this.runtime.controlRequest(bootstrap.agent.id, "qenbet/agents/register", { agentId: nodeAgentId, title, sourceAgentId }, 20_000);
+        if (!result || result.supported === false) {
+          await rm(finalPath, { force: true }).catch(() => {});
+          throw controlProblem("The node reported that agent registration is unsupported.", "NODE_FEATURE_UNSUPPORTED", 501);
+        }
+        if (!result.agent || result.agent.agentId !== nodeAgentId) {
+          await rm(finalPath, { force: true }).catch(() => {});
+          throw controlProblem("The node returned an invalid registration result.", "REGISTRATION_INVALID", 502);
+        }
+        nodeAgent = { ...result.agent, created: result.created !== false };
+      } catch (error) {
+        const timedOut = error.code === "REGISTRATION_TIMEOUT" || /timed out/i.test(String(error.message ?? ""));
+        if (timedOut) {
+          // The node may have created the identity before its reply was lost.
+          // Reconcile with the shared store before declaring failure.
+          let confirmed = null;
+          try {
+            const listed = await this.runtime.controlRequest(bootstrap.agent.id, "qenbet/agents/list", {}, 5_000);
+            confirmed = listed?.agents?.find((candidate) => candidate?.agentId === nodeAgentId) ?? null;
+          } catch {
+            confirmed = null;
+          }
+          if (confirmed) {
+            nodeAgent = { ...confirmed, created: false };
+          } else {
+            await rm(finalPath, { force: true }).catch(() => {});
+            throw controlProblem(
+              `The node did not confirm the registration of ${nodeAgentId}. The node may have created it after the timeout; check the node's registration store before retrying. No Hub agent was created.`,
+              "REGISTRATION_TIMEOUT",
+              504,
+              { nodeAgentId },
+            );
+          }
+        } else {
+          await rm(finalPath, { force: true }).catch(() => {});
+          lastError = error;
+          if ((error.code === "AGENT_EXISTS" || error.code === "AGENT_REMOVED") && attempt === 0) continue;
+          throw controlProblem(error.message, error.code ?? "REGISTRATION_FAILED");
+        }
+      }
+
+      if (!nodeAgent) {
+        if (lastError) throw controlProblem(lastError.message, lastError.code ?? "REGISTRATION_FAILED");
+        throw controlProblem("The node did not return a registration result.", "REGISTRATION_INVALID", 502);
+      }
+
+      let agent;
+      try {
+        agent = await this.createAgent({ name, nodeId, transport: "remote-acp", config: storedConfig, enabled: true });
+      } catch (createError) {
+        const rollback = await this.rollbackNodeRegistration(bootstrap, nodeAgentId, finalPath);
+        const complete = rollback.node && rollback.config;
+        const suffix = complete
+          ? " The node registration was rolled back and no agent was created."
+          : ` Rollback was incomplete; node agent ${nodeAgentId} may still be registered. Remove it manually.`;
+        throw controlProblem(
+          `${createError.message}${suffix}`,
+          complete ? "REGISTRATION_ROLLED_BACK" : "ROLLBACK_FAILED",
+          complete ? (createError.status ?? 400) : 500,
+          { nodeAgentId, rollback },
+        );
+      }
+      return {
+        agent,
+        nodeAgent: {
+          agentId: nodeAgent.agentId,
+          title: nodeAgent.title,
+          sourceAgentId: nodeAgent.sourceAgentId,
+          createdAt: nodeAgent.createdAt,
+          created: nodeAgent.created !== false,
+        },
+        config: storedConfig,
+      };
+    }
+    throw controlProblem(lastError?.message ?? "The registration could not be completed.", lastError?.code ?? "REGISTRATION_FAILED");
+  }
+
+  async generatedNodeAgent(agent) {
+    if (!agent || agent.transport !== "remote-acp" || typeof agent.config !== "string" || !agent.config) return null;
+    const configPath = resolve(this.root, agent.config);
+    try {
+      const config = JSON.parse(await readFile(configPath, "utf8"));
+      if (config?.generatedBy === GENERATED_CONFIG_MARKER
+        && config.nodeId === agent.nodeId
+        && typeof config.agentId === "string"
+        && GENERATED_NODE_AGENT_ID.test(config.agentId)) {
+        return { configPath, nodeAgentId: config.agentId };
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
   team(teamId) {
     const team = this.state.teams.find((candidate) => candidate.id === teamId);
     if (!team) throw problem("Team not found.", 404);
@@ -1387,13 +1789,42 @@ export class Hub {
     return agent;
   }
 
-  async removeAgent(agentId) {
+  async removeAgent(agentId, { force = false } = {}) {
     const index = this.state.agentDefinitions.findIndex((agent) => agent.id === agentId);
     if (index < 0) throw problem("Agent not found.", 404);
+    const definition = this.state.agentDefinitions[index];
     if (this.state.executions.some((execution) => execution.agentId === agentId && ["queued", "running", "waiting"].includes(execution.status))) {
       throw problem("Stop active work before removing this agent.", 409);
     }
-    await this.runtime.stopAgent(agentId);
+    const generated = await this.generatedNodeAgent(definition);
+    let revocation = null;
+    if (generated) {
+      // The node refuses to unregister while this process still holds an ACP
+      // connection. Stop it first, then unregister through another remote ACP
+      // agent on the same node; the target's own config would recreate the
+      // connection and be refused as busy.
+      await this.runtime.stopAgent(agentId);
+      try {
+        const bootstrap = await this.bootstrapForNode(definition.nodeId, { excludeAgentId: agentId });
+        await this.runtime.controlRequest(bootstrap.agent.id, "qenbet/agents/unregister", { agentId: generated.nodeAgentId }, 20_000);
+        revocation = "confirmed";
+      } catch (error) {
+        if (error.code === "AGENT_STATIC" || error.code === "AGENT_UNKNOWN") {
+          revocation = "not-managed";
+        } else if (force) {
+          revocation = "unconfirmed";
+        } else {
+          throw controlProblem(
+            `The node could not unregister agent ${generated.nodeAgentId}: ${error.message} The agent was not removed; retry when the node is reachable, or force removal to leave the node registration active.`,
+            "REVOCATION_UNCONFIRMED",
+            error.code === "AGENT_BUSY" ? 409 : 502,
+            { nodeAgentId: generated.nodeAgentId },
+          );
+        }
+      }
+    } else {
+      await this.runtime.stopAgent(agentId);
+    }
     this.state.agentDefinitions.splice(index, 1);
     this.state.agents = this.state.agents.filter((agent) => agent.id !== agentId);
     for (const room of this.state.rooms) room.agentIds = room.agentIds.filter((id) => id !== agentId);
@@ -1406,8 +1837,15 @@ export class Hub {
       }
     }
     await this.save();
+    // A confirmed or never-managed node identity is cleaned up; an unconfirmed
+    // one stays on disk for reconciliation and is never silently re-used.
+    if (generated && (revocation === "confirmed" || revocation === "not-managed")) {
+      await rm(generated.configPath, { force: true }).catch((error) => {
+        console.error(`Generated connector config could not be removed: ${redactError(error.message)}`);
+      });
+    }
     this.emit("change");
-    return { removed: agentId };
+    return { removed: agentId, ...(revocation ? { revocation } : {}) };
   }
 
   async testAgent(agentId) {

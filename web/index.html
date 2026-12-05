@@ -264,6 +264,29 @@
     </form>
   </dialog>
 
+  <dialog class="management-dialog node-agent-dialog" id="node-agent-dialog" aria-labelledby="node-agent-dialog-title">
+    <form id="node-agent-form">
+      <header class="dialog-header">
+        <div><div class="eyebrow">SELF-SERVICE REGISTRATION</div><h2 id="node-agent-dialog-title">New agent on this node</h2></div>
+        <button class="icon-button" type="button" data-dialog-close="node-agent-dialog" aria-label="Close registration dialog">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </header>
+      <div class="dialog-body">
+        <p class="field-hint" id="node-agent-node"></p>
+        <p class="field-hint node-agent-status" id="node-agent-status" role="status" aria-live="polite">Checking node capability…</p>
+        <label class="field"><span>Agent name</span><input id="node-agent-name" maxlength="60" required placeholder="Dell Research"></label>
+        <p class="field-hint">The node resolves the approved program from its own configured source agent. The Hub never supplies a command or filesystem path.</p>
+      </div>
+      <footer class="dialog-actions">
+        <button class="button-secondary" id="node-agent-retry" type="button" hidden>Retry</button>
+        <span class="action-spacer"></span>
+        <button class="button-secondary" type="button" data-dialog-close="node-agent-dialog">Cancel</button>
+        <button class="button-primary" id="node-agent-submit" type="submit" disabled>Register agent</button>
+      </footer>
+    </form>
+  </dialog>
+
   <div class="toast" id="toast" role="alert" hidden></div>
   <script src="/app.js" type="module"></script>
 </body>

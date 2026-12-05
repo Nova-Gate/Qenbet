@@ -247,6 +247,13 @@ const server = http.createServer(async (request, response) => {
     if (url.pathname === "/api/nodes" && request.method === "POST") {
       return json(response, 201, await hub.createNode(await body(request)));
     }
+    const nodeAgentsMatch = url.pathname.match(/^\/api\/nodes\/([^/]+)\/agents$/);
+    if (nodeAgentsMatch && request.method === "GET") {
+      return json(response, 200, await hub.listNodeAgents(decodePathSegment(nodeAgentsMatch[1])));
+    }
+    if (nodeAgentsMatch && request.method === "POST") {
+      return json(response, 201, await hub.registerNodeAgent(decodePathSegment(nodeAgentsMatch[1]), await body(request)));
+    }
     const nodeMatch = url.pathname.match(/^\/api\/nodes\/([^/]+)$/);
     if (nodeMatch && request.method === "PATCH") {
       return json(response, 200, await hub.updateNode(decodePathSegment(nodeMatch[1]), await body(request)));
@@ -294,7 +301,7 @@ const server = http.createServer(async (request, response) => {
       return json(response, 200, await hub.updateAgent(decodeURIComponent(agentMatch[1]), await body(request)));
     }
     if (agentMatch && request.method === "DELETE") {
-      return json(response, 200, await hub.removeAgent(decodeURIComponent(agentMatch[1])));
+      return json(response, 200, await hub.removeAgent(decodeURIComponent(agentMatch[1]), { force: url.searchParams.get("force") === "1" }));
     }
     if (url.pathname === "/api/events" && request.method === "GET") {
       response.writeHead(200, {
@@ -324,7 +331,10 @@ const server = http.createServer(async (request, response) => {
     });
     response.end(content);
   } catch (error) {
-    json(response, error.status ?? (error.code === "ENOENT" ? 404 : 500), { error: redactError(error.message) });
+    const payload = { error: redactError(error.message) };
+    if (typeof error.code === "string") payload.code = error.code;
+    if (error.details && typeof error.details === "object" && !Array.isArray(error.details)) Object.assign(payload, error.details);
+    json(response, error.status ?? (error.code === "ENOENT" ? 404 : 500), payload);
   }
 });
 server.listen(port, host, () => {

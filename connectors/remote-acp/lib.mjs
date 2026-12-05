@@ -1,10 +1,13 @@
 import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { timingSafeEqual } from "node:crypto";
 
 const CONTROL_CHARS = /[\u0000-\u001F\u007F]/;
-const SAFE_AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+export const SAFE_AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const MAX_AGENT_ENDPOINTS = 8;
+export const AGENT_TITLE_MAX = 120;
+const REGISTRATION_VERSION = 1;
+const MAX_REGISTRATION_AGENTS = 32;
 
 const ipv6Groups = (input) => {
   let text = input;
@@ -56,6 +59,51 @@ export function isUnspecifiedBindHost(input) {
     && groups[7] === 0;
 }
 
+// Path containment over already-canonical absolute paths. Equality counts as
+// inside so a root cannot be reused as its own registration directory.
+export function isPathInside(child, parent) {
+  if (typeof child !== "string" || typeof parent !== "string" || !child || !parent) return false;
+  if (child === parent) return true;
+  return child.startsWith(parent.endsWith(sep) ? parent : `${parent}${sep}`);
+}
+
+// Titles travel to the Hub and into logs. A dynamic title is strictly one
+// line and bounded; U+2028/U+2029 are line separators even though they are not
+// C0 controls.
+export function registrationTitleIssue(value) {
+  if (typeof value !== "string" || !value) return "title is required.";
+  if (value.trim() !== value) return "title must not have leading or trailing whitespace.";
+  if (value.length > AGENT_TITLE_MAX) return `title must be at most ${AGENT_TITLE_MAX} characters.`;
+  if (/[\u0000-\u001F\u007F\u2028\u2029]/.test(value)) return "title must be one line without control characters.";
+  return null;
+}
+
+// A registration file is an identity record only: it never carries a command,
+// argument list, environment, workspace, state path, or token. The command is
+// resolved by reference from the static source agent at connection time.
+export function parseRegistrationRecord(value, { nodeId } = {}) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Registration record must be a JSON object.");
+  if (value.version !== REGISTRATION_VERSION) throw new Error("Registration record version is unsupported.");
+  if (typeof value.nodeId !== "string" || value.nodeId !== nodeId) throw new Error("Registration record belongs to another node.");
+  if (typeof value.agentId !== "string" || !SAFE_AGENT_ID.test(value.agentId)) throw new Error("Registration record agent ID is invalid.");
+  const titleIssue = registrationTitleIssue(value.title);
+  if (titleIssue) throw new Error(`Registration record ${titleIssue}`);
+  if (typeof value.sourceAgentId !== "string" || !SAFE_AGENT_ID.test(value.sourceAgentId)) {
+    throw new Error("Registration record source agent ID is invalid.");
+  }
+  if (typeof value.createdAt !== "string" || value.createdAt.length > 40 || CONTROL_CHARS.test(value.createdAt) || Number.isNaN(Date.parse(value.createdAt))) {
+    throw new Error("Registration record createdAt must be an ISO timestamp.");
+  }
+  return {
+    version: REGISTRATION_VERSION,
+    nodeId: value.nodeId,
+    agentId: value.agentId,
+    title: value.title,
+    sourceAgentId: value.sourceAgentId,
+    createdAt: value.createdAt,
+  };
+}
+
 // The node config is trusted operator input, but a copied or malformed file
 // must fail at startup instead of pointing a harness at an unsafe directory or
 // exposing an unauthenticated listener. Identity, bind, roots, and agent IDs
@@ -85,6 +133,29 @@ export function validateNodeConfig(config) {
   }
   if (config.control !== undefined && typeof config.control !== "boolean") fail("control must be true or false.");
   if (config.allowWildcardBind !== undefined && typeof config.allowWildcardBind !== "boolean") fail("allowWildcardBind must be true or false.");
+  if (config.registration !== undefined) {
+    const registration = config.registration;
+    if (!registration || typeof registration !== "object" || Array.isArray(registration)) fail("registration must be an object.");
+    if (typeof registration.root !== "string" || !registration.root || registration.root.includes("\u0000")) {
+      fail("registration.root must be a non-empty path.");
+    }
+    if (!Array.isArray(registration.sources)) fail("registration.sources must be an array of static agent IDs.");
+    const sources = new Set();
+    for (const [index, source] of registration.sources.entries()) {
+      if (typeof source !== "string" || !SAFE_AGENT_ID.test(source)) {
+        fail(`registration.sources[${index}] must be a safe static agent ID.`);
+      }
+      if (sources.has(source)) fail(`registration.sources[${index}] duplicates ${source}.`);
+      sources.add(source);
+    }
+    if (registration.maxAgents !== undefined) {
+      // The cap is optional: an absent maxAgents means unlimited. A configured
+      // cap is a small operator-set bound, never a client-supplied value.
+      if (!Number.isInteger(registration.maxAgents) || registration.maxAgents < 1 || registration.maxAgents > MAX_REGISTRATION_AGENTS) {
+        fail(`registration.maxAgents must be an integer between 1 and ${MAX_REGISTRATION_AGENTS}.`);
+      }
+    }
+  }
   if (!Array.isArray(config.agents) || !config.agents.length) fail("agents must be a non-empty array.");
   const seen = new Set();
   for (const [index, agent] of config.agents.entries()) {

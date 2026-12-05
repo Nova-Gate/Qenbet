@@ -267,16 +267,17 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .nodes-intro { color: var(--muted); font-size: 12px; line-height: 1.5; margin: 0 0 10px; }
 .nodes-warning { margin: 0 0 10px; padding: 8px 10px; border: 1px solid var(--navy); border-radius: 10px; background: var(--pink); color: var(--navy); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
 .node-list { display: grid; }
-.node-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px; border-top: 1px solid var(--line); }
+.node-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 4px; border-top: 1px solid var(--line); }
 .node-identity { min-width: 0; border: 0; background: transparent; text-align: left; padding: 12px 0; display: block; }
 .node-identity:hover .node-name { text-decoration: underline; text-decoration-color: var(--pink); text-decoration-thickness: 3px; }
 .node-name { display: block; font-weight: 750; margin-bottom: 3px; overflow-wrap: anywhere; }
 .node-meta { display: block; color: var(--muted); font-family: var(--mono); font-size: 9px; line-height: 1.5; overflow-wrap: anywhere; }
 .node-verified { display: inline-block; margin-top: 3px; color: var(--muted); font-family: var(--mono); font-size: 8px; line-height: 1.5; letter-spacing: .03em; overflow-wrap: anywhere; }
 .node-verified.is-stale { color: var(--navy); background: var(--pink); border-radius: 3px; padding: 0 4px; }
-.node-edit { width: 30px; height: 30px; border: 0; background: transparent; border-radius: 50%; display: grid; place-items: center; }
-.node-edit:hover { background: var(--yellow); }
+.node-edit, .node-add { width: 30px; height: 30px; border: 0; background: transparent; border-radius: 50%; display: grid; place-items: center; }
+.node-edit:hover, .node-add:hover { background: var(--yellow); }
 .node-edit svg { width: 14px; height: 14px; }
+.node-add svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
 .node-empty, .node-error { display: grid; gap: 6px; border-top: 1px solid var(--line); padding: 12px 0; color: var(--muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .node-error { color: var(--navy); }
 .node-error strong { font-family: var(--mono); font-size: 10px; letter-spacing: .08em; }

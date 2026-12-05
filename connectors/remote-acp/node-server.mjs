@@ -1,8 +1,9 @@
 import net from "node:net";
 import { spawn } from "node:child_process";
 import { hostname } from "node:os";
-import { join } from "node:path";
+import { realpath } from "node:fs/promises";
 import { readConfig, readToken, tokensEqual, jsonLine, validateNodeConfig, resolveNodeRoot, ensureContainedDir, isUnspecifiedBindHost } from "./lib.mjs";
+import { createRegistrationStore } from "./registration-store.mjs";
 import { cleanupNodeOutbox, inspectNodeOutbox, prepareNodeOutbox, streamNodeSource } from "./outbox.mjs";
 
 const MAX_CONTROL_FRAME = 256 * 1024;
@@ -17,9 +18,41 @@ if (configIndex < 0 || !args[configIndex + 1]) {
 const config = await readConfig(args[configIndex + 1]);
 validateNodeConfig(config);
 const token = await readToken(config.fromRoot(config.tokenFile));
+const tokenFile = await realpath(config.fromRoot(config.tokenFile));
 const agents = new Map(config.agents.map((agent) => [agent.agentId, agent]));
 const workspaceRoot = await resolveNodeRoot(config.fromRoot(config.workspaceRoot), "workspaceRoot");
 const stateRootBase = await resolveNodeRoot(config.fromRoot(config.stateRoot), "stateRoot");
+
+// Registration is an optional node policy. An absent block is the owner's kill
+// switch: no feature is advertised, no directory is scanned, and static ACP
+// service is unchanged. A present-but-unsafe policy is logged loudly and also
+// leaves the node serving static agents only.
+let registration = null;
+if (config.registration) {
+  const created = await createRegistrationStore({
+    policy: config.registration,
+    fromRoot: config.fromRoot,
+    nodeId: config.nodeId,
+    staticAgents: agents,
+    workspaceRoot,
+    stateRoot: stateRootBase,
+    tokenFile,
+    log: (line) => process.stderr.write(`[${config.nodeId}] ${line}\n`),
+  });
+  registration = created.store;
+  if (!registration) process.stderr.write(`[${config.nodeId}] agent registration disabled: ${created.reason}\n`);
+}
+const controlFeatures = ["generated-files/1", "node-identity/1", ...(registration ? ["agent-registration/1"] : [])];
+// A registered identity may not be unregistered while this process still
+// carries a live ACP connection for it. Connections through another listener
+// process are invisible here; revocation is guaranteed for new handshakes.
+const activeAgents = new Map();
+const markActive = (agentId) => activeAgents.set(agentId, (activeAgents.get(agentId) ?? 0) + 1);
+const markInactive = (agentId) => {
+  const count = (activeAgents.get(agentId) ?? 0) - 1;
+  if (count > 0) activeAgents.set(agentId, count);
+  else activeAgents.delete(agentId);
+};
 // Harnesses outlive individual sockets only while their agent connection is
 // open, but a node shutdown can land before the socket close event fires, so
 // track them to terminate on exit instead of orphaning a child process.
@@ -62,17 +95,44 @@ async function ensureAgentDirs(agentId) {
   return { workspace, stateRoot };
 }
 
+// Static agents win. A dynamic identity is re-read from the shared directory on
+// every handshake, so a registration written through another listener is
+// visible without a restart and an unregistered one is refused immediately.
+async function resolveAgent(agentId) {
+  const staticAgent = typeof agentId === "string" ? agents.get(agentId) : null;
+  if (staticAgent) return { agent: staticAgent, managed: false, reason: null };
+  if (!registration) return { agent: null, managed: false, reason: "unknown" };
+  return { ...(await registration.resolve(agentId)), managed: true };
+}
+
 async function serveAcp(socket, handshake) {
   if (shuttingDown) {
     socket.destroy();
     return;
   }
-  const agent = agents.get(handshake.agentId);
-  if (!agent || !tokensEqual(handshake.token, token)) {
+  if (!tokensEqual(handshake.token, token)) {
     jsonLine(socket, { type: "qenbet.error", message: "Unknown agent or invalid credential" });
     socket.end();
     return;
   }
+  let resolved;
+  try {
+    resolved = await resolveAgent(handshake.agentId);
+  } catch (error) {
+    process.stderr.write(`[${config.nodeId}] agent lookup failed: ${error.message}\n`);
+    resolved = { agent: null, reason: "unknown" };
+  }
+  if (!resolved.agent) {
+    const message = resolved.reason === "source"
+      ? `Agent source is unavailable: ${resolved.detail}.`
+      : resolved.reason === "removed"
+        ? "This agent registration was removed on the node."
+        : "Unknown agent or invalid credential";
+    jsonLine(socket, { type: "qenbet.error", message });
+    socket.end();
+    return;
+  }
+  const agent = resolved.agent;
   let paths;
   try {
     paths = await ensureAgentDirs(agent.agentId);
@@ -82,6 +142,8 @@ async function serveAcp(socket, handshake) {
     return;
   }
   const { workspace, stateRoot } = paths;
+  markActive(agent.agentId);
+  socket.once("close", () => markInactive(agent.agentId));
   // The ready frame lets the proxy verify this node's identity before any ACP
   // byte crosses. The harness starts lazily on the first ACP message so a
   // rejected or mismatched client never spawns a process or writes a file.
@@ -160,12 +222,29 @@ async function serveControl(socket, handshake, rest) {
     socket.end();
     return;
   }
-  const agent = agents.get(handshake.agentId);
-  if (!agent || !tokensEqual(handshake.token, token)) {
+  if (!tokensEqual(handshake.token, token)) {
     jsonLine(socket, { type: "qenbet.error", message: "Unknown agent or invalid credential" });
     socket.end();
     return;
   }
+  let resolved;
+  try {
+    resolved = await resolveAgent(handshake.agentId);
+  } catch (error) {
+    process.stderr.write(`[${config.nodeId}] agent lookup failed: ${error.message}\n`);
+    resolved = { agent: null, reason: "unknown" };
+  }
+  if (!resolved.agent) {
+    const message = resolved.reason === "source"
+      ? `Agent source is unavailable: ${resolved.detail}.`
+      : resolved.reason === "removed"
+        ? "This agent registration was removed on the node."
+        : "Unknown agent or invalid credential";
+    jsonLine(socket, { type: "qenbet.error", message });
+    socket.end();
+    return;
+  }
+  const agent = resolved.agent;
   // The control plane must never start a harness; it only touches the agent
   // workspace, its state root, and the outbox.
   let paths;
@@ -181,7 +260,7 @@ async function serveControl(socket, handshake, rest) {
     type: "qenbet.control.ready",
     version: 1,
     nodeId: config.nodeId,
-    features: ["generated-files/1", "node-identity/1"],
+    features: controlFeatures,
   });
   socket.setEncoding("utf8");
   let buffer = rest ?? "";
@@ -194,6 +273,40 @@ async function serveControl(socket, handshake, rest) {
     try {
       if (message.method === "qenbet/node/describe") {
         await reply({ nodeId: config.nodeId, hostname: hostname(), agentId: agent.agentId, workspace });
+        return;
+      }
+      if (message.method === "qenbet/agents/list") {
+        if (!registration) {
+          throw Object.assign(new Error("Agent registration is not enabled on this node."), { code: "REGISTRATION_DISABLED", status: 403 });
+        }
+        await reply(await registration.list());
+        return;
+      }
+      if (message.method === "qenbet/agents/register") {
+        if (!registration) {
+          throw Object.assign(new Error("Agent registration is not enabled on this node."), { code: "REGISTRATION_DISABLED", status: 403 });
+        }
+        const params = message.params ?? {};
+        const result = await registration.register({
+          agentId: params.agentId,
+          title: params.title,
+          sourceAgentId: params.sourceAgentId,
+        });
+        await reply(result);
+        return;
+      }
+      if (message.method === "qenbet/agents/unregister") {
+        if (!registration) {
+          throw Object.assign(new Error("Agent registration is not enabled on this node."), { code: "REGISTRATION_DISABLED", status: 403 });
+        }
+        const agentId = message.params?.agentId;
+        if (typeof agentId === "string" && agents.has(agentId)) {
+          throw Object.assign(new Error("A static agent is built into the node config and cannot be unregistered."), { code: "AGENT_STATIC", status: 409 });
+        }
+        if (typeof agentId === "string" && (activeAgents.get(agentId) ?? 0) > 0) {
+          throw Object.assign(new Error("This agent has an active connection on this node; stop it before unregistering."), { code: "AGENT_BUSY", status: 409 });
+        }
+        await reply(await registration.unregister(agentId));
         return;
       }
       if (message.method === "qenbet/generated/prepare") {

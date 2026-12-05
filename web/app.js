@@ -15,6 +15,8 @@ const toast = document.querySelector("#toast");
 let state = { rooms: [], agents: [], nodes: null, teams: [], tasks: [], messages: [], executions: [], approvals: [] };
 let nodesError = null;
 let editingNodeId = null;
+let registeringNodeId = null;
+let nodeAgentListing = null;
 let currentRoomId = "army";
 try { currentRoomId = localStorage.getItem("qenbet.room") || "army"; } catch {}
 let toastTimer;
@@ -53,6 +55,8 @@ async function api(path, options = {}) {
   if (!response.ok) {
     const error = new Error(result.error ?? `Request failed (${response.status})`);
     error.status = response.status;
+    error.code = result.code;
+    error.details = result;
     throw error;
   }
   return result;
@@ -1200,8 +1204,84 @@ function openNodeDialog(node = null) {
   dialog.showModal();
 }
 
-function updateAgentNodeHint() {
-  const select = document.querySelector("#agent-node-input");
+// Self-service node agents. The dialog asks only for a name: the node resolves
+// the approved program from its own configured source agent, and the Hub never
+// sends a command, argument list, environment, workspace, or state path.
+function setNodeAgentStatus(text, tone = "") {
+  const status = document.querySelector("#node-agent-status");
+  status.textContent = text;
+  status.classList.toggle("node-dialog-error", tone === "error");
+}
+
+function nodeAgentErrorText(error, name = "this agent") {
+  switch (error.code) {
+    case "AGENT_NAME_TAKEN":
+      return `An agent named "${name}" already exists. Choose a different name.`;
+    case "NODE_FEATURE_UNSUPPORTED":
+      return "This node's software does not support self-service registration yet. Upgrade the node, or add the agent manually with ADD AN AGENT.";
+    case "REGISTRATION_DISABLED":
+      return "Agent registration is turned off in this node's configuration. Enable its registration block and restart the node, then retry.";
+    case "NODE_UNREACHABLE":
+      return "The node is unreachable. Check that it is running and its connector is listening, then retry.";
+    case "SOURCE_UNAVAILABLE":
+      return "The node has no available source agent to copy. Enable one of its static agents, then retry.";
+    case "REGISTRATION_ROLLED_BACK":
+    case "ROLLBACK_FAILED":
+    case "BOOTSTRAP_UNAVAILABLE":
+    case "BOOTSTRAP_INVALID":
+    default:
+      return error.message;
+  }
+}
+
+async function loadNodeAgentCapability() {
+  const name = document.querySelector("#node-agent-name");
+  const retry = document.querySelector("#node-agent-retry");
+  const submit = document.querySelector("#node-agent-submit");
+  retry.hidden = true;
+  submit.disabled = true;
+  name.disabled = true;
+  nodeAgentListing = null;
+  setNodeAgentStatus("Checking node capability…");
+  let listing;
+  try {
+    listing = await api(`/api/nodes/${encodeURIComponent(registeringNodeId)}/agents`);
+  } catch (error) {
+    setNodeAgentStatus(nodeAgentErrorText(error), "error");
+    retry.hidden = false;
+    return;
+  }
+  if (!listing.supported) {
+    const error = listing.error ?? { code: "NODE_FEATURE_UNSUPPORTED", message: "This node does not support self-service registration." };
+    setNodeAgentStatus(nodeAgentErrorText(error), "error");
+    retry.hidden = false;
+    return;
+  }
+  nodeAgentListing = listing;
+  const sources = Array.isArray(listing.sources) ? listing.sources : [];
+  const capacity = Number.isInteger(listing.maxAgents) ? ` The node allows up to ${listing.maxAgents} registered agents.` : "";
+  setNodeAgentStatus(`Ready. The node runs its approved program from ${sources.length ? sources.join(", ") : "its source agent"}.${capacity}`);
+  name.disabled = false;
+  submit.disabled = false;
+  name.focus();
+}
+
+function openNodeAgentDialog(nodeId) {
+  closeDrawers();
+  registeringNodeId = nodeId;
+  nodeAgentListing = null;
+  const node = (state.nodes ?? []).find((candidate) => candidate.nodeId === nodeId);
+  document.querySelector("#node-agent-node").textContent = node ? `${node.name} · ${node.nodeId}` : nodeId;
+  document.querySelector("#node-agent-form").reset();
+  document.querySelector("#node-agent-name").disabled = true;
+  document.querySelector("#node-agent-submit").disabled = true;
+  document.querySelector("#node-agent-retry").hidden = true;
+  setNodeAgentStatus("Checking node capability…");
+  document.querySelector("#node-agent-dialog").showModal();
+  void loadNodeAgentCapability();
+}
+
+function updateAgentNodeHint() {  const select = document.querySelector("#agent-node-input");
   const hint = document.querySelector("#agent-node-hint");
   const selected = select.selectedOptions[0];
   const unregistered = selected?.dataset.unregistered === "true";
@@ -1409,7 +1489,13 @@ function renderNodes() {
     edit.setAttribute("aria-label", `Edit node ${node.name}`);
     edit.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16-1 5 5-1L19 9l-4-4L4 16ZM13.5 6.5l4 4"/></svg>';
     edit.addEventListener("click", () => openNodeDialog(node));
-    row.append(identity, edit);
+    const addAgent = element("button", "node-add");
+    addAgent.type = "button";
+    addAgent.setAttribute("aria-label", `New agent on node ${node.name}`);
+    addAgent.title = "New agent on this node";
+    addAgent.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
+    addAgent.addEventListener("click", () => openNodeAgentDialog(node.nodeId));
+    row.append(identity, addAgent, edit);
     list.append(row);
   }
 }
@@ -1745,6 +1831,45 @@ document.querySelector("#remove-node-button").addEventListener("click", async ()
   }
 });
 
+document.querySelector("#node-agent-retry").addEventListener("click", () => {
+  if (registeringNodeId) void loadNodeAgentCapability();
+});
+
+document.querySelector("#node-agent-dialog").addEventListener("close", () => {
+  registeringNodeId = null;
+  nodeAgentListing = null;
+});
+
+document.querySelector("#node-agent-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!registeringNodeId || !nodeAgentListing) return;
+  const nameInput = document.querySelector("#node-agent-name");
+  const submit = document.querySelector("#node-agent-submit");
+  const name = nameInput.value.trim();
+  if (!name) {
+    setNodeAgentStatus("Enter a name for the new agent.", "error");
+    return;
+  }
+  submit.disabled = true;
+  nameInput.disabled = true;
+  setNodeAgentStatus(`Registering ${name} on the node…`);
+  try {
+    await api(`/api/nodes/${encodeURIComponent(registeringNodeId)}/agents`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    });
+    document.querySelector("#node-agent-dialog").close();
+    await refresh();
+    showToast(`${name} is registered. Test it from the agent panel.`);
+  } catch (error) {
+    setNodeAgentStatus(nodeAgentErrorText(error, name), "error");
+    submit.disabled = false;
+    nameInput.disabled = false;
+    nameInput.focus();
+  }
+});
+
 function updateTransportFields() {
   const transport = document.querySelector("#agent-transport").value;
   const centralField = document.querySelector("#agent-central-workspace");
@@ -1954,11 +2079,31 @@ document.querySelector("#remove-agent-button").addEventListener("click", async (
   const agent = state.agents.find((candidate) => candidate.id === id);
   if (!agent || !confirm(`Remove ${agent.name} from the registry? Its message history will remain.`)) return;
   try {
-    await api(`/api/agents/${encodeURIComponent(id)}`, { method: "DELETE" });
+    const result = await api(`/api/agents/${encodeURIComponent(id)}`, { method: "DELETE" });
     document.querySelector("#agent-dialog").close();
     await refresh();
-    showToast("Agent removed. Message history preserved.");
-  } catch (error) { showToast(error.message); }
+    showToast(result.revocation === "unconfirmed"
+      ? "Agent removed from the Hub. Its node registration is still active; remove it on the node manually."
+      : "Agent removed. Message history preserved.");
+  } catch (error) {
+    if (error.code !== "REVOCATION_UNCONFIRMED") {
+      showToast(error.message);
+      return;
+    }
+    // The node refused or could not be reached, so the registration is still
+    // live. Removal is never claimed as complete unless the node confirms it.
+    if (!confirm(`${error.message}\n\nRemove the Hub agent anyway and leave the node registration active?`)) return;
+    try {
+      const forced = await api(`/api/agents/${encodeURIComponent(id)}?force=1`, { method: "DELETE" });
+      document.querySelector("#agent-dialog").close();
+      await refresh();
+      showToast(forced.revocation === "unconfirmed"
+        ? "Agent removed from the Hub. Its node registration is still active; remove it on the node manually."
+        : "Agent removed. Message history preserved.");
+    } catch (forceError) {
+      showToast(forceError.message);
+    }
+  }
 });
 
 document.querySelectorAll("[data-dialog-close]").forEach((button) => {
