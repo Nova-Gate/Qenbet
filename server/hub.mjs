@@ -9,6 +9,7 @@ import { normalizeForm, protocolValue, validateFormContent } from "./elicitation
 import { normalizeExecutionEvent } from "./execution-events.mjs";
 import { looksLikeCredential, redactError } from "./redact.mjs";
 
+const STATE_VERSION = 9;
 const MAX_TURNS_PER_REQUEST = 6;
 const MAX_DELEGATION_DEPTH = 2;
 const MAX_DELEGATION_FANOUT = 3;
@@ -184,6 +185,14 @@ export class Hub {
     try {
       saved = JSON.parse(await readFile(this.statePath, "utf8"));
       if (!saved || typeof saved !== "object" || Array.isArray(saved)) throw new Error("Hub state must be a JSON object.");
+      const numericVersion = typeof saved.version === "number" ? saved.version : Number(saved.version ?? 0);
+      const savedVersion = Number.isFinite(numericVersion) ? numericVersion : 0;
+      // This build has a fixed v9 shape. Loading a newer file would drop its
+      // newer collections on the next save, so refuse before any backup write
+      // or state rewrite and leave the original file untouched.
+      if (savedVersion > STATE_VERSION) {
+        throw new Error(`Hub state version ${savedVersion} is newer than this build supports (${STATE_VERSION}); refusing to downgrade it.`);
+      }
       await copyFile(this.statePath, `${this.statePath}.load-backup`);
     } catch (error) {
       if (error.code !== "ENOENT") {
