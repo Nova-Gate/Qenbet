@@ -361,6 +361,13 @@ test("node routes enforce CRUD, validation, conflicts, guards, and in-use deleti
 
   const wrongType = await fetch(new URL("/api/nodes", app.base), { method: "POST", headers: { "Content-Type": "text/plain" }, body: "{}" });
   assert.equal(wrongType.status, 415);
+  const malformedJson = await fetch(new URL("/api/nodes", app.base), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{bad",
+  });
+  assert.equal(malformedJson.status, 400);
+  assert.match((await malformedJson.json()).error, /not valid JSON/);
   const tooLarge = await fetch(new URL("/api/nodes", app.base), jsonOptions("POST", { nodeId: "large", name: "a".repeat(32_768) }));
   assert.equal(tooLarge.status, 413);
   const foreignOrigin = await fetch(new URL("/api/nodes", app.base), {

@@ -75,7 +75,13 @@ const body = async (request) => {
     text += chunk;
     if (text.length > 32_768) throw Object.assign(new Error("Request is too large."), { status: 413 });
   }
-  return JSON.parse(text || "{}");
+  try {
+    return JSON.parse(text || "{}");
+  } catch (error) {
+    // A client syntax error is a 400, not an unexpected server failure.
+    if (error instanceof SyntaxError) throw Object.assign(new Error("Request body is not valid JSON."), { status: 400 });
+    throw error;
+  }
 };
 
 // decodeURIComponent throws URIError for malformed escapes; a path parameter
