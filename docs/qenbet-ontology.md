@@ -421,7 +421,7 @@ No implementation exists. A future Workflow would need at minimum a definition, 
 7. **Budget is per task when a task exists.** `turnsUsed` counts roots + accepted children and is persisted. Without a Task, the six-child-turn limit is derived from executions sharing `rootOriginId` and is not persisted as a Task budget. Neither is a room-wide or machine-wide budget.
 8. **Synthesis is exactly once.** It is a deterministic system message posted when all task executions are terminal; guarded by `synthesisMessageId`, an in-process set, and startup adoption/reconciliation. Warnings are excluded.
 9. **Status is derived, not assigned.** Task status is a precedence fold over all task executions; `completedAt` is cleared if work becomes active again. Execution statuses are persisted and terminal once terminal.
-10. **Persistence is the boundary.** A message/execution/task exists in `state.json` (version 9); a transient runtime client does not. Restart preserves records and session IDs, but marks in-flight work `unknown`/`interrupted` and never auto-reruns.
+10. **Persistence is the boundary.** A message/execution/task exists in `state.json` (version 10); a transient runtime client does not. Restart preserves records and session IDs, but marks in-flight work `unknown`/`interrupted` and never auto-reruns.
 
 ---
 
@@ -468,7 +468,7 @@ No implementation exists. A future Workflow would need at minimum a definition, 
 | Remote generated pull failure | Execution `failed`; warning | Reply text kept; no files | No | `docs/file-02-design.md:148` |
 | Outbox cleanup interrupted | Sources may be partly deleted | Loss possible | No | `docs/architecture.md:179` |
 
-**Durability boundaries.** `state.json` v10 is the coordination source. Hub-stored attachments and sessions survive restart; transient runtime clients do not. ACP sessions resume by `sessionId`. No in-flight execution is automatically replayed, because replay could duplicate side effects. The safe manual action is a new user request or an explicit retry of a `failed && retrySafe` execution. The new loader rejects a saved version newer than 10 without writing; the older v9 loader does not know about `nodes` and would silently load a newer file and save it as v9 — the pre-upgrade `.v9-pre-v10` backup is the recovery path, so do not downgrade a running state file in place.
+**Durability boundaries.** `state.json` v10 is the coordination source. Hub-stored attachments and sessions survive restart; transient runtime clients do not. ACP sessions resume by `sessionId`. No in-flight execution is automatically replayed, because replay could duplicate side effects. The safe manual action is a new user request or an explicit retry of a `failed && retrySafe` execution. The v10 loader rejects a saved version newer than 10 without writing, and the current v9 loader (`fix/v9-state-guard`) rejects a saved version newer than 9 the same way. A v9 build predating that guard would silently load a v10 file and save it as v9 — the pre-upgrade `.v9-pre-v10` backup is the recovery path, so do not run a pre-guard v9 build against a v10 state.
 
 **Known reliability gaps:** no node-level failover; remote physical-node acceptance pending; no room-wide budget; no scheduled retries; no artifact model; stop during outbox cleanup can lose files; approvals require the same live execution/session.
 
@@ -538,7 +538,7 @@ These are the report's §8 questions. The **default used in this guide** is stat
 | M3 live demo artifact | `0c6cdc7` | Supplementary task/team/budget screenshots and 58.5 s video; **not** an acceptance gate | Uncommitted artifact; not mixed with d26fa08 |
 | M3 matrix rows | `1204b14` / `bfd3722` | 194-test acceptance rows | Historical; do not mix with 197 |
 | M3 UI validation | M3-era, artifact does not stamp a HEAD | Baseline room/approval/question/generated UI; `execution-detail.png` copied from it | “Unstamped M3 gate”; caption says so |
-| M4.1b node registry | `feat/m4-1b` | State v10 `nodes[]`, node CRUD routes, fail-closed agent↔node FK, NODES UI, P3-1 wildcard-bind and P3-2 shutdown hardening; **219 offline tests, 47 checked files** | Current edition; UI evidence under `artifacts/ui-validation/` |
+| M4.1b node registry | `feat/m4-1b` (rebased on `fix/v9-state-guard`) | State v10 `nodes[]`, node CRUD routes, fail-closed agent↔node FK, NODES UI, P3-1 wildcard-bind and P3-2 shutdown hardening, v9 newer-state guard, dot-only ID rejection, malformed-JSON 400; **222 offline tests, 48 checked files** | Current edition; UI evidence under `artifacts/ui-validation/` |
 | Ontology branch smoke tests | `feat/ontology` | Page existence/key anchors/assets; **199 tests, 46 checked files after adding two tests** | Historical branch evidence; not merged |
 
 **Current test/check commands (run at branch head):**
