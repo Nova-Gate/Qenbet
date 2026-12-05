@@ -497,6 +497,9 @@ test("node configuration rejects traversal, wildcard binds, and unsafe roots bef
   }
   await startNodeExpectingRejection(directory, { includeListenHost: false }, /listenHost is required/);
   await startNodeExpectingRejection(directory, { nodeId: "line\nbreak" }, /single line/);
+  for (const nodeId of [".", "..", "..."]) {
+    await startNodeExpectingRejection(directory, { nodeId }, /dot-only path segment/);
+  }
 
   const realRoot = join(directory, "real-root");
   await mkdir(realRoot, { recursive: true });

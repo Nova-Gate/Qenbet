@@ -181,6 +181,29 @@ test("v9 migration derives one node per unique valid label without inventing rec
   assert.equal(backup, original, "the pre-upgrade file must be preserved byte for byte");
 });
 
+test("migration refuses dot-only labels without inventing a node", async (t) => {
+  const directory = await newDirectory(t, "qenbet-nodes-dots-");
+  const definitions = [
+    definition("dot", "."),
+    definition("dotdot", ".."),
+    definition("dots", "..."),
+    definition("hidden", ".hidden"),
+    definition("dotted", "lab.mac"),
+  ];
+  await writeState(directory, baseState({ agentDefinitions: definitions }));
+  const hub = await loadHub(t, directory);
+
+  assert.equal(hub.state.version, 10);
+  assert.deepEqual(hub.state.nodes.map((node) => node.nodeId), [".hidden", "lab.mac"]);
+  assert.deepEqual(hub.state.agentDefinitions.map((agent) => agent.nodeId), definitions.map((agent) => agent.nodeId));
+  const snapshot = hub.snapshot();
+  for (const id of ["dot", "dotdot", "dots"]) {
+    assert.equal(snapshot.agents.find((agent) => agent.id === id).nodeRegistered, false);
+  }
+  assert.equal(snapshot.agents.find((agent) => agent.id === "hidden").nodeRegistered, true);
+  assert.equal(snapshot.agents.find((agent) => agent.id === "dotted").nodeRegistered, true);
+});
+
 test("migration is idempotent and a v10 reload preserves names, extra nodes, and verification", async (t) => {
   const directory = await newDirectory(t, "qenbet-nodes-idempotent-");
   await writeState(directory, baseState({
@@ -292,10 +315,15 @@ test("node routes enforce CRUD, validation, conflicts, guards, and in-use deleti
   const duplicateName = await requestError(app, "/api/nodes", jsonOptions("POST", { nodeId: "other-node", name: "studio mac" }), 409);
   assert.match(duplicateName.error, /name already exists/);
 
-  for (const nodeId of [undefined, "", "   ", "x".repeat(61), "bad\rnode", " padded"]) {
+  for (const nodeId of [undefined, "", "   ", "x".repeat(61), "bad\rnode", " padded", ".", "..", "..."]) {
     const body = nodeId === undefined ? { name: "No ID" } : { nodeId, name: "Bad" };
-    await requestError(app, "/api/nodes", jsonOptions("POST", body), 400);
+    const rejected = await requestError(app, "/api/nodes", jsonOptions("POST", body), 400);
+    if (typeof nodeId === "string" && /^\.+$/.test(nodeId)) assert.match(rejected.error, /dot-only path segment/);
   }
+  // Only dot-only segments are refused; ordinary dotted labels stay valid.
+  const dotted = await request(app, "/api/nodes", jsonOptions("POST", { nodeId: "lab.mac", name: "Lab Mac" }));
+  assert.equal(dotted.nodeId, "lab.mac");
+  assert.deepEqual(await request(app, "/api/nodes/lab.mac", { method: "DELETE" }), { removed: "lab.mac" });
   for (const name of ["", "x".repeat(61), "two\nlines", " padded "]) {
     await requestError(app, "/api/nodes", jsonOptions("POST", { nodeId: "name-test", name }), 400);
   }

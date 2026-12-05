@@ -66,6 +66,8 @@ export function validateNodeConfig(config) {
   if (config.nodeId.trim() !== config.nodeId) fail("nodeId must not have leading or trailing whitespace.");
   if (config.nodeId.length > 60) fail("nodeId must be at most 60 characters.");
   if (CONTROL_CHARS.test(config.nodeId)) fail("nodeId must be a single line without control characters.");
+  // A dot-only wire label cannot be managed through a URL path segment.
+  if (/^\.+$/.test(config.nodeId)) fail("nodeId must not be a dot-only path segment.");
   if (typeof config.listenHost !== "string" || !config.listenHost) {
     fail("listenHost is required; choose an explicit interface such as 127.0.0.1 or a Tailscale address.");
   }

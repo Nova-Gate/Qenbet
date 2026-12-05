@@ -35,6 +35,9 @@ const nodeIdIssue = (value) => {
   if (value !== value.trim()) return "Node ID must not have leading or trailing whitespace.";
   if (value.length > NODE_ID_LIMIT) return `Node ID must be at most ${NODE_ID_LIMIT} characters.`;
   if (SINGLE_LINE.test(value)) return "Node ID must be a single line without control characters.";
+  // WHATWG path normalization collapses "." and ".." before routing, so such
+  // a record could be created but never patched or deleted.
+  if (/^\.+$/.test(value)) return "Node ID must not be a dot-only path segment.";
   return null;
 };
 const nodeNameIssue = (value) => {
