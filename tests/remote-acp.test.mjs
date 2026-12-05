@@ -10,6 +10,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes, randomUUID } from "node:crypto";
 import { Hub } from "../server/hub.mjs";
+import { normalizeAgentEndpoints } from "../connectors/remote-acp/lib.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const serverScript = resolve(root, "connectors/remote-acp/node-server.mjs");
@@ -183,7 +184,9 @@ async function startScriptedNode({
 } = {}) {
   const received = [];
   const sockets = new Set();
+  let connectionCount = 0;
   const server = net.createServer((socket) => {
+    connectionCount += 1;
     sockets.add(socket);
     socket.on("close", () => sockets.delete(socket));
     socket.on("error", () => {});
@@ -250,6 +253,7 @@ async function startScriptedNode({
   return {
     port,
     received,
+    connections: () => connectionCount,
     close: async () => {
       for (const socket of sockets) socket.destroy();
       await new Promise((resolveClose) => server.close(resolveClose));
@@ -632,4 +636,215 @@ test("SIGTERM escalates to SIGKILL for a harness that ignores it", { timeout: 30
   try { process.kill(pid, 0); } catch { alive = false; }
   assert.equal(alive, false, "the SIGTERM-ignoring harness must be SIGKILLed");
   await pending;
+});
+
+// ---------------------------------------------------------------------------
+// M4.1b: ordered Hub-side endpoint lists with failover. The node side is
+// unchanged: one agent config may name several host:port candidates for the
+// same node identity, tried in order, each passing the full handshake.
+// ---------------------------------------------------------------------------
+
+async function closedPort() {
+  const server = net.createServer();
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  const { port } = server.address();
+  await new Promise((resolveClose) => server.close(resolveClose));
+  return port;
+}
+
+async function writeEndpointAgentConfig(directory, endpoints, { agentId = "dell-fake" } = {}) {
+  const configPath = join(directory, "agent-endpoints.json");
+  await writeFile(configPath, JSON.stringify({ agentId, endpoints, tokenFile: join(directory, "token") }));
+  return configPath;
+}
+
+test("M4.1b endpoint lists validate at load and legacy host/port stays unchanged", async () => {
+  assert.deepEqual(normalizeAgentEndpoints({ host: "127.0.0.1", port: 43118 }), [{ host: "127.0.0.1", port: 43118 }]);
+  const ordered = [{ host: "100.82.43.110", port: 43118 }, { host: "10.66.66.4", port: 43118 }];
+  assert.deepEqual(normalizeAgentEndpoints({ endpoints: ordered }), ordered);
+
+  const rejected = [
+    [{}, /host and port are required/],
+    [{ endpoints: [] }, /non-empty/],
+    [{ endpoints: "127.0.0.1" }, /non-empty array/],
+    [{ endpoints: [null] }, /must be an object/],
+    [{ endpoints: [{ host: 5, port: 1 }] }, /host is required/],
+    [{ endpoints: [{ host: "", port: 1 }] }, /host is required/],
+    [{ endpoints: [{ host: " tail", port: 1 }] }, /whitespace/],
+    [{ endpoints: [{ host: "line\nbreak", port: 1 }] }, /control characters/],
+    [{ endpoints: [{ host: "a", port: "1" }] }, /integer between 1 and 65535/],
+    [{ endpoints: [{ host: "a", port: 1.5 }] }, /integer between 1 and 65535/],
+    [{ endpoints: [{ host: "a", port: 0 }] }, /integer between 1 and 65535/],
+    [{ endpoints: [{ host: "a", port: 65_536 }] }, /integer between 1 and 65535/],
+    [{ endpoints: [{ host: "a", port: 1 }, { host: "A", port: 1 }] }, /duplicates/],
+    [{ endpoints: Array.from({ length: 9 }, (_value, index) => ({ host: `h${index}`, port: 1 })) }, /at most 8/],
+    [{ host: "a", port: 1, endpoints: [{ host: "b", port: 2 }] }, /not both/],
+  ];
+  for (const [input, pattern] of rejected) {
+    assert.throws(() => normalizeAgentEndpoints(input), pattern, JSON.stringify(input));
+  }
+});
+
+test("M4.1b failover: a dead first endpoint falls through and executes on the next", { timeout: 30_000 }, async (t) => {
+  const directory = await newDirectory(t, "qenbet-m4-1b-endpoints-failover-");
+  const node = await startNode(directory);
+  t.after(async () => stopProcess(node.child));
+  const deadPort = await closedPort();
+  const configPath = await writeEndpointAgentConfig(directory, [
+    { host: "127.0.0.1", port: deadPort },
+    { host: "127.0.0.1", port: node.port },
+  ]);
+  const agent = { ...agentDefinition(directory), config: configPath };
+  const hub = new Hub({ root, statePath: join(directory, "hub-state.json"), agents: [agent] });
+  await hub.load();
+  t.after(async () => { await hub.stop().catch(() => {}); });
+
+  const posted = await hub.post({ text: "@Dell Lab failover hello", clientMessageId: `failover-${randomUUID()}`, roomId: "army" });
+  const execution = await waitForTerminal(hub, posted.executions[0].id);
+  assert.equal(execution.status, "completed", execution.error);
+
+  const nodeWorkspace = await realpath(join(directory, "remote-workspaces", "dell-fake"));
+  const proof = JSON.parse(await readFile(join(nodeWorkspace, "execution-proof.json"), "utf8"));
+  assert.equal(proof.nodeId, "test-dell");
+  assert.equal(proof.workspace, nodeWorkspace);
+  assert.equal(await readFile(join(nodeWorkspace, "last-prompt.txt"), "utf8"), "@Dell Lab failover hello\n");
+  assert.equal(JSON.parse(await readFile(join(directory, "remote-state", "dell-fake", "session-cwd.json"), "utf8")).new, nodeWorkspace);
+  const reply = hub.state.messages.find((message) => message.id === execution.resultMessageId);
+  assert.equal(reply.nodeId, "test-dell");
+  const saved = JSON.parse(await readFile(join(directory, "hub-state.json"), "utf8"));
+  assert.ok(saved.nodes[0].lastVerifiedAt, "the selected endpoint supplies the verified describe");
+  assert.ok(saved.nodes[0].lastVerifiedHostname, "the node reports its own hostname");
+});
+
+test("M4.1b failover: every endpoint down yields one error naming each host:port and closes sockets", { timeout: 20_000 }, async (t) => {
+  const directory = await newDirectory(t, "qenbet-m4-1b-endpoints-down-");
+  const silentSockets = new Set();
+  const socketClosed = [];
+  const silent = net.createServer((socket) => {
+    socket.on("error", () => {});
+    silentSockets.add(socket);
+    // Drain the qenbet.connect frame so a peer FIN surfaces as end/close
+    // instead of a paused CLOSE_WAIT socket.
+    socket.resume();
+    socketClosed.push(once(socket, "close"));
+  });
+  await new Promise((resolveListen) => silent.listen(0, "127.0.0.1", resolveListen));
+  t.after(async () => {
+    for (const socket of silentSockets) socket.destroy();
+    await new Promise((resolveClose) => silent.close(resolveClose));
+  });
+  const silentPort = silent.address().port;
+  const deadPort = await closedPort();
+  const configPath = await writeEndpointAgentConfig(directory, [
+    { host: "127.0.0.1", port: silentPort },
+    { host: "127.0.0.1", port: deadPort },
+  ]);
+  const child = spawn(process.execPath, [proxyScript, "--config", configPath, "--expect-node", "test-dell"], {
+    stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, QENBET_ENDPOINT_TIMEOUT_MS: "150" },
+  });
+  let stderr = "";
+  child.stderr.on("data", (chunk) => { stderr += chunk.toString("utf8"); });
+  const [code] = await withTimeout(once(child, "exit"), 10_000, "proxy did not give up on dead endpoints");
+  assert.equal(code, 1);
+  assert.match(stderr, /could not connect to node "test-dell"/);
+  assert.match(stderr, new RegExp(`127\\.0\\.0\\.1:${silentPort}: no handshake response within 150 ms`));
+  assert.match(stderr, new RegExp(`127\\.0\\.0\\.1:${deadPort}: .*ECONNREFUSED`));
+  assert.match(stderr, /No local or different-node fallback is used/);
+  assert.doesNotMatch(stderr, new RegExp(directory.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), "no Hub paths may leak into the failure");
+  await withTimeout(Promise.all(socketClosed), 2_000, "a failed endpoint socket was leaked");
+  assert.deepEqual((await readdir(directory)).sort(), ["agent-endpoints.json", "token"], "a failed selection writes nothing");
+});
+
+test("M4.1b identity: an endpoint answering with the wrong nodeId aborts instead of switching", { timeout: 20_000 }, async (t) => {
+  const directory = await newDirectory(t, "qenbet-m4-1b-endpoints-identity-");
+  const wrong = await startScriptedNode({ nodeId: "mac-mini" });
+  t.after(async () => wrong.close());
+  const correctWorkspace = resolve(tmpdir(), `qenbet-endpoints-correct-${randomUUID()}`);
+  const correct = await startScriptedNode({ nodeId: "test-dell", workspace: correctWorkspace });
+  t.after(async () => correct.close());
+  const deadPort = await closedPort();
+  const configPath = await writeEndpointAgentConfig(directory, [
+    { host: "127.0.0.1", port: deadPort },
+    { host: "127.0.0.1", port: wrong.port },
+    { host: "127.0.0.1", port: correct.port },
+  ]);
+  const child = spawn(process.execPath, [proxyScript, "--config", configPath, "--expect-node", "test-dell"], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stderr = "";
+  child.stderr.on("data", (chunk) => { stderr += chunk.toString("utf8"); });
+  const [code] = await withTimeout(once(child, "exit"), 10_000, "proxy accepted or ignored a wrong-node endpoint");
+  assert.equal(code, 1);
+  assert.match(stderr, /identity mismatch/i);
+  assert.match(stderr, /expected node "test-dell"/);
+  assert.match(stderr, /reported "mac-mini"/);
+  assert.match(stderr, new RegExp(`127\\.0\\.0\\.1:${wrong.port}`));
+  assert.match(stderr, /No fallback is allowed/);
+  assert.deepEqual(wrong.received, [], "a wrong node receives no ACP method");
+  assert.equal(correct.connections(), 0, "a wrong node aborts the attempt; the next endpoint is never dialed");
+});
+
+test("M4.1b control: qenbet/node/describe uses the endpoint that won the ACP handshake", { timeout: 20_000 }, async (t) => {
+  const directory = await newDirectory(t, "qenbet-m4-1b-endpoints-control-");
+  const workspaceA = resolve(tmpdir(), `qenbet-endpoints-a-${randomUUID()}`);
+  const workspaceB = resolve(tmpdir(), `qenbet-endpoints-b-${randomUUID()}`);
+  const first = await startScriptedNode({ nodeId: "test-dell", workspace: workspaceA });
+  t.after(async () => first.close());
+  const second = await startScriptedNode({ nodeId: "test-dell", workspace: workspaceB });
+  t.after(async () => second.close());
+  const deadPort = await closedPort();
+  const configPath = await writeEndpointAgentConfig(directory, [
+    { host: "127.0.0.1", port: deadPort },
+    { host: "127.0.0.1", port: first.port },
+    { host: "127.0.0.1", port: second.port },
+  ]);
+  const child = spawn(process.execPath, [proxyScript, "--config", configPath, "--expect-node", "test-dell"], {
+    stdio: ["pipe", "pipe", "pipe", "pipe"],
+  });
+  t.after(async () => stopProcess(child));
+  let stderr = "";
+  child.stderr.on("data", (chunk) => { stderr += chunk.toString("utf8"); });
+  await withTimeout(new Promise((resolveConnected, rejectConnected) => {
+    child.stderr.on("data", () => {
+      if (/Qenbet connected:/.test(stderr)) resolveConnected();
+    });
+    child.once("exit", (exitCode) => rejectConnected(new Error(`proxy exited ${exitCode}: ${stderr}`)));
+  }), 5_000, "proxy did not complete the ACP handshake");
+  assert.match(stderr, new RegExp(`endpoint=127\\.0\\.0\\.1:${first.port}`));
+
+  const sideband = child.stdio[3];
+  sideband.setEncoding("utf8");
+  const reply = await withTimeout(new Promise((resolveReply, rejectReply) => {
+    let buffer = "";
+    sideband.on("data", (chunk) => {
+      buffer += chunk;
+      for (let index = buffer.indexOf("\n"); index >= 0; index = buffer.indexOf("\n")) {
+        const line = buffer.slice(0, index);
+        buffer = buffer.slice(index + 1);
+        if (!line.trim()) continue;
+        const message = JSON.parse(line);
+        if (message.id === 1) resolveReply(message);
+      }
+    });
+    sideband.write(`${JSON.stringify({ id: 1, method: "qenbet/node/describe", params: {} })}\n`);
+  }), 5_000, "describe reply missing");
+  assert.equal(reply.result?.nodeId, "test-dell");
+  assert.equal(reply.result?.workspace, workspaceA, "describe must be served by the endpoint that carried ACP");
+  assert.equal(reply.result?.agentId, "dell-fake");
+  assert.equal(second.connections(), 0, "the control channel must never dial a different endpoint");
+});
+
+test("M4.1b identity: an invalid endpoint list fails before any dial", { timeout: 15_000 }, async (t) => {
+  const directory = await newDirectory(t, "qenbet-m4-1b-endpoints-invalid-");
+  const configPath = await writeEndpointAgentConfig(directory, []);
+  const agent = { ...agentDefinition(directory), config: configPath };
+  const hub = new Hub({ root, statePath: join(directory, "hub-state.json"), agents: [agent] });
+  await hub.load();
+  t.after(async () => { await hub.stop().catch(() => {}); });
+  const health = await hub.testAgent("dell-fake");
+  assert.equal(health.status, "misconfigured");
+  assert.match(health.error, /Invalid agent configuration/i);
+  assert.match(health.error, /non-empty/i);
+  assert.equal(health.error.includes(directory), false, "the validation error must not leak Hub paths");
 });

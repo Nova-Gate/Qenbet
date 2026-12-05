@@ -2,7 +2,7 @@ import net from "node:net";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { readConfig, readToken, jsonLine } from "./lib.mjs";
+import { readConfig, readToken, jsonLine, normalizeAgentEndpoints } from "./lib.mjs";
 
 const MAX_CONTROL_FRAME = 256 * 1024;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
@@ -28,66 +28,172 @@ if (!expectedNode || expectedNode.length > 60 || /[\u0000-\u001F\u007F]/.test(ex
   throw new Error("The expected node ID is invalid.");
 }
 const config = await readConfig(args[configIndex + 1]);
+let endpoints;
+try {
+  endpoints = normalizeAgentEndpoints(config);
+} catch (error) {
+  // Print only the message: a stack trace would carry a Hub-side filesystem
+  // path into the execution error. Field labels are enough to fix the file.
+  process.stderr.write(`${error.message}\n`);
+  process.exit(1);
+}
 const token = await readToken(config.fromRoot(config.tokenFile));
 
-const socket = net.createConnection({ host: config.host, port: config.port });
+const MAX_HANDSHAKE_BYTES = 16 * 1024;
+const HANDSHAKE_TIMEOUT_MS = (() => {
+  const configured = Number(process.env.QENBET_ENDPOINT_TIMEOUT_MS ?? 5_000);
+  return Number.isFinite(configured) && configured >= 50 ? configured : 5_000;
+})();
+
+// The ACP channel selects exactly one endpoint. The control channel awaits the
+// same promise instead of re-reading the config, so a failover can never split
+// the two channels across different paths.
+let selectedEndpoint = null;
+let resolveSelection;
+let rejectSelection;
+const selection = new Promise((resolvePromise, rejectPromise) => {
+  resolveSelection = resolvePromise;
+  rejectSelection = rejectPromise;
+});
+selection.catch(() => {});
+
+const singleLine = (value) => String(value ?? "").replace(/[\u0000-\u001F\u007F]+/g, " ").trim().slice(0, 300) || "unknown error";
 
 function failNow(message) {
   process.stderr.write(`${message}\n`);
-  socket.destroy();
   process.exit(1);
 }
 
-let authenticated = false;
-
-socket.once("connect", () => {
-  jsonLine(socket, {
-    type: "qenbet.connect",
-    version: 2,
-    agentId: config.agentId,
-    token,
+// One connection attempt. It resolves only after the node's ready frame; the
+// socket stays paused so no ACP byte is delivered before the caller has
+// verified the node identity and attached the session.
+function attemptHandshake(endpoint) {
+  return new Promise((resolveAttempt, rejectAttempt) => {
+    let socket;
+    try {
+      socket = net.createConnection({ host: endpoint.host, port: endpoint.port });
+    } catch (error) {
+      rejectAttempt(error);
+      return;
+    }
+    let buffer = "";
+    let settled = false;
+    let timer;
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) {
+        socket.on("error", () => {});
+        socket.destroy();
+        rejectAttempt(error);
+        return;
+      }
+      socket.pause();
+      socket.off("data", onData);
+      resolveAttempt(value);
+    };
+    timer = setTimeout(() => {
+      finish(Object.assign(new Error(`no handshake response within ${HANDSHAKE_TIMEOUT_MS} ms`), { code: "ETIMEDOUT" }));
+    }, HANDSHAKE_TIMEOUT_MS);
+    timer.unref?.();
+    const onData = (chunk) => {
+      if (settled) return;
+      buffer += chunk.toString("utf8");
+      const index = buffer.indexOf("\n");
+      if (index < 0) {
+        if (buffer.length > MAX_HANDSHAKE_BYTES) finish(new Error("Qenbet node returned an oversized handshake."));
+        return;
+      }
+      let ready;
+      try {
+        ready = JSON.parse(buffer.slice(0, index));
+      } catch {
+        finish(new Error("Qenbet node returned an invalid handshake."));
+        return;
+      }
+      finish(null, { socket, ready, rest: buffer.slice(index + 1) });
+    };
+    socket.on("data", onData);
+    socket.on("error", (error) => finish(error));
+    socket.on("close", () => finish(new Error("the connection closed before the handshake completed")));
+    socket.once("connect", () => {
+      jsonLine(socket, {
+        type: "qenbet.connect",
+        version: 2,
+        agentId: config.agentId,
+        token,
+      });
+    });
   });
-});
+}
 
-socket.once("data", (chunk) => {
-  const text = chunk.toString("utf8");
-  const line = text.split("\n")[0];
-  let ready;
-  try {
-    ready = JSON.parse(line);
-  } catch {
-    failNow("Qenbet node returned an invalid handshake.");
-    return;
+async function selectEndpoint() {
+  const failures = [];
+  for (const endpoint of endpoints) {
+    const target = `${endpoint.host}:${endpoint.port}`;
+    let attempt;
+    try {
+      attempt = await attemptHandshake(endpoint);
+    } catch (error) {
+      failures.push(`${target}: ${singleLine(error.message)}`);
+      continue;
+    }
+    const { socket, ready, rest } = attempt;
+    if (ready?.type === "qenbet.error") {
+      socket.destroy();
+      failures.push(`${target}: Qenbet connection refused: ${singleLine(ready.message ?? "unknown error")}`);
+      continue;
+    }
+    if (ready?.type !== "qenbet.ready") {
+      socket.destroy();
+      failures.push(`${target}: Qenbet node returned an invalid handshake.`);
+      continue;
+    }
+    // A live node that answers with another identity is not a "path down"
+    // condition: it is an identity failure. Abort instead of dialing the next
+    // endpoint so a misdirected or rogue listener can never be skipped past
+    // silently.
+    if (ready.nodeId !== expectedNode) {
+      socket.destroy();
+      rejectSelection(new Error("The node identity did not match."));
+      failNow(`Qenbet node identity mismatch at ${target}: expected node "${expectedNode}", but the node reported "${typeof ready.nodeId === "string" && ready.nodeId ? ready.nodeId : "none"}". No fallback is allowed.`);
+    }
+    selectedEndpoint = endpoint;
+    resolveSelection(endpoint);
+    return { socket, ready, rest, endpoint };
   }
-  if (ready.type !== "qenbet.ready") {
-    failNow(`Qenbet connection refused: ${ready.message ?? "unknown error"}`);
-    return;
+  const message = [
+    `Qenbet could not connect to node "${expectedNode}" for agent "${config.agentId}" on any configured endpoint:`,
+    ...failures.map((failure) => `- ${failure}`),
+    "No local or different-node fallback is used.",
+  ].join("\n");
+  rejectSelection(new Error(message));
+  failNow(message);
+}
+
+function startSession({ socket, ready, rest, endpoint }) {
+  // A node may close immediately after its ready frame. The handshake promise
+  // resumes on a microtask, so a close can land before the session listeners
+  // below are attached; refuse a dead socket instead of piping into it.
+  if (socket.destroyed) {
+    failNow(`Qenbet endpoint ${endpoint.host}:${endpoint.port} closed the connection before the session started. No fallback is allowed.`);
   }
-  if (ready.nodeId !== expectedNode) {
-    failNow(`Qenbet node identity mismatch: expected node "${expectedNode}", but the node reported "${typeof ready.nodeId === "string" && ready.nodeId ? ready.nodeId : "none"}". No fallback is allowed.`);
-    return;
-  }
-  authenticated = true;
-  process.stderr.write(`Qenbet connected: agent=${config.agentId} node=${ready.nodeId} host=${ready.hostname}\n`);
+  process.stderr.write(`Qenbet connected: agent=${config.agentId} node=${ready.nodeId} host=${ready.hostname} endpoint=${endpoint.host}:${endpoint.port}\n`);
+  if (rest) process.stdout.write(rest);
   process.stdin.pipe(socket);
   socket.pipe(process.stdout);
-});
-
-socket.on("error", (error) => {
-  process.stderr.write(`Qenbet proxy error: ${error.message}\n`);
-  process.exitCode = 1;
-});
-socket.on("close", () => {
-  process.stdin.destroy();
-  if (sideband) sideband.destroy();
-  if (controlSocket) controlSocket.destroy();
-  // The node must identify itself before the proxy forwards any ACP byte. A
-  // close before ready means the node rejected the connection (credential,
-  // workspace containment, or shutdown); exit with an error instead of
-  // leaving the ACP client waiting on a dead pipe.
-  if (!authenticated) process.exit(1);
-});
-process.stdin.on("error", () => socket.destroy());
+  socket.on("error", (error) => {
+    process.stderr.write(`Qenbet proxy error: ${error.message}\n`);
+    process.exitCode = 1;
+  });
+  socket.on("close", () => {
+    process.stdin.destroy();
+    if (sideband) sideband.destroy();
+    if (controlSocket) controlSocket.destroy();
+  });
+  process.stdin.on("error", () => socket.destroy());
+}
 
 // ---------------------------------------------------------------------------
 // Sideband control channel (fd 3). Absent when an older launcher spawns only
@@ -141,8 +247,12 @@ async function openControl() {
   if (controlSocket) return controlSocket;
   if (controlUnsupported) return null;
   if (controlConnecting) return controlConnecting;
+  // Never dial a guessed endpoint: the control channel belongs to whichever
+  // endpoint completed the ACP handshake. A control request that races the
+  // selection waits for it instead of opening a second path.
+  const endpoint = selectedEndpoint ?? await selection;
   controlConnecting = new Promise((resolveOpen) => {
-    const connection = net.createConnection({ host: config.host, port: config.port });
+    const connection = net.createConnection({ host: endpoint.host, port: endpoint.port });
     let buffer = "";
     let settled = false;
     const finish = (value) => {
@@ -605,3 +715,8 @@ if (sideband) {
   });
   sideband.on("error", () => {});
 }
+
+// Exactly one endpoint carries this proxy. Selection runs after the sideband
+// is ready and completes before any ACP byte is forwarded; a total failure
+// exits here with one actionable error instead of leaving the Hub waiting.
+startSession(await selectEndpoint());

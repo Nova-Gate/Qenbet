@@ -506,3 +506,30 @@ test("an agent on an unregistered node fails closed and reports a configuration 
   });
   await assert.rejects(hub.retryExecution("retry-ghost"), /not registered/);
 });
+
+test("the agent test API reports a malformed endpoint list without dialing", { timeout: 20_000 }, async (t) => {
+  const directory = await newDirectory(t, "qenbet-nodes-endpoints-");
+  await writeFile(join(directory, "token"), "a".repeat(64), { mode: 0o600 });
+  const configPath = join(directory, "agent.json");
+  await writeFile(configPath, JSON.stringify({
+    agentId: "dell-fake",
+    endpoints: [{ host: "127.0.0.1", port: "43118" }],
+    tokenFile: join(directory, "token"),
+  }));
+  const app = await startApp(directory, [{
+    id: "dell-fake",
+    name: "Dell Fake",
+    nodeId: "test-dell",
+    transport: "remote-acp",
+    config: configPath,
+    centralWorkspace: join(directory, "central"),
+    color: "pink",
+    enabled: true,
+  }]);
+  t.after(async () => stopProcess(app.child));
+  const health = await request(app, "/api/agents/dell-fake/test", { method: "POST" });
+  assert.equal(health.status, "misconfigured");
+  assert.match(health.error, /Invalid agent configuration/i);
+  assert.match(health.error, /integer between 1 and 65535/i);
+  assert.equal(health.error.includes(directory), false, "the API must not echo Hub paths");
+});

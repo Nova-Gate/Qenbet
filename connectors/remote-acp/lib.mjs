@@ -4,6 +4,7 @@ import { timingSafeEqual } from "node:crypto";
 
 const CONTROL_CHARS = /[\u0000-\u001F\u007F]/;
 const SAFE_AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const MAX_AGENT_ENDPOINTS = 8;
 
 const ipv6Groups = (input) => {
   let text = input;
@@ -145,6 +146,40 @@ export async function readConfig(path) {
   const root = resolve(dirname(configPath), "..");
   const fromRoot = (value) => (value ? resolve(root, value) : value);
   return { ...config, configPath, root, fromRoot };
+}
+
+// A Hub-side agent config names the node it dials. The legacy single
+// host/port pair is passed through exactly as before; an ordered `endpoints`
+// list is validated here so a copied or malformed file fails before a token
+// is sent or a socket is opened. Every entry still has to pass the full
+// connection handshake (agent ID, token, exact node ID) at dial time.
+export function normalizeAgentEndpoints(config) {
+  const fail = (message) => { throw new Error(`Invalid agent configuration: ${message}`); };
+  if (!config || typeof config !== "object" || Array.isArray(config)) fail("the config must be a JSON object.");
+  const legacy = config.host !== undefined || config.port !== undefined;
+  if (config.endpoints === undefined) {
+    if (!legacy) fail("host and port are required when endpoints are not declared.");
+    return [{ host: config.host, port: config.port }];
+  }
+  if (legacy) fail("declare either host/port or endpoints, not both.");
+  if (!Array.isArray(config.endpoints) || config.endpoints.length === 0) fail("endpoints must be a non-empty array.");
+  if (config.endpoints.length > MAX_AGENT_ENDPOINTS) fail(`endpoints must contain at most ${MAX_AGENT_ENDPOINTS} entries.`);
+  const seen = new Set();
+  return config.endpoints.map((entry, index) => {
+    const label = `endpoints[${index}]`;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) fail(`${label} must be an object.`);
+    if (typeof entry.host !== "string" || !entry.host) fail(`${label}.host is required.`);
+    if (entry.host.trim() !== entry.host) fail(`${label}.host must not have leading or trailing whitespace.`);
+    if (entry.host.length > 255) fail(`${label}.host must be at most 255 characters.`);
+    if (CONTROL_CHARS.test(entry.host)) fail(`${label}.host must be a single host without control characters.`);
+    if (!Number.isInteger(entry.port) || entry.port < 1 || entry.port > 65_535) {
+      fail(`${label}.port must be an integer between 1 and 65535.`);
+    }
+    const key = `${entry.host.toLowerCase()}:${entry.port}`;
+    if (seen.has(key)) fail(`${label} duplicates ${entry.host}:${entry.port}.`);
+    seen.add(key);
+    return { host: entry.host, port: entry.port };
+  });
 }
 
 export async function readToken(path) {
