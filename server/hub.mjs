@@ -960,24 +960,27 @@ export class Hub {
 
   async writeGeneratedConfig(path, value) {
     const temporary = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`);
-    let handle;
     try {
-      handle = await open(temporary, "wx", 0o600);
-      await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`);
-      await handle.sync();
-    } catch (error) {
-      throw controlProblem(`The generated connector config could not be written (${error.code ?? "error"}).`, "GENERATED_CONFIG_IO", 500);
-    } finally {
-      await handle?.close().catch(() => {});
-    }
-    try {
-      await link(temporary, path);
-    } catch (error) {
-      if (error.code === "EEXIST") {
-        throw controlProblem("A generated connector config already exists for the allocated agent ID.", "GENERATED_CONFIG_EXISTS", 500);
+      let handle;
+      try {
+        handle = await open(temporary, "wx", 0o600);
+        await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`);
+        await handle.sync();
+      } catch (error) {
+        throw controlProblem(`The generated connector config could not be written (${error.code ?? "error"}).`, "GENERATED_CONFIG_IO", 500);
+      } finally {
+        await handle?.close().catch(() => {});
       }
-      throw controlProblem(`The generated connector config could not be published (${error.code ?? "error"}).`, "GENERATED_CONFIG_IO", 500);
+      try {
+        await link(temporary, path);
+      } catch (error) {
+        if (error.code === "EEXIST") {
+          throw controlProblem("A generated connector config already exists for the allocated agent ID.", "GENERATED_CONFIG_EXISTS", 500);
+        }
+        throw controlProblem(`The generated connector config could not be published (${error.code ?? "error"}).`, "GENERATED_CONFIG_IO", 500);
+      }
     } finally {
+      // A failed write or fsync must not leave a temporary connector file behind.
       await rm(temporary, { force: true }).catch(() => {});
     }
   }
@@ -1813,6 +1816,15 @@ export class Hub {
           revocation = "not-managed";
         } else if (force) {
           revocation = "unconfirmed";
+        } else if (error.code === "BOOTSTRAP_UNAVAILABLE") {
+          // The node is healthy but this was its last remote ACP connection
+          // source, so there is no channel left to send the unregister on.
+          throw controlProblem(
+            `Node "${definition.nodeId}" has no other remote ACP connection source, so agent ${generated.nodeAgentId} could not be unregistered. Remove it on the node, or force removal to leave the node registration active.`,
+            "REVOCATION_UNCONFIRMED",
+            409,
+            { nodeAgentId: generated.nodeAgentId },
+          );
         } else {
           throw controlProblem(
             `The node could not unregister agent ${generated.nodeAgentId}: ${error.message} The agent was not removed; retry when the node is reachable, or force removal to leave the node registration active.`,

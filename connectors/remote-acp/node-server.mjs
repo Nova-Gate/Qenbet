@@ -142,6 +142,11 @@ async function serveAcp(socket, handshake) {
     return;
   }
   const { workspace, stateRoot } = paths;
+  // A client can disconnect while the awaits above are still pending. Node has
+  // already emitted "close" in that case, so attaching a listener now would
+  // never fire and the active count would leak forever. Check synchronously,
+  // then mark and attach with no await in between.
+  if (socket.destroyed) return;
   markActive(agent.agentId);
   socket.once("close", () => markInactive(agent.agentId));
   // The ready frame lets the proxy verify this node's identity before any ACP

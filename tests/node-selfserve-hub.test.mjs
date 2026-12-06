@@ -32,6 +32,16 @@ async function stopProcess(child) {
   await withTimeout(exited, 10_000, "Process shutdown timed out").catch(() => {});
 }
 
+async function runProbe(command, args, timeout = 20_000) {
+  const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (chunk) => { stdout += chunk; });
+  child.stderr.on("data", (chunk) => { stderr += chunk; });
+  const code = await withTimeout(once(child, "exit").then(([exitCode]) => exitCode), timeout, "Probe timed out");
+  return { code, stdout, stderr };
+}
+
 async function newDirectory(t, prefix) {
   const directory = await mkdtemp(join(tmpdir(), prefix));
   t.after(async () => { await rm(directory, { recursive: true, force: true }); });
@@ -587,5 +597,73 @@ test("Hub deletion reports unconfirmed revocation and force keeps the node regis
   assert.equal(forced.revocation, "unconfirmed");
   const afterForce = await readState(app);
   assert.equal(afterForce.agentDefinitions.some((definition) => definition.id === agent.id), false);
+  await stat(configPath);
+});
+
+test("a failed generated-config write removes its temp file", { timeout: 30_000 }, async (t) => {
+  const { directory } = await newDirectory(t, "qenbet-selfserve-hub-temp-");
+  const generated = join(directory, "hub", "generated");
+  await mkdir(generated, { recursive: true, mode: 0o700 });
+  const probe = join(directory, "hub-write-probe.mjs");
+  const hubUrl = resolve(root, "server/hub.mjs");
+  await writeFile(probe, [
+    'import { createRequire } from "node:module";',
+    "const require = createRequire(import.meta.url);",
+    'const fs = require("node:fs");',
+    "const realOpen = fs.promises.open;",
+    "fs.promises.open = async (path, ...rest) => {",
+    "  const handle = await realOpen(path, ...rest);",
+    '  if (String(path).endsWith(".tmp")) {',
+    '    handle.writeFile = async () => { throw Object.assign(new Error("injected write failure"), { code: "EIO" }); };',
+    "  }",
+    "  return handle;",
+    "};",
+    `const { Hub } = await import(${JSON.stringify(hubUrl)});`,
+    "const hub = Object.create(Hub.prototype);",
+    `try { await hub.writeGeneratedConfig(${JSON.stringify(join(generated, "agent.json"))}, { hello: "world" }); console.log("UNEXPECTED"); }`,
+    'catch (error) { console.log(error.code ?? "NO_CODE"); }',
+    "",
+  ].join("\n"));
+  const result = await runProbe(process.execPath, [probe]);
+  assert.equal(result.stdout.trim(), "GENERATED_CONFIG_IO", result.stderr);
+  assert.deepEqual(await readdir(generated), [], "the temp generated config must be removed after a failed write");
+});
+
+test("deleting a node's last remote agent reports a distinct source-unavailable reason", { timeout: 30_000 }, async (t) => {
+  const { directory } = await newDirectory(t, "qenbet-selfserve-last-");
+  const hubDirectory = join(directory, "hub");
+  const generated = join(hubDirectory, "generated");
+  await mkdir(generated, { recursive: true, mode: 0o700 });
+  const nodeAgentId = `a${"2".repeat(32)}`;
+  const configPath = join(generated, `${nodeAgentId}.json`);
+  await writeFile(configPath, JSON.stringify({ agentId: nodeAgentId, generatedBy: "qenbet-hub/1", nodeId: "dell" }), { mode: 0o600 });
+  const state = baseState({
+    nodes: [nodeRecord("dell")],
+    agentDefinitions: [{
+      id: "last-remote",
+      name: "Last Remote",
+      nodeId: "dell",
+      transport: "remote-acp",
+      config: configPath,
+      centralWorkspace: "runtime/hub/central",
+      color: "pink",
+      enabled: true,
+    }],
+  });
+  const statePath = join(directory, "hub-state.json");
+  await writeFile(statePath, `${JSON.stringify(state, null, 2)}\n`);
+  const hub = new Hub({ root, statePath, agents: [], attachmentGcIntervalMs: 0 });
+  await hub.load();
+  t.after(async () => { await hub.stop().catch(() => {}); });
+
+  await assert.rejects(
+    hub.removeAgent("last-remote"),
+    (error) => error.code === "REVOCATION_UNCONFIRMED"
+      && error.status === 409
+      && /has no other remote ACP connection source/.test(error.message)
+      && /Remove it on the node, or force removal/.test(error.message)
+      && error.details?.nodeAgentId === nodeAgentId,
+  );
+  assert.equal(hub.state.agentDefinitions.some((definition) => definition.id === "last-remote"), true);
   await stat(configPath);
 });

@@ -1,4 +1,4 @@
-import { link, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, unlink } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { isPathInside, parseRegistrationRecord, registrationTitleIssue, SAFE_AGENT_ID } from "./lib.mjs";
@@ -151,22 +151,30 @@ export class RegistrationStore {
     return records;
   }
 
+  // Path-only unlinking is unsafe: a stale takeover may have replaced the lock
+  // after a long critical section. The open handle pins our inode, so compare
+  // the path's current inode with ours before removing it.
+  async lockStillOurs(lockPath, identity) {
+    if (!identity) return false;
+    const current = await lstat(lockPath).catch(() => null);
+    return Boolean(current && current.ino === identity.ino && current.dev === identity.dev);
+  }
+
   async withLock(operation) {
     const lockPath = join(this.root, LOCK_NAME);
     const deadline = Date.now() + LOCK_WAIT_MS;
-    let handle = null;
-    while (!handle) {
+    let lock = null;
+    while (!lock) {
+      let handle;
       try {
         handle = await open(lockPath, "wx", 0o600);
-        await handle.writeFile(`${JSON.stringify({ pid: process.pid, at: new Date().toISOString() })}\n`);
       } catch (error) {
+        // An open failure that is not EEXIST says nothing about ownership of an
+        // existing lock (EMFILE/ENOSPC/EACCES can race another listener's live
+        // lock). Never unlink here.
         if (error.code !== "EEXIST") {
-          await handle?.close().catch(() => {});
-          await unlink(lockPath).catch(() => {});
           throw problem("The registration lock could not be created.", "REGISTRATION_IO", 500);
         }
-        await handle?.close().catch(() => {});
-        handle = null;
         const info = await lstat(lockPath).catch(() => null);
         if (!info) continue;
         if (Date.now() - info.mtimeMs > LOCK_STALE_MS) {
@@ -175,40 +183,56 @@ export class RegistrationStore {
         }
         if (Date.now() > deadline) throw problem("The registration store is busy; retry shortly.", "REGISTRATION_BUSY", 503);
         await delay(LOCK_POLL_MS);
+        continue;
       }
+      let identity;
+      try {
+        identity = await handle.stat();
+        await handle.writeFile(`${JSON.stringify({ pid: process.pid, at: new Date().toISOString(), token: randomBytes(8).toString("hex") })}\n`);
+      } catch (error) {
+        if (await this.lockStillOurs(lockPath, identity)) await unlink(lockPath).catch(() => {});
+        await handle.close().catch(() => {});
+        throw problem("The registration lock could not be created.", "REGISTRATION_IO", 500);
+      }
+      lock = { handle, identity };
     }
     try {
       return await operation();
     } finally {
-      await handle.close().catch(() => {});
-      await unlink(lockPath).catch(() => {});
+      // Keep the handle open while comparing so our inode cannot be reused by a
+      // new holder, and remove the path only when it still names our lock.
+      if (await this.lockStillOurs(lockPath, lock.identity)) await unlink(lockPath).catch(() => {});
+      await lock.handle.close().catch(() => {});
     }
   }
 
   async writeRecord(record) {
     const final = this.recordPath(record.agentId);
     const temp = join(this.root, `.${record.agentId}.${randomBytes(6).toString("hex")}.tmp`);
-    let handle;
     try {
-      handle = await open(temp, "wx", 0o600);
-      await handle.writeFile(`${JSON.stringify(record, null, 2)}\n`);
-      await handle.sync();
-    } catch (error) {
-      throw problem(`The registration file could not be written (${error.code ?? "error"}).`, "REGISTRATION_IO", 500);
+      let handle;
+      try {
+        handle = await open(temp, "wx", 0o600);
+        await handle.writeFile(`${JSON.stringify(record, null, 2)}\n`);
+        await handle.sync();
+      } catch (error) {
+        throw problem(`The registration file could not be written (${error.code ?? "error"}).`, "REGISTRATION_IO", 500);
+      } finally {
+        await handle?.close().catch(() => {});
+      }
+      try {
+        // link() is the cross-process arbiter: the final name appears complete or
+        // not at all, and an existing file is never overwritten.
+        await link(temp, final);
+      } catch (error) {
+        if (error.code === "EEXIST") return { created: false, existing: true };
+        throw problem(`The registration file could not be published (${error.code ?? "error"}).`, "REGISTRATION_IO", 500);
+      }
+      return { created: true };
     } finally {
-      await handle?.close().catch(() => {});
-    }
-    try {
-      // link() is the cross-process arbiter: the final name appears complete or
-      // not at all, and an existing file is never overwritten.
-      await link(temp, final);
-    } catch (error) {
+      // A failed write or fsync must not leave a temporary identity file behind.
       await rm(temp, { force: true }).catch(() => {});
-      if (error.code === "EEXIST") return { created: false, existing: true };
-      throw problem(`The registration file could not be published (${error.code ?? "error"}).`, "REGISTRATION_IO", 500);
     }
-    await rm(temp, { force: true }).catch(() => {});
-    return { created: true };
   }
 
   matches(record, { title, sourceAgentId }) {
@@ -354,6 +378,21 @@ export async function createRegistrationStore({
       await mkdir(root.absolute, { mode: 0o700 });
     } catch (error) {
       return reject(`The registration root could not be created (${error.code ?? "error"}).`);
+    }
+  } else {
+    // An operator may pre-create the root with a looser mode. IDs and titles
+    // would then be listable by other local users. Tighten it when this user
+    // owns it; refuse when it is too open and cannot be safely changed.
+    try {
+      const info = await lstat(root.absolute);
+      const uid = typeof process.getuid === "function" ? process.getuid() : null;
+      if (uid !== null && info.uid === uid) {
+        if ((info.mode & 0o777) !== 0o700) await chmod(root.absolute, 0o700);
+      } else if ((info.mode & 0o077) !== 0) {
+        return reject("The registration root is accessible to other users and is not owned by the node user.");
+      }
+    } catch (error) {
+      return reject(`The registration root permissions could not be tightened (${error.code ?? "error"}).`);
     }
   }
   let real;

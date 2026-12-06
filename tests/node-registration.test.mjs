@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -34,6 +34,19 @@ async function stopProcess(child) {
   const exited = once(child, "exit");
   child.kill("SIGTERM");
   await withTimeout(exited, 5_000, "Process shutdown timed out").catch(() => {});
+}
+
+// Run a probe in a fresh process. Probes that must fail an fs operation patch
+// node:fs before importing the module under test, which needs a clean module
+// cache; the EMFILE probe also needs its own file-descriptor limit.
+async function runProbe(command, args, timeout = 20_000) {
+  const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (chunk) => { stdout += chunk; });
+  child.stderr.on("data", (chunk) => { stderr += chunk; });
+  const code = await withTimeout(once(child, "exit").then(([exitCode]) => exitCode), timeout, "Probe timed out");
+  return { code, stdout, stderr };
 }
 
 async function newDirectory(t, prefix) {
@@ -664,6 +677,113 @@ test("an active ACP connection blocks unregister until it closes", { timeout: 30
     }
   }
   assert.equal(removed, true, "unregister must succeed after the ACP connection closes");
+});
+
+test("an abandoned handshake never leaves the agent busy", { timeout: 30_000 }, async (t) => {
+  const { directory, token } = await newDirectory(t, "qenbet-selfserve-abandon-");
+  const source = await writeSourceHarness(directory);
+  const node = await startNode(join(directory, "node"), {
+    nodeId: "dell",
+    tokenFile: join(directory, "token"),
+    workspaceRoot: join(directory, "workspaces"),
+    stateRoot: join(directory, "state"),
+    registration: { root: join(directory, "registrations"), sources: ["dell-fake"] },
+    agents: [{ agentId: "dell-fake", title: "Dell Source", command: source }],
+  });
+  t.after(async () => { await stopProcess(node.child); });
+  const control = await ControlClient.open(node.port, token);
+  t.after(() => control.close());
+  const agentId = `a${randomBytes(16).toString("hex")}`;
+  await control.request("qenbet/agents/register", { agentId, title: "Abandoned Agent", sourceAgentId: "dell-fake" });
+
+  // A valid handshake that disconnects before reading qenbet.ready. The node is
+  // still resolving the record and creating directories, so the close may land
+  // before serveAcp attaches its close listener. An abandoned handshake must
+  // never count as an active connection.
+  const socket = net.connect(node.port, "127.0.0.1");
+  socket.on("error", () => {});
+  socket.end(`${JSON.stringify({ type: "qenbet.connect", version: 2, agentId, token })}\n`);
+  await delay(250);
+
+  const removed = await control.request("qenbet/agents/unregister", { agentId });
+  assert.deepEqual(removed, { removed: true, agentId });
+});
+
+test("a non-EEXIST lock open failure leaves another listener's lock untouched", { timeout: 30_000 }, async (t) => {
+  const { directory } = await newDirectory(t, "qenbet-selfserve-lock-");
+  const rootDir = join(directory, "registrations");
+  await mkdir(rootDir, { mode: 0o700 });
+  const lockPath = join(rootDir, ".register.lock");
+  const foreign = `${JSON.stringify({ pid: 424242, at: new Date().toISOString() })}\n`;
+  await writeFile(lockPath, foreign, { mode: 0o600 });
+  const probe = join(directory, "emfile-probe.mjs");
+  const storeUrl = resolve(root, "connectors/remote-acp/registration-store.mjs");
+  await writeFile(probe, [
+    'import { open } from "node:fs/promises";',
+    `import { RegistrationStore } from ${JSON.stringify(storeUrl)};`,
+    `const store = new RegistrationStore({ root: ${JSON.stringify(rootDir)}, nodeId: "dell", sources: new Set(["dell-fake"]), staticAgents: new Map([["dell-fake", { agentId: "dell-fake", title: "Source", command: "x" }]]), log: () => {} });`,
+    "const fds = [];",
+    'try { for (;;) fds.push(await open("/dev/null", "r")); } catch {}',
+    'try { await store.register({ agentId: "a1", title: "Lock Probe", sourceAgentId: "dell-fake" }); console.log("UNEXPECTED"); }',
+    'catch (error) { console.log(error.code ?? "NO_CODE"); }',
+    "",
+  ].join("\n"));
+  // A low descriptor limit makes open(lockPath, "wx") fail with EMFILE while
+  // another listener's lock file exists; that error must never remove the lock.
+  const result = await runProbe("/bin/sh", ["-c", `ulimit -n 64; exec ${JSON.stringify(process.execPath)} ${JSON.stringify(probe)}`]);
+  assert.equal(result.stdout.trim(), "REGISTRATION_IO", result.stderr);
+  assert.equal(await readFile(lockPath, "utf8"), foreign, "a failed lock open must not unlink another listener's lock");
+});
+
+test("a failed record write leaves no temporary file behind", { timeout: 30_000 }, async (t) => {
+  const { directory } = await newDirectory(t, "qenbet-selfserve-temp-");
+  const rootDir = join(directory, "registrations");
+  await mkdir(rootDir, { mode: 0o700 });
+  const probe = join(directory, "write-failure-probe.mjs");
+  const storeUrl = resolve(root, "connectors/remote-acp/registration-store.mjs");
+  await writeFile(probe, [
+    'import { createRequire } from "node:module";',
+    "const require = createRequire(import.meta.url);",
+    'const fs = require("node:fs");',
+    "const realOpen = fs.promises.open;",
+    "fs.promises.open = async (path, ...rest) => {",
+    "  const handle = await realOpen(path, ...rest);",
+    '  if (String(path).endsWith(".tmp")) {',
+    '    handle.writeFile = async () => { throw Object.assign(new Error("injected write failure"), { code: "EIO" }); };',
+    "  }",
+    "  return handle;",
+    "};",
+    `const { RegistrationStore } = await import(${JSON.stringify(storeUrl)});`,
+    `const store = new RegistrationStore({ root: ${JSON.stringify(rootDir)}, nodeId: "dell", sources: new Set(["dell-fake"]), staticAgents: new Map([["dell-fake", { agentId: "dell-fake", title: "Source", command: "x" }]]), log: () => {} });`,
+    'try { await store.register({ agentId: "a1", title: "Temp Probe", sourceAgentId: "dell-fake" }); console.log("UNEXPECTED"); }',
+    'catch (error) { console.log(error.code ?? "NO_CODE"); }',
+    "",
+  ].join("\n"));
+  const result = await runProbe(process.execPath, [probe]);
+  assert.equal(result.stdout.trim(), "REGISTRATION_IO", result.stderr);
+  assert.deepEqual(await readdir(rootDir), [], "the temp identity file must be removed after a failed write");
+});
+
+test("an existing registration root is tightened to 0700", async (t) => {
+  const { directory } = await newDirectory(t, "qenbet-selfserve-rootmode-");
+  await mkdir(join(directory, "workspaces"), { recursive: true });
+  await mkdir(join(directory, "state"), { recursive: true });
+  const rootDir = join(directory, "registrations");
+  await mkdir(rootDir, { mode: 0o755 });
+  await chmod(rootDir, 0o755);
+  const created = await createRegistrationStore({
+    policy: { root: rootDir, sources: ["dell-fake"] },
+    fromRoot: (value) => value,
+    nodeId: "dell",
+    staticAgents: new Map([["dell-fake", { agentId: "dell-fake", title: "Dell Source", command: harnessScript }]]),
+    workspaceRoot: join(directory, "workspaces"),
+    stateRoot: join(directory, "state"),
+    tokenFile: join(directory, "token"),
+    log: () => {},
+  });
+  assert.equal(created.reason, null);
+  assert.ok(created.store);
+  assert.equal((await stat(rootDir)).mode & 0o777, 0o700);
 });
 
 test("maxAgents is optional and enforced only when configured", { timeout: 30_000 }, async (t) => {
