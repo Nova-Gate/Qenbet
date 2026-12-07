@@ -210,6 +210,36 @@ async function readState(app) {
   return JSON.parse(await readFile(app.statePath, "utf8"));
 }
 
+const nodeListing = (extra = {}) => ({
+  supported: true,
+  nodeId: "dell",
+  maxAgents: null,
+  sources: ["dell-fake"],
+  agents: [{ agentId: "dell-fake", title: "Dell Source", managed: false, available: true }],
+  ...extra,
+});
+
+// In-process Hub with one valid bootstrap config and a scripted control
+// channel, so dropped-reply and reconnect scenarios run without a live node.
+async function scriptedRegistrationHub(t, prefix, controlRequest) {
+  const { directory } = await newDirectory(t, prefix);
+  await writeFile(join(directory, "token"), `${"z".repeat(64)}\n`);
+  const hubDirectory = join(directory, "hub");
+  await mkdir(hubDirectory, { recursive: true });
+  const bootstrapPath = join(hubDirectory, "agent.json");
+  await writeFile(bootstrapPath, JSON.stringify({ agentId: "dell-fake", host: "127.0.0.1", port: 9, tokenFile: "token" }));
+  const hub = new Hub({
+    root,
+    statePath: join(directory, "hub-state.json"),
+    agents: [bootstrapDefinition({ id: "bootstrap", name: "Dell Source", nodeId: "dell", config: bootstrapPath })],
+    attachmentGcIntervalMs: 0,
+  });
+  await hub.load();
+  t.after(async () => { await hub.stop().catch(() => {}); });
+  hub.runtime.controlRequest = controlRequest;
+  return { directory, hubDirectory, hub };
+}
+
 // A real node plus a Hub seeded with one node and one manually configured
 // remote ACP bootstrap agent. The node is the only authority for the command:
 // the Hub writes an identity-only connector config and names a source agent.
@@ -666,4 +696,123 @@ test("deleting a node's last remote agent reports a distinct source-unavailable 
   );
   assert.equal(hub.state.agentDefinitions.some((definition) => definition.id === "last-remote"), true);
   await stat(configPath);
+});
+
+test("a dropped registration reply names the node identity when the node cannot be checked", { timeout: 30_000 }, async (t) => {
+  let registeredId = null;
+  let listCalls = 0;
+  const { hub, hubDirectory } = await scriptedRegistrationHub(t, "qenbet-selfserve-dropped-", async (agentId, method, params = {}) => {
+    if (method === "qenbet/agents/list") {
+      listCalls += 1;
+      if (listCalls === 1) return nodeListing();
+      throw new Error("The control channel is closed.");
+    }
+    if (method === "qenbet/agents/register") {
+      registeredId = params.agentId;
+      throw Object.assign(new Error("The control connection closed."), { code: "CONTROL_FAILED" });
+    }
+    throw Object.assign(new Error("unexpected control method"), { code: "METHOD_NOT_FOUND" });
+  });
+  const failure = await hub.registerNodeAgent("dell", { name: "Dropped Agent" }).then(() => null, (error) => error);
+  assert.ok(failure, "a registration the node cannot confirm must fail");
+  assert.match(registeredId, /^a[0-9a-f]{32}$/);
+  assert.equal(failure.code, "REGISTRATION_UNCONFIRMED");
+  assert.equal(failure.status, 502);
+  assert.equal(failure.details?.nodeAgentId, registeredId);
+  assert.match(failure.message, new RegExp(registeredId));
+  assert.match(failure.message, /may hold a registration/);
+  assert.match(failure.message, /check the node's registration store/);
+  assert.match(failure.message, /No Hub agent was created/);
+  assert.equal(listCalls, 2, "exactly one reconciliation list must be attempted");
+  assert.deepEqual(await readdir(join(hubDirectory, "generated")), [], "the generated config must be removed");
+  assert.equal(hub.state.agentDefinitions.length, 1);
+  assert.equal(hub.state.version, 10);
+});
+
+test("a dropped registration reply is adopted when the node did create the agent", { timeout: 30_000 }, async (t) => {
+  let registeredId = null;
+  const methods = [];
+  const { hub } = await scriptedRegistrationHub(t, "qenbet-selfserve-adopt-", async (agentId, method, params = {}) => {
+    methods.push(method);
+    if (method === "qenbet/agents/list") {
+      return registeredId
+        ? nodeListing({
+          agents: [
+            ...nodeListing().agents,
+            { agentId: registeredId, title: "Recovered Agent", sourceAgentId: "dell-fake", createdAt: timestamp(), managed: true, available: true },
+          ],
+        })
+        : nodeListing();
+    }
+    if (method === "qenbet/agents/register") {
+      registeredId = params.agentId;
+      throw Object.assign(new Error("The control connection closed."), { code: "CONTROL_FAILED" });
+    }
+    throw Object.assign(new Error("unexpected control method"), { code: "METHOD_NOT_FOUND" });
+  });
+  const result = await hub.registerNodeAgent("dell", { name: "Recovered Agent" });
+  assert.match(registeredId, /^a[0-9a-f]{32}$/);
+  assert.deepEqual(methods, ["qenbet/agents/list", "qenbet/agents/register", "qenbet/agents/list"]);
+  assert.equal(result.nodeAgent.agentId, registeredId);
+  assert.equal(result.nodeAgent.created, false, "the adopted identity must be reported as already created on the node");
+  assert.equal(result.agent.name, "Recovered Agent");
+  assert.equal(result.agent.nodeId, "dell");
+  assert.equal(hub.state.agentDefinitions.length, 2);
+  assert.equal(hub.state.version, 10);
+  const generated = JSON.parse(await readFile(result.config, "utf8"));
+  assert.equal(generated.agentId, registeredId);
+  assert.equal(generated.generatedBy, "qenbet-hub/1");
+});
+
+test("a dropped registration reply is reported as not created when the node has no record", { timeout: 30_000 }, async (t) => {
+  let registeredId = null;
+  const { hub, hubDirectory } = await scriptedRegistrationHub(t, "qenbet-selfserve-absent-", async (agentId, method, params = {}) => {
+    if (method === "qenbet/agents/list") return nodeListing();
+    if (method === "qenbet/agents/register") {
+      registeredId = params.agentId;
+      throw new Error("Control channel exited (1).");
+    }
+    throw Object.assign(new Error("unexpected control method"), { code: "METHOD_NOT_FOUND" });
+  });
+  const failure = await hub.registerNodeAgent("dell", { name: "Absent Agent" }).then(() => null, (error) => error);
+  assert.ok(failure, "a registration the node did not create must fail");
+  assert.match(registeredId, /^a[0-9a-f]{32}$/);
+  assert.equal(failure.code, "REGISTRATION_FAILED");
+  assert.equal(failure.status, 502);
+  assert.equal(failure.details?.nodeAgentId, registeredId);
+  assert.match(failure.message, new RegExp(`did not create agent ${registeredId}`));
+  assert.match(failure.message, /No Hub agent was created/);
+  assert.deepEqual(await readdir(join(hubDirectory, "generated")), []);
+  assert.equal(hub.state.agentDefinitions.length, 1);
+  assert.equal(hub.state.version, 10);
+});
+
+test("a timed-out registration reply still reconciles and reports the timeout", { timeout: 30_000 }, async (t) => {
+  let registeredId = null;
+  let listCalls = 0;
+  const { hub, hubDirectory } = await scriptedRegistrationHub(t, "qenbet-selfserve-timeout-", async (agentId, method, params = {}) => {
+    if (method === "qenbet/agents/list") {
+      listCalls += 1;
+      if (listCalls === 1) return nodeListing();
+      throw new Error("Control request qenbet/agents/list timed out.");
+    }
+    if (method === "qenbet/agents/register") {
+      registeredId = params.agentId;
+      throw new Error("Control request qenbet/agents/register timed out.");
+    }
+    throw Object.assign(new Error("unexpected control method"), { code: "METHOD_NOT_FOUND" });
+  });
+  const failure = await hub.registerNodeAgent("dell", { name: "Timeout Agent" }).then(() => null, (error) => error);
+  assert.ok(failure, "a registration the node cannot confirm must fail");
+  assert.match(registeredId, /^a[0-9a-f]{32}$/);
+  assert.equal(failure.code, "REGISTRATION_TIMEOUT");
+  assert.equal(failure.status, 504);
+  assert.equal(failure.details?.nodeAgentId, registeredId);
+  assert.match(failure.message, new RegExp(registeredId));
+  assert.match(failure.message, /after the timeout/);
+  assert.match(failure.message, /No Hub agent was created/);
+  assert.equal(listCalls, 2, "exactly one reconciliation list must be attempted");
+  assert.deepEqual(await readdir(join(hubDirectory, "generated")), []);
+  assert.equal(hub.state.agentDefinitions.length, 1);
+  assert.equal(hub.state.version, 10);
 });

@@ -116,6 +116,22 @@ const registrationTitleIssue = (value) => {
 };
 const nodeLooksUnreachable = (error) => /ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EHOSTUNREACH|could not connect|timed out|no handshake response/i.test(String(error?.message ?? ""))
   || ["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "ENOTFOUND", "EHOSTUNREACH"].includes(error?.code);
+// A control failure without a node result does not prove the request was not
+// applied. The local ACP client rejects without a code (closed sideband,
+// exited proxy, unsendable frame); the remote proxy maps a dropped node
+// connection to CONTROL_FAILED ("The control connection closed."); a raw
+// socket failure carries its syscall code. Any of those can follow a request
+// the node already processed, so they are reconciled like a timeout. A
+// structured node error keeps its own code and stays definitive.
+const SOCKET_FAILURE_CODES = new Set(["ECONNRESET", "ECONNREFUSED", "ECONNABORTED", "EPIPE", "ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH", "ENOTFOUND", "EAI_AGAIN"]);
+const registrationOutcomeUnknown = (error) => Boolean(error) && (
+  error.code === "REGISTRATION_TIMEOUT"
+  || /timed out/i.test(String(error.message ?? ""))
+  || error.code === undefined
+  || error.code === null
+  || error.code === "CONTROL_FAILED"
+  || SOCKET_FAILURE_CODES.has(error.code)
+);
 const MAX_WARNING_ENTRIES = 20;
 const MAX_WARNING_PATH = 120;
 const MAX_WARNING_REASON = 200;
@@ -1082,24 +1098,42 @@ export class Hub {
         nodeAgent = { ...result.agent, created: result.created !== false };
       } catch (error) {
         const timedOut = error.code === "REGISTRATION_TIMEOUT" || /timed out/i.test(String(error.message ?? ""));
-        if (timedOut) {
-          // The node may have created the identity before its reply was lost.
-          // Reconcile with the shared store before declaring failure.
-          let confirmed = null;
+        if (timedOut || registrationOutcomeUnknown(error)) {
+          // The node may have created the identity before its reply was lost
+          // (a timeout or a dropped control connection). Reconcile with the
+          // node's authoritative list before declaring failure.
+          let listed = null;
           try {
-            const listed = await this.runtime.controlRequest(bootstrap.agent.id, "qenbet/agents/list", {}, 5_000);
-            confirmed = listed?.agents?.find((candidate) => candidate?.agentId === nodeAgentId) ?? null;
+            const result = await this.runtime.controlRequest(bootstrap.agent.id, "qenbet/agents/list", {}, 5_000);
+            if (result && Array.isArray(result.agents)) listed = result;
           } catch {
-            confirmed = null;
+            listed = null;
           }
+          const confirmed = listed?.agents.find((candidate) => candidate?.agentId === nodeAgentId) ?? null;
           if (confirmed) {
             nodeAgent = { ...confirmed, created: false };
           } else {
             await rm(finalPath, { force: true }).catch(() => {});
+            if (timedOut) {
+              throw controlProblem(
+                `The node did not confirm the registration of ${nodeAgentId}. The node may have created it after the timeout; check the node's registration store before retrying. No Hub agent was created.`,
+                "REGISTRATION_TIMEOUT",
+                504,
+                { nodeAgentId },
+              );
+            }
+            if (listed) {
+              throw controlProblem(
+                `The node did not create agent ${nodeAgentId}; its agent list confirms no such registration. No Hub agent was created.`,
+                "REGISTRATION_FAILED",
+                502,
+                { nodeAgentId },
+              );
+            }
             throw controlProblem(
-              `The node did not confirm the registration of ${nodeAgentId}. The node may have created it after the timeout; check the node's registration store before retrying. No Hub agent was created.`,
-              "REGISTRATION_TIMEOUT",
-              504,
+              `The control connection to node "${nodeId}" was lost before it confirmed the registration of ${nodeAgentId}. The node may hold a registration for this id; check the node's registration store before retrying. No Hub agent was created.`,
+              "REGISTRATION_UNCONFIRMED",
+              502,
               { nodeAgentId },
             );
           }
