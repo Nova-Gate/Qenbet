@@ -10,6 +10,7 @@ const attachmentList = document.querySelector("#attachment-list");
 const agentList = document.querySelector("#agent-list");
 const roomList = document.querySelector("#room-list");
 const mentionRow = document.querySelector("#mention-row");
+const mentionSuggestions = document.querySelector("#mention-suggestions");
 const connectionState = document.querySelector("#connection-state");
 const toast = document.querySelector("#toast");
 let state = { rooms: [], agents: [], nodes: null, teams: [], tasks: [], messages: [], executions: [], approvals: [] };
@@ -26,6 +27,9 @@ let sending = false;
 let centralWorkspaceAuthored = false;
 const roomDrafts = new Map();
 const questionDrafts = new Map();
+let mentionChoices = [];
+let mentionChoiceIndex = 0;
+let mentionTokenStart = -1;
 
 function showToast(text) {
   toast.textContent = text;
@@ -868,6 +872,136 @@ function address(agentName) {
   input.value = existing.toLowerCase().startsWith(mention.toLowerCase()) ? input.value : `${mention} ${existing}`;
   input.focus();
   closeDrawers();
+  updateMentionSuggestions();
+}
+
+// Names the mention parser knows about, including disabled or out-of-room
+// agents: the parser consumes them even though they produce no recipients, so
+// the suggestion scanner must agree on where a leading mention run ends.
+function mentionNames() {
+  return [
+    ...(state.teams ?? []).map((team) => team.name.toLowerCase()),
+    ...state.agents.map((agent) => agent.name.toLowerCase()),
+  ];
+}
+
+function consumedMentionPrefix(text) {
+  const names = mentionNames();
+  let rest = text.toLowerCase();
+  const lead = rest.length - rest.trimStart().length;
+  let index = lead;
+  rest = rest.slice(lead);
+  if (!rest.startsWith("@")) return null;
+  while (rest.startsWith("@")) {
+    const match = names
+      .filter((name) => rest.startsWith(`@${name}`))
+      .map((name) => ({ name, end: 1 + name.length }))
+      .filter(({ end }) => !/^[\p{L}\p{N}_@]/u.test(rest.slice(end)))
+      .sort((left, right) => right.end - left.end)[0];
+    const everyoneEnd = 9;
+    if (/^@everyone(?![\p{L}\p{N}_@])/u.test(rest) && (!match || match.end <= everyoneEnd)) {
+      index += everyoneEnd;
+      rest = rest.slice(everyoneEnd);
+    } else if (match) {
+      index += match.end;
+      rest = rest.slice(match.end);
+    } else break;
+    const separator = rest.match(/^[\s,;:.!?]+/u);
+    if (separator) {
+      index += separator[0].length;
+      rest = rest.slice(separator[0].length);
+    }
+  }
+  return index;
+}
+
+function hideMentionSuggestions() {
+  mentionChoices = [];
+  mentionChoiceIndex = 0;
+  mentionTokenStart = -1;
+  mentionSuggestions.hidden = true;
+  mentionSuggestions.replaceChildren();
+  input.setAttribute("aria-expanded", "false");
+  input.removeAttribute("aria-activedescendant");
+}
+
+function renderMentionChoices() {
+  mentionSuggestions.replaceChildren();
+  mentionChoices.forEach((choice, index) => {
+    const option = element("div", "mention-suggestion");
+    option.setAttribute("role", "option");
+    option.id = `mention-suggestion-${index}`;
+    option.setAttribute("aria-selected", index === mentionChoiceIndex ? "true" : "false");
+    option.append(
+      element("span", "mention-suggestion-name", `@${choice.name}`),
+      element("span", "mention-suggestion-kind", choice.kind),
+    );
+    option.addEventListener("mousedown", (event) => event.preventDefault());
+    option.addEventListener("click", () => chooseMention(index));
+    mentionSuggestions.append(option);
+  });
+  mentionSuggestions.hidden = false;
+  input.setAttribute("aria-expanded", "true");
+  input.setAttribute("aria-activedescendant", `mention-suggestion-${mentionChoiceIndex}`);
+  mentionSuggestions.children[mentionChoiceIndex]?.scrollIntoView({ block: "nearest" });
+}
+
+function updateMentionSuggestions() {
+  const value = input.value;
+  const caret = input.selectionStart ?? value.length;
+  const at = value.lastIndexOf("@", caret - 1);
+  if (at < 0 || value.slice(at, caret).includes("\n")) {
+    hideMentionSuggestions();
+    return;
+  }
+  const before = value.slice(0, at);
+  const consumed = before.trim() === "" ? before.length : consumedMentionPrefix(before);
+  if (consumed !== before.length) {
+    hideMentionSuggestions();
+    return;
+  }
+  const query = value.slice(at + 1, caret);
+  const roomMembers = members();
+  const choices = [
+    ...roomTeams().map((team) => ({ name: team.name, kind: "TEAM" })),
+    ...roomMembers.map((agent) => ({ name: agent.name, kind: "AGENT" })),
+    ...(roomMembers.length ? [{ name: "everyone", kind: "ROOM" }] : []),
+  ].filter((choice) => choice.name.toLowerCase().startsWith(query.toLowerCase()));
+  const finished = choices.length === 1 && choices[0].name.toLowerCase() === query.trimEnd().toLowerCase();
+  if (!choices.length || finished) {
+    hideMentionSuggestions();
+    return;
+  }
+  const wasHidden = mentionSuggestions.hidden;
+  mentionChoices = choices;
+  if (wasHidden) mentionChoiceIndex = 0;
+  else mentionChoiceIndex = Math.min(mentionChoiceIndex, choices.length - 1);
+  mentionTokenStart = at;
+  renderMentionChoices();
+}
+
+function moveMentionChoice(step) {
+  if (!mentionChoices.length) return;
+  mentionChoiceIndex = (mentionChoiceIndex + step + mentionChoices.length) % mentionChoices.length;
+  for (const [index, option] of [...mentionSuggestions.children].entries()) {
+    option.setAttribute("aria-selected", index === mentionChoiceIndex ? "true" : "false");
+  }
+  input.setAttribute("aria-activedescendant", `mention-suggestion-${mentionChoiceIndex}`);
+  mentionSuggestions.children[mentionChoiceIndex]?.scrollIntoView({ block: "nearest" });
+}
+
+function chooseMention(index = mentionChoiceIndex) {
+  const choice = mentionChoices[index];
+  if (!choice || mentionTokenStart < 0) return;
+  const caret = input.selectionEnd ?? input.selectionStart ?? input.value.length;
+  const before = input.value.slice(0, mentionTokenStart);
+  const after = input.value.slice(caret);
+  const insertion = `@${choice.name} `;
+  input.value = `${before}${insertion}${after}`;
+  const position = before.length + insertion.length;
+  input.setSelectionRange(position, position);
+  hideMentionSuggestions();
+  input.focus();
 }
 
 function environmentRow(name = "", value = "") {
@@ -1532,6 +1666,8 @@ function renderAll() {
   renderMentions();
   renderMessages();
   renderAttachments();
+  if (document.activeElement === input) updateMentionSuggestions();
+  else hideMentionSuggestions();
 }
 
 function updateCountdowns() {
@@ -1576,6 +1712,7 @@ async function refresh() {
 
 composer.addEventListener("submit", async (event) => {
   event.preventDefault();
+  hideMentionSuggestions();
   const text = input.value.trim();
   if (!text || sending) return;
   if (selectedAttachments.some((attachment) => attachment.status !== "ready")) {
@@ -1623,6 +1760,23 @@ attachmentInput.addEventListener("change", () => {
 });
 
 input.addEventListener("keydown", (event) => {
+  if (!mentionSuggestions.hidden && mentionChoices.length) {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      moveMentionChoice(event.key === "ArrowDown" ? 1 : -1);
+      return;
+    }
+    if (event.key === "Enter" || event.key === "Tab") {
+      event.preventDefault();
+      chooseMention();
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      hideMentionSuggestions();
+      return;
+    }
+  }
   if (event.key === "Enter" && !event.shiftKey) {
     event.preventDefault();
     composer.requestSubmit();
@@ -1631,7 +1785,9 @@ input.addEventListener("keydown", (event) => {
 input.addEventListener("input", () => {
   input.style.height = "auto";
   input.style.height = `${Math.min(input.scrollHeight, 140)}px`;
+  updateMentionSuggestions();
 });
+input.addEventListener("click", () => updateMentionSuggestions());
 
 const backdrop = document.querySelector("#backdrop");
 function closeDrawers() {

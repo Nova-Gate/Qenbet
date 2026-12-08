@@ -212,7 +212,7 @@ test("waiting stop, wrong-session rejection, expiry, and restart never leave pen
   const stoppedPost = await post(context.app, "@Mini Fake approval stop while waiting", "approval-stop");
   const stoppedId = stoppedPost.executions[0].id;
   const stoppedApproval = await waitForApproval(context.app, stoppedId);
-  await requestError(context.app, "/api/agents/mini-fake", jsonOptions("PATCH", { name: "Blocked Rename" }), 409);
+  await requestError(context.app, "/api/agents/mini-fake", jsonOptions("PATCH", { name: "Blocked-Rename" }), 409);
   await requestError(context.app, "/api/agents/mini-fake", { method: "DELETE" }, 409);
   const stopped = await request(context.app, `/api/executions/${stoppedId}/stop`, { method: "POST" });
   assert.equal(stopped.status, "interrupted");

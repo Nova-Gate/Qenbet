@@ -1033,6 +1033,7 @@ export class Hub {
     if (!name) throw problem("Agent name is required.");
     if (name.length > 60) throw problem("Agent name must be at most 60 characters.");
     if (/[\u0000-\u001F\u007F]/.test(name)) throw problem("Agent name must be a single line.");
+    if (/\s/.test(name)) throw problem("Agent names cannot contain spaces.");
     if (this.state.agentDefinitions.some((agent) => agent.name.toLowerCase() === name.toLowerCase())) {
       throw controlProblem("An agent with that name already exists.", "AGENT_NAME_TAKEN", 409);
     }
@@ -1708,6 +1709,10 @@ export class Hub {
     if (!name || !nodeId) throw problem("Agent name and node ID are required.");
     if (name.length > 60 || nodeId.length > 60) throw problem("Agent name and node ID must be at most 60 characters.");
     if (/[\u0000-\u001F\u007F]/.test(name) || /[\u0000-\u001F\u007F]/.test(nodeId)) throw problem("Agent identity must be a single line.");
+    // Mentions address an agent by its whole name, so whitespace would make an
+    // agent impossible to type unambiguously. Existing space-named agents keep
+    // working (and stay editable) because an unchanged name is not re-checked.
+    if (/\s/.test(name) && name.toLowerCase() !== existing?.name?.toLowerCase()) throw problem("Agent names cannot contain spaces.");
     if (!this.nodeRegistered(nodeId)) throw problem(`Node "${nodeId}" is not registered. Add the node first, or choose a registered node.`);
     if (!TRANSPORTS.has(transport)) throw problem("Unsupported agent transport.");
     const color = clean(input.color, existing?.color ?? "yellow");
@@ -2079,6 +2084,20 @@ export class Hub {
     });
     const mentions = this.resolveMentions(messageText, room);
     const recipients = mentions.agentIds;
+    // A leading @ declares whom the message addresses. If every typed name is
+    // unknown, disabled, or outside this room, the sender made a mistake that
+    // used to be stored silently; refuse before persisting anything.
+    if (messageText.startsWith("@") && recipients.length === 0) {
+      // Name the longest known agent or team spelled at the start so a spaced
+      // name is quoted whole; an unknown prefix falls back to the first token.
+      const known = [...this.state.agents, ...this.state.teams]
+        .map((candidate) => candidate.name)
+        .sort((left, right) => right.length - left.length)
+        .find((name) => name && messageText.slice(1, 1 + name.length).toLowerCase() === name.toLowerCase()
+          && !/^[\p{L}\p{N}_@]/u.test(messageText.slice(1 + name.length)));
+      const typed = known ? messageText.slice(0, 1 + known.length) : messageText.match(/^@[^\s,;:.!?]*/u)?.[0] ?? "@";
+      throw problem(`"${typed}" does not address any enabled agent or team in this room.`);
+    }
     if (recipients.length > MAX_TURNS_PER_REQUEST) {
       throw problem(`A request can start at most ${MAX_TURNS_PER_REQUEST} agent turns.`, 409);
     }

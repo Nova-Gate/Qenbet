@@ -106,14 +106,22 @@ test("owner falls back to the first expanded member when the lead is disabled or
   await waitFor(() => hub.state.tasks.find((candidate) => candidate.id === roomScoped.task.id)?.status === "completed", "Room-scoped task did not complete");
 });
 
-test("a team mention with zero enabled room members creates no task", async (t) => {
+test("a team mention with zero enabled room members is refused without a task", async (t) => {
   const { hub } = await makeHub(t);
   await hub.createTeam({ name: "Ops", leadAgentId: "mini-fake", memberIds: ["mini-fake", "dell-fake"] });
   const room = await hub.createRoom({ name: "Dev only", purpose: "No expansion", agentIds: ["dev"] });
   const before = hub.state.tasks.length;
-  const posted = await hub.post({ text: "@Ops nobody here", clientMessageId: "task-zero", roomId: room.id });
-  assert.deepEqual(posted.recipients, []);
-  assert.equal(posted.task, undefined);
+  const messagesBefore = hub.state.messages.length;
+  await assert.rejects(
+    hub.post({ text: "@Ops nobody here", clientMessageId: "task-zero", roomId: room.id }),
+    /does not address any enabled agent or team/,
+  );
+  assert.equal(hub.state.tasks.length, before);
+  assert.equal(hub.state.messages.length, messagesBefore);
+  // A message without a leading mention is still stored and creates no task.
+  const plain = await hub.post({ text: "nobody here", clientMessageId: "task-zero-plain", roomId: room.id });
+  assert.deepEqual(plain.recipients, []);
+  assert.equal(plain.task, undefined);
   assert.equal(hub.state.tasks.length, before);
 });
 

@@ -835,7 +835,7 @@ try {
   // Regression: the generated ACP workspace must compare resolved paths, not
   // raw strings. An existing agent holding the absolute form of the generated
   // relative path is server-equal and must force the "-2" suffix.
-  const collisionName = "Workspace Collision Holder";
+  const collisionName = "Workspace-Collision-Holder";
   const rootListing = await (await fetch(new URL("/api/fs/dirs?path=", url))).json();
   const collisionAbsolute = join(rootListing.path, "runtime/hub/agents/browser-helper-acp");
   let collisionAgent = null;
@@ -864,7 +864,7 @@ try {
     await cdp.wait(`document.querySelectorAll('#agent-list .agent-row').length === 3 && document.querySelector('#agent-list').textContent.includes(${JSON.stringify(collisionName)})`);
 
     await cdp.evaluate(`(() => {
-      document.querySelector('#agent-name-input').value = 'Browser Helper';
+      document.querySelector('#agent-name-input').value = 'Browser-Helper';
       document.querySelector('#agent-node-input').value = 'mac-mini';
       document.querySelector('#agent-transport').value = 'local-acp';
       document.querySelector('#agent-transport').dispatchEvent(new Event('change'));
@@ -939,7 +939,7 @@ try {
     })`);
     const conflictState = await (await fetch(new URL('/api/state', url))).json();
     rootLookup.serverRejected = conflictUi.open && conflictUi.saveEnabled
-      && !conflictState.agents.some((agent) => agent.name === 'Browser Helper');
+      && !conflictState.agents.some((agent) => agent.name === 'Browser-Helper');
     rootLookup.noUnhandledRejection = failures.length === failuresBeforeRoot;
     await cdp.evaluate(`window.__restoreRootLookupFetch()`);
 
@@ -1020,7 +1020,7 @@ try {
       required: document.querySelector('#agent-central-workspace').required
     })`);
     await cdp.evaluate(`(() => {
-      document.querySelector('#agent-name-input').value = 'Browser Helper';
+      document.querySelector('#agent-name-input').value = 'Browser-Helper';
       document.querySelector('#agent-node-input').value = 'mac-mini';
       document.querySelector('#agent-transport').value = 'local-fake';
       document.querySelector('#agent-transport').dispatchEvent(new Event('change'));
@@ -1030,14 +1030,14 @@ try {
     await cdp.screenshot("agent-dialog");
     await cdp.evaluate(`document.querySelector('#agent-form').requestSubmit()`);
     await cdp.wait(`document.querySelectorAll('#agent-list .agent-row').length === 3 && !document.querySelector('#agent-dialog').open`);
-    registered = await cdp.evaluate(`document.querySelector('#agent-list').textContent.includes('Browser Helper')`);
+    registered = await cdp.evaluate(`document.querySelector('#agent-list').textContent.includes('Browser-Helper')`);
     const fallbackState = await (await fetch(new URL('/api/state', url))).json();
-    storedFallback = fallbackState.agents.find((agent) => agent.name === 'Browser Helper')?.centralWorkspace ?? null;
+    storedFallback = fallbackState.agents.find((agent) => agent.name === 'Browser-Helper')?.centralWorkspace ?? null;
 
     // Regression: converting a saved local-fake fallback to ACP must treat the
     // stored fallback as an auto value and generate a per-agent path. Explicit
     // typed and picker-selected values must still win.
-    await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Browser Helper')).querySelector('.agent-edit').click()`);
+    await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Browser-Helper')).querySelector('.agent-edit').click()`);
     await cdp.wait(`document.querySelector('#agent-dialog').open && document.querySelector('#agent-transport').value === 'local-fake'`);
     await cdp.evaluate(`(() => {
       document.querySelector('#agent-transport').value = 'local-acp';
@@ -1081,55 +1081,55 @@ try {
     await cdp.evaluate(`document.querySelector('#agent-dialog').close()`);
 
     const explicitCentral = 'runtime/ui-validation/browser-helper-explicit-central';
-    await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Browser Helper')).querySelector('.agent-edit').click()`);
+    await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Browser-Helper')).querySelector('.agent-edit').click()`);
     await cdp.wait(`document.querySelector('#agent-dialog').open`);
     await cdp.evaluate(`document.querySelector('#agent-central-workspace').value = ${JSON.stringify(explicitCentral)}; document.querySelector('#agent-form').requestSubmit()`);
     await cdp.wait(`!document.querySelector('#agent-dialog').open`);
     const explicitState = await (await fetch(new URL('/api/state', url))).json();
-    storedExplicit = explicitState.agents.find((agent) => agent.name === 'Browser Helper')?.centralWorkspace ?? null;
+    storedExplicit = explicitState.agents.find((agent) => agent.name === 'Browser-Helper')?.centralWorkspace ?? null;
     localFakeCentral.blankHidden = localFakeBlank.hidden && localFakeBlank.value === '' && !localFakeBlank.required;
     localFakeCentral.fallback = storedFallback === 'runtime/hub/central';
     localFakeCentral.explicit = storedExplicit === explicitCentral;
     console.log(`local-fake stored central: ${JSON.stringify({ fallback: storedFallback, explicit: storedExplicit })}`);
 
-    await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Browser Helper')).querySelector('.agent-edit').click()`);
+    await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Browser-Helper')).querySelector('.agent-edit').click()`);
     await cdp.wait(`document.querySelector('#agent-dialog').open`);
     await cdp.evaluate(`(() => {
-      document.querySelector('#agent-name-input').value = 'Browser Helper Pro';
+      document.querySelector('#agent-name-input').value = 'Browser-Helper-Pro';
       document.querySelector('#agent-enabled').checked = false;
       document.querySelector('#agent-form').requestSubmit();
     })()`);
     await cdp.wait(`document.querySelector('#agent-list').textContent.includes('DISABLED')`);
-    disabled = await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Browser Helper Pro')).querySelector('.agent-address').disabled`);
+    disabled = await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Browser-Helper-Pro')).querySelector('.agent-address').disabled`);
     await stateUntil(url, (snapshot) => {
-      const disabledAgent = snapshot.agents.find((agent) => agent.name === 'Browser Helper Pro');
+      const disabledAgent = snapshot.agents.find((agent) => agent.name === 'Browser-Helper-Pro');
       const enabledAgent = snapshot.agents.find((agent) => agent.name === 'Mini Fake');
       return Boolean(disabledAgent && !disabledAgent.enabled && disabledAgent.health?.checkedAt && enabledAgent?.enabled && enabledAgent.health?.checkedAt);
     });
     const disabledHealthUi = await cdp.evaluate(`(() => {
       const findRow = (name) => [...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes(name));
       return {
-        disabledChecked: Boolean(findRow('Browser Helper Pro')?.querySelector('.agent-health-checked')),
+        disabledChecked: Boolean(findRow('Browser-Helper-Pro')?.querySelector('.agent-health-checked')),
         enabledChecked: findRow('Mini Fake')?.querySelector('.agent-health-checked')?.textContent ?? ''
       };
     })()`);
     disabledHealth.hidden = !disabledHealthUi.disabledChecked;
     disabledHealth.enabledShown = disabledHealthUi.enabledChecked.startsWith('LAST CHECK · ');
 
-    await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Browser Helper Pro')).querySelector('.agent-edit').click()`);
+    await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Browser-Helper-Pro')).querySelector('.agent-edit').click()`);
     await cdp.evaluate(`(() => {
       document.querySelector('#agent-enabled').checked = true;
       document.querySelector('#agent-form').requestSubmit();
     })()`);
     await cdp.wait(`!document.querySelector('#agent-list').textContent.includes('DISABLED') && !document.querySelector('#agent-dialog').open`);
-    await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Browser Helper Pro')).querySelector('.agent-edit').click()`);
+    await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Browser-Helper-Pro')).querySelector('.agent-edit').click()`);
     await cdp.evaluate(`window.confirm = () => true; document.querySelector('#remove-agent-button').click()`);
     await cdp.wait(`document.querySelectorAll('#agent-list .agent-row').length === 2 && !document.querySelector('#agent-dialog').open`);
-    removed = await cdp.evaluate(`!document.querySelector('#agent-list').textContent.includes('Browser Helper')`);
+    removed = await cdp.evaluate(`!document.querySelector('#agent-list').textContent.includes('Browser-Helper')`);
   } finally {
     try {
       const latest = await (await fetch(new URL('/api/state', url))).json();
-      const leftovers = latest.agents.filter((agent) => agent.name === 'Browser Helper' || agent.name === 'Browser Helper Pro');
+      const leftovers = latest.agents.filter((agent) => agent.name === 'Browser-Helper' || agent.name === 'Browser-Helper-Pro');
       for (const agent of leftovers) {
         await fetch(new URL(`/api/agents/${encodeURIComponent(agent.id)}`, url), { method: 'DELETE' });
       }
@@ -1144,7 +1144,7 @@ try {
   await cdp.evaluate(`document.querySelector('#add-agent-button').click()`);
   await cdp.wait(`document.querySelector('#agent-dialog').open`);
   await cdp.evaluate(`(() => {
-    document.querySelector('#agent-name-input').value = 'Remote Central';
+    document.querySelector('#agent-name-input').value = 'Remote-Central';
     document.querySelector('#agent-node-input').value = 'mac-mini';
     document.querySelector('#agent-transport').value = 'remote-acp';
     document.querySelector('#agent-transport').dispatchEvent(new Event('change'));
@@ -1156,11 +1156,11 @@ try {
   })()`);
   await cdp.wait(`document.querySelectorAll('#agent-list .agent-row').length === 3 && !document.querySelector('#agent-dialog').open`);
   const remoteState = await (await fetch(new URL('/api/state', url))).json();
-  const remoteAgent = remoteState.agents.find((agent) => agent.name === 'Remote Central') ?? null;
+  const remoteAgent = remoteState.agents.find((agent) => agent.name === 'Remote-Central') ?? null;
   if (!remoteAgent) throw new Error('Remote ACP fixture was not created');
   centralValidation.explicitRemotePreserved = remoteAgent.centralWorkspace === remoteCentral;
 
-  await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Remote Central')).querySelector('.agent-edit').click()`);
+  await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Remote-Central')).querySelector('.agent-edit').click()`);
   await cdp.wait(`document.querySelector('#agent-dialog').open`);
   await cdp.evaluate(`document.querySelector('#dsh-preset-button').click()`);
   await new Promise((resolveWait) => setTimeout(resolveWait, 250));
@@ -1206,7 +1206,7 @@ try {
     writes: window.__agentWrites
   })`);
   const remoteWhitespaceState = await (await fetch(new URL('/api/state', url))).json();
-  const remoteAfterWhitespace = remoteWhitespaceState.agents.find((agent) => agent.name === 'Remote Central') ?? null;
+  const remoteAfterWhitespace = remoteWhitespaceState.agents.find((agent) => agent.name === 'Remote-Central') ?? null;
   console.log(`remote whitespace stored central: ${JSON.stringify(remoteAfterWhitespace?.centralWorkspace ?? null)}; writes: ${remoteWhitespaceUi.writes}`);
   centralValidation.remoteWhitespaceIgnored = remoteWhitespaceUi.open === false
     && remoteWhitespaceUi.validation === ''
@@ -1222,7 +1222,7 @@ try {
   await cdp.evaluate(`document.querySelector('#add-agent-button').click()`);
   await cdp.wait(`document.querySelector('#agent-dialog').open`);
   await cdp.evaluate(`(() => {
-    document.querySelector('#agent-name-input').value = 'Local Whitespace';
+    document.querySelector('#agent-name-input').value = 'Local-Whitespace';
     document.querySelector('#agent-node-input').value = 'mac-mini';
     document.querySelector('#agent-transport').value = 'local-acp';
     document.querySelector('#agent-transport').dispatchEvent(new Event('change'));
@@ -1258,11 +1258,11 @@ try {
     && localWhitespaceUi.toastVisible
     && localWhitespaceUi.toast.includes('ACP workspace cannot be blank.')
     && localWhitespaceUi.writes === 0
-    && !localWhitespaceState.agents.some((agent) => agent.name === 'Local Whitespace');
+    && !localWhitespaceState.agents.some((agent) => agent.name === 'Local-Whitespace');
   await cdp.evaluate(`window.__restoreAgentFetch()`);
   await cdp.evaluate(`if (document.querySelector('#agent-dialog').open) document.querySelector('#agent-dialog').close()`);
 
-  const selfName = 'Self Collision';
+  const selfName = 'Self-Collision';
   const selfCentral = 'runtime/hub/agents/self-collision-acp';
   let selfAgent = null;
   try {
@@ -1309,7 +1309,7 @@ try {
   await cdp.evaluate(`document.querySelector('#add-agent-button').click()`);
   await cdp.wait(`document.querySelector('#agent-dialog').open`);
   await cdp.evaluate(`(() => {
-    document.querySelector('#agent-name-input').value = 'Custom UI';
+    document.querySelector('#agent-name-input').value = 'Custom-UI';
     document.querySelector('#agent-node-input').value = 'mac-mini';
     document.querySelector('#agent-transport').value = 'local-acp';
     document.querySelector('#agent-transport').dispatchEvent(new Event('change'));
@@ -1318,7 +1318,7 @@ try {
     document.querySelector('#agent-central-workspace').value = ${JSON.stringify(customWorkspace)};
     const env = ${JSON.stringify({
       QENBET_NODE_ID: "mac-mini",
-      QENBET_AGENT_TITLE: "Custom UI",
+      QENBET_AGENT_TITLE: "Custom-UI",
       QENBET_WORKSPACE: customWorkspace,
       QENBET_STATE_ROOT: resolve(root, "runtime/ui-validation/custom-state"),
     })};
@@ -1331,10 +1331,10 @@ try {
     document.querySelector('#agent-form').requestSubmit();
   })()`);
   await cdp.wait(`document.querySelectorAll('#agent-list .agent-row').length === 3 && !document.querySelector('#agent-dialog').open`);
-  await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Custom UI')).querySelector('.agent-test').click()`);
-  await cdp.wait(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Custom UI')).textContent.includes('AVAILABLE')`);
-  const customAgent = await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Custom UI')).textContent.includes('custom-acp')`);
-  await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Custom UI')).querySelector('.agent-edit').click()`);
+  await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Custom-UI')).querySelector('.agent-test').click()`);
+  await cdp.wait(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Custom-UI')).textContent.includes('AVAILABLE')`);
+  const customAgent = await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Custom-UI')).textContent.includes('custom-acp')`);
+  await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Custom-UI')).querySelector('.agent-edit').click()`);
   await cdp.wait(`document.querySelector('#agent-dialog').open`);
   await cdp.evaluate(`document.querySelector('#dsh-preset-button').click()`);
   await new Promise((resolveWait) => setTimeout(resolveWait, 250));
@@ -1366,7 +1366,7 @@ try {
     writes: window.__agentWrites
   })`);
   const customWhitespaceState = await (await fetch(new URL('/api/state', url))).json();
-  const customAfterWhitespace = customWhitespaceState.agents.find((agent) => agent.name === 'Custom UI') ?? null;
+  const customAfterWhitespace = customWhitespaceState.agents.find((agent) => agent.name === 'Custom-UI') ?? null;
   console.log(`local existing stored central: ${JSON.stringify(customAfterWhitespace?.centralWorkspace ?? null)}`);
   centralValidation.localAcpExistingPreserved = customWhitespaceUi.open
     && customWhitespaceUi.validation === 'ACP workspace cannot be blank.'
@@ -1376,7 +1376,7 @@ try {
     && customAfterWhitespace?.centralWorkspace === customWorkspace;
   await cdp.evaluate(`window.__restoreAgentFetch()`);
   if (!customWhitespaceUi.open) {
-    await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Custom UI')).querySelector('.agent-edit').click()`);
+    await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Custom-UI')).querySelector('.agent-edit').click()`);
     await cdp.wait(`document.querySelector('#agent-dialog').open`);
   }
   await cdp.evaluate(`window.confirm = () => true; document.querySelector('#remove-agent-button').click()`);
@@ -1524,11 +1524,97 @@ try {
     return row?.querySelector('.team-purpose')?.textContent === 'Edited team acceptance';
   })()`);
 
+  // Mention autocomplete: only a leading mention run suggests enabled room
+  // agents, teams, and @everyone; filtering, keyboard selection, and click
+  // insertion must all work without sending the message.
+  const mentionUi = {};
+  const suggestionState = () => cdp.evaluate(`(() => {
+    const field = document.querySelector('#message-input');
+    const list = document.querySelector('#mention-suggestions');
+    const composer = document.querySelector('#composer');
+    const rect = list.getBoundingClientRect();
+    return {
+      open: !list.hidden,
+      expanded: field.getAttribute('aria-expanded'),
+      names: [...list.querySelectorAll('.mention-suggestion-name')].map((node) => node.textContent),
+      kinds: [...list.querySelectorAll('.mention-suggestion-kind')].map((node) => node.textContent),
+      selected: [...list.querySelectorAll('.mention-suggestion')].findIndex((node) => node.getAttribute('aria-selected') === 'true'),
+      belowInput: rect.bottom <= composer.getBoundingClientRect().top + 1,
+      fits: rect.left >= 0 && rect.right <= innerWidth,
+      horizontalOverflow: document.documentElement.scrollWidth > innerWidth,
+      activeDescendant: field.getAttribute('aria-activedescendant'),
+      value: field.value
+    };
+  })()`);
+  const typeMention = (value) => cdp.evaluate(`(() => {
+    const field = document.querySelector('#message-input');
+    field.focus();
+    field.value = ${JSON.stringify(value)};
+    field.setSelectionRange(field.value.length, field.value.length);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await typeMention('@Mini');
+  await cdp.wait(`!document.querySelector('#mention-suggestions').hidden`);
+  const filteredSuggestions = await suggestionState();
+  mentionUi.filtered = filteredSuggestions.open
+    && filteredSuggestions.names.includes('@Mini Fake')
+    && !filteredSuggestions.names.includes('@Dell Fake')
+    && filteredSuggestions.kinds.includes('AGENT')
+    && filteredSuggestions.expanded === 'true'
+    && Boolean(filteredSuggestions.activeDescendant);
+  await typeMention('@Dell');
+  await cdp.wait(`[...document.querySelectorAll('#mention-suggestions .mention-suggestion-name')].some((node) => node.textContent === '@Dell Fake') && !document.querySelector('#mention-suggestions').hidden`);
+  const narrowed = await suggestionState();
+  mentionUi.narrowed = narrowed.names.length === 1 && narrowed.names[0] === '@Dell Fake' && narrowed.selected === 0;
+  await typeMention('@zzz');
+  await cdp.wait(`document.querySelector('#mention-suggestions').hidden`);
+  const noMatch = await suggestionState();
+  mentionUi.noMatchHidden = !noMatch.open && noMatch.expanded === 'false';
+  await typeMention('@');
+  await cdp.wait(`document.querySelectorAll('#mention-suggestions .mention-suggestion').length >= 4`);
+  const allSuggestions = await suggestionState();
+  mentionUi.allCandidates = allSuggestions.names.includes('@Browser Team Pro')
+    && allSuggestions.names.includes('@Mini Fake')
+    && allSuggestions.names.includes('@Dell Fake')
+    && allSuggestions.names.includes('@everyone');
+  mentionUi.placement = allSuggestions.belowInput && allSuggestions.fits && !allSuggestions.horizontalOverflow;
+  await cdp.evaluate(`document.querySelector('#message-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))`);
+  const moved = await suggestionState();
+  mentionUi.arrowMoves = moved.selected === 1 && moved.activeDescendant === 'mention-suggestion-1';
+  await cdp.evaluate(`document.querySelector('#message-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+  await cdp.wait(`document.querySelector('#mention-suggestions').hidden`);
+  const escaped = await suggestionState();
+  mentionUi.escapeCloses = !escaped.open && escaped.value === '@';
+  await typeMention('@Min');
+  await cdp.wait(`!document.querySelector('#mention-suggestions').hidden`);
+  await cdp.evaluate(`document.querySelector('#mention-suggestions .mention-suggestion').click()`);
+  await cdp.wait(`document.querySelector('#message-input').value === '@Mini Fake ' && document.querySelector('#mention-suggestions').hidden`);
+  const clicked = await suggestionState();
+  mentionUi.clickInserts = clicked.value === '@Mini Fake ' && !clicked.open;
+  await typeMention('@Del');
+  await cdp.wait(`!document.querySelector('#mention-suggestions').hidden`);
+  await cdp.evaluate(`document.querySelector('#message-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
+  await cdp.wait(`document.querySelector('#message-input').value === '@Dell Fake ' && document.querySelector('#mention-suggestions').hidden`);
+  const entered = await suggestionState();
+  mentionUi.enterSelects = entered.value === '@Dell Fake ' && !entered.open;
+  await typeMention('@Del');
+  await cdp.wait(`!document.querySelector('#mention-suggestions').hidden`);
+  await cdp.evaluate(`document.querySelector('#message-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))`);
+  await cdp.wait(`document.querySelector('#message-input').value === '@Dell Fake ' && document.querySelector('#mention-suggestions').hidden`);
+  const tabbed = await suggestionState();
+  mentionUi.tabSelects = tabbed.value === '@Dell Fake ' && !tabbed.open;
+  await cdp.evaluate(`(() => {
+    const field = document.querySelector('#message-input');
+    field.value = '';
+    field.style.height = 'auto';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+
   const helperResponse = await fetch(new URL('/api/agents', url), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      name: 'Helper Fake',
+      name: 'Helper-Fake',
       nodeId: 'mac-mini',
       transport: 'local-fake',
       workspace: 'runtime/ui-validation/helper-workspace',
@@ -1540,10 +1626,10 @@ try {
   });
   if (!helperResponse.ok) throw new Error(`Helper agent creation failed: ${helperResponse.status}`);
   const helper = await helperResponse.json();
-  await cdp.wait(`document.querySelector('#agent-list').textContent.includes('Helper Fake')`);
+  await cdp.wait(`document.querySelector('#agent-list').textContent.includes('Helper-Fake')`);
 
   await cdp.evaluate(`(() => {
-    document.querySelector('#message-input').value = '@Browser Team Pro QENBET_DELEGATE: @Helper Fake: delegated browser task|@Ghost: rejected';
+    document.querySelector('#message-input').value = '@Browser Team Pro QENBET_DELEGATE: @Helper-Fake: delegated browser task|@Ghost: rejected';
     document.querySelector('#composer').requestSubmit();
   })()`);
   await cdp.wait(`document.querySelector('.task-card[data-status="completed"] .task-synthesis-text')`);
@@ -1555,12 +1641,12 @@ try {
       owner: card.querySelector('.task-meta')?.textContent.includes('OWNER Mini Fake'),
       rows: rows.length === 2,
       rootStatus: rows.every((row) => row.querySelector('.task-root-status')?.textContent === 'COMPLETED'),
-      child: card.querySelector('.task-root[data-depth="1"]')?.textContent.includes('Helper Fake'),
+      child: card.querySelector('.task-root[data-depth="1"]')?.textContent.includes('Helper-Fake'),
       parentLink: Boolean(card.querySelector('.task-root[data-depth="1"] .task-parent-link')),
       replyLinks: card.querySelectorAll('.task-reply-link').length === 2,
       warning: [...document.querySelectorAll('.message-system')].some((node) => node.textContent.includes('Delegation warnings') && node.textContent.includes('@Ghost')),
       nestedExecution: Boolean(document.querySelector('.execution-children .execution-card')),
-      synthesis: card.querySelector('.task-synthesis-text')?.textContent.includes('Mini Fake: completed') && card.querySelector('.task-synthesis-text')?.textContent.includes('↳ Helper Fake: completed'),
+      synthesis: card.querySelector('.task-synthesis-text')?.textContent.includes('Mini Fake: completed') && card.querySelector('.task-synthesis-text')?.textContent.includes('↳ Helper-Fake: completed'),
       budget: card.querySelector('.task-budget-usage')?.textContent === '2/6 TURNS',
       budgetReady: card.dataset.budgetExhausted === 'false' && !card.querySelector('.task-budget-warning'),
       fitsViewport: card.getBoundingClientRect().right <= innerWidth && card.getBoundingClientRect().left >= 0
@@ -1668,7 +1754,7 @@ try {
     })()`);
     const longInstruction = `bounded instruction ${'detail '.repeat(260)}`.trim();
     await cdp.evaluate(`(() => {
-      document.querySelector('#message-input').value = ${JSON.stringify(`@Browser Team Pro QENBET_DELEGATE: @Helper Fake: ${longInstruction}`)};
+      document.querySelector('#message-input').value = ${JSON.stringify(`@Browser Team Pro QENBET_DELEGATE: @Helper-Fake: ${longInstruction}`)};
       document.querySelector('#composer').requestSubmit();
     })()`);
     const longState = await stateUntil(url, (snapshot) => snapshot.executions.some((execution) => execution.promptText === longInstruction && execution.status === 'completed'));
@@ -1754,7 +1840,7 @@ try {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        name: `${name} Fake`,
+        name: `${name}-Fake`,
         nodeId: 'mac-mini',
         transport: 'local-fake',
         workspace: `runtime/ui-validation/${id}-workspace`,
@@ -1907,8 +1993,7 @@ try {
   await cdp.evaluate(`document.querySelector('[data-dialog-close="team-dialog"]').click()`);
   await cdp.wait(`!document.querySelector('#team-dialog').open`);
   const beforeDormant = await (await fetch(new URL('/api/state', url))).json();
-  const dormantToastCopy = 'Message posted. No execution started: no enabled room member was addressed.';
-  const duplicateToastCopy = 'Message already posted. No new execution started.';
+  const dormantToastCopy = '"@Dormant Squad" does not address any enabled agent or team in this room.';
   const disabledTeam = {
     addressDisabled: dormantRow.addressDisabled,
     editEnabled: dormantRow.editEnabled,
@@ -1918,49 +2003,35 @@ try {
     addressLabel: dormantRow.addressLabel.includes('disabled'),
     purpose: dormantRow.purpose === 'Disabled team acceptance',
   };
-  let dormantUuidPatched = false;
+  const clearToast = () => cdp.evaluate(`(() => {
+    document.querySelector('#toast').hidden = true;
+    document.querySelector('#toast').textContent = '';
+  })()`);
+  const submitDormant = () => cdp.evaluate(`(() => {
+    const field = document.querySelector('#message-input');
+    field.value = '@Dormant Squad disabled acceptance';
+    document.querySelector('#composer').requestSubmit();
+  })()`);
   try {
-    await cdp.evaluate(`(() => {
-      window.__dormantUuidOriginal = crypto.randomUUID;
-      Object.defineProperty(crypto, 'randomUUID', { configurable: true, value: () => 'dormant-team-duplicate-proof' });
-      document.querySelector('#toast').hidden = true;
-      document.querySelector('#toast').textContent = '';
-    })()`);
-    dormantUuidPatched = true;
-    await cdp.evaluate(`(() => {
-      document.querySelector('#message-input').value = '@Dormant Squad disabled acceptance';
-      document.querySelector('#composer').requestSubmit();
-    })()`);
-    await cdp.wait(`document.querySelector('#messages').textContent.includes('@Dormant Squad disabled acceptance')`);
+    await clearToast();
+    await submitDormant();
+    await cdp.wait(`!document.querySelector('#toast').hidden && document.querySelector('#toast').textContent === ${JSON.stringify(dormantToastCopy)}`);
     await new Promise((resolveWait) => setTimeout(resolveWait, 350));
-    const firstDormantToast = await cdp.evaluate(`({ hidden: document.querySelector('#toast').hidden, text: document.querySelector('#toast').textContent })`);
+    const firstDormant = await cdp.evaluate(`({ hidden: document.querySelector('#toast').hidden, text: document.querySelector('#toast').textContent, value: document.querySelector('#message-input').value })`);
     const afterFirstDormant = await (await fetch(new URL('/api/state', url))).json();
-    await cdp.evaluate(`(() => {
-      document.querySelector('#message-input').value = '@Dormant Squad disabled acceptance';
-      document.querySelector('#composer').requestSubmit();
-    })()`);
-    const duplicateToastText = await cdp.evaluate(`(async () => {
-      const initial = document.querySelector('#toast').textContent;
-      const deadline = Date.now() + 2500;
-      while (Date.now() < deadline) {
-        const toast = document.querySelector('#toast');
-        if (!toast.hidden && toast.textContent !== initial) return toast.textContent;
-        await new Promise((resolveWait) => setTimeout(resolveWait, 60));
-      }
-      return document.querySelector('#toast').textContent;
-    })()`);
-    await new Promise((resolveWait) => setTimeout(resolveWait, 150));
-    const afterDuplicateDormant = await (await fetch(new URL('/api/state', url))).json();
-    disabledTeam.messageAdded = afterFirstDormant.messages.length === beforeDormant.messages.length + 1;
-    disabledTeam.noExecution = afterFirstDormant.executions.length === beforeDormant.executions.length && afterFirstDormant.tasks.length === beforeDormant.tasks.length;
-    disabledTeam.toast = !firstDormantToast.hidden && firstDormantToast.text === dormantToastCopy;
-    disabledTeam.duplicate = duplicateToastText === duplicateToastCopy;
-    disabledTeam.duplicateNoMessage = afterDuplicateDormant.messages.length === afterFirstDormant.messages.length;
-    disabledTeam.duplicateNoExecution = afterDuplicateDormant.executions.length === beforeDormant.executions.length && afterDuplicateDormant.tasks.length === beforeDormant.tasks.length;
+    await clearToast();
+    await submitDormant();
+    await cdp.wait(`!document.querySelector('#toast').hidden && document.querySelector('#toast').textContent === ${JSON.stringify(dormantToastCopy)}`);
+    const afterRepeatDormant = await (await fetch(new URL('/api/state', url))).json();
+    disabledTeam.refused = afterFirstDormant.messages.length === beforeDormant.messages.length
+      && afterFirstDormant.executions.length === beforeDormant.executions.length
+      && afterFirstDormant.tasks.length === beforeDormant.tasks.length;
+    disabledTeam.toast = !firstDormant.hidden && firstDormant.text === dormantToastCopy;
+    disabledTeam.inputKept = firstDormant.value === '@Dormant Squad disabled acceptance';
+    disabledTeam.repeatRefused = afterRepeatDormant.messages.length === beforeDormant.messages.length
+      && afterRepeatDormant.executions.length === beforeDormant.executions.length
+      && afterRepeatDormant.tasks.length === beforeDormant.tasks.length;
   } finally {
-    if (dormantUuidPatched) {
-      await cdp.evaluate(`Object.defineProperty(crypto, 'randomUUID', { configurable: true, value: window.__dormantUuidOriginal })`).catch(() => {});
-    }
     await fetch(new URL(`/api/teams/${encodeURIComponent(dormantTeam.id)}`, url), { method: 'DELETE' }).catch(() => {});
     await cdp.wait(`!document.querySelector('#team-list').textContent.includes('Dormant Squad')`).catch(() => {});
   }
@@ -1972,7 +2043,7 @@ try {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        name: 'Health Probe',
+        name: 'Health-Probe',
         nodeId: 'mac-mini',
         transport: 'local-acp',
         command: '/nonexistent/qenbet-health-probe',
@@ -1985,19 +2056,19 @@ try {
     });
     if (!healthResponse.ok) throw new Error(`Health probe creation failed: ${healthResponse.status}`);
     healthProbe = await healthResponse.json();
-    await cdp.wait(`document.querySelector('#agent-list').textContent.includes('Health Probe')`);
-    await cdp.evaluate(`[...document.querySelectorAll('#agent-list .agent-row')].find((row) => row.textContent.includes('Health Probe')).querySelector('.agent-test').click()`);
+    await cdp.wait(`document.querySelector('#agent-list').textContent.includes('Health-Probe')`);
+    await cdp.evaluate(`[...document.querySelectorAll('#agent-list .agent-row')].find((row) => row.textContent.includes('Health-Probe')).querySelector('.agent-test').click()`);
     const healthState = await stateUntil(url, (snapshot) => {
-      const agent = snapshot.agents.find((candidate) => candidate.name === 'Health Probe');
+      const agent = snapshot.agents.find((candidate) => candidate.name === 'Health-Probe');
       return Boolean(agent?.health?.checkedAt && agent.health.error && !['unknown', 'checking'].includes(agent.health.status));
     });
-    const healthAgentState = healthState.agents.find((candidate) => candidate.name === 'Health Probe');
+    const healthAgentState = healthState.agents.find((candidate) => candidate.name === 'Health-Probe');
     const miniState = healthState.agents.find((candidate) => candidate.name === 'Mini Fake');
     await new Promise((resolveWait) => setTimeout(resolveWait, 300));
     const healthUi = await cdp.evaluate(`(() => {
       const findRow = (name) => [...document.querySelectorAll('#agent-list .agent-row')].find((row) => row.textContent.includes(name));
       const mini = findRow('Mini Fake');
-      const probe = findRow('Health Probe');
+      const probe = findRow('Health-Probe');
       const miniNode = mini?.querySelector('.agent-node');
       const error = probe?.querySelector('.agent-health-error');
       const probeChecked = probe?.querySelector('.agent-health-checked');
@@ -2022,7 +2093,7 @@ try {
   } finally {
     if (healthProbe?.id) {
       await fetch(new URL(`/api/agents/${encodeURIComponent(healthProbe.id)}`, url), { method: 'DELETE' }).catch(() => {});
-      await cdp.wait(`!document.querySelector('#agent-list').textContent.includes('Health Probe')`).catch(() => {});
+      await cdp.wait(`!document.querySelector('#agent-list').textContent.includes('Health-Probe')`).catch(() => {});
     }
   }
 
@@ -2033,6 +2104,37 @@ try {
   await cdp.wait(`document.querySelector('.execution-card[data-status="waiting"] .approval-option[data-option-id="reject_once"]')`);
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   await cdp.wait(`innerWidth === 390`);
+  const mobileMention = {};
+  await cdp.evaluate(`(() => {
+    const field = document.querySelector('#message-input');
+    field.focus();
+    field.value = '@Mini';
+    field.setSelectionRange(field.value.length, field.value.length);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await cdp.wait(`!document.querySelector('#mention-suggestions').hidden`);
+  const mobileSuggestions = await cdp.evaluate(`(() => {
+    const list = document.querySelector('#mention-suggestions').getBoundingClientRect();
+    return {
+      names: [...document.querySelectorAll('#mention-suggestions .mention-suggestion-name')].map((node) => node.textContent),
+      belowInput: list.bottom <= document.querySelector('#composer').getBoundingClientRect().top + 1,
+      fits: list.left >= 0 && list.right <= innerWidth,
+      horizontalOverflow: document.documentElement.scrollWidth > innerWidth
+    };
+  })()`);
+  await cdp.evaluate(`document.querySelector('#mention-suggestions .mention-suggestion').click()`);
+  await cdp.wait(`document.querySelector('#message-input').value === '@Mini Fake ' && document.querySelector('#mention-suggestions').hidden`);
+  const mobileInserted = await cdp.evaluate(`document.querySelector('#message-input').value === '@Mini Fake ' && document.querySelector('#mention-suggestions').hidden`);
+  mobileMention.open = mobileSuggestions.names.includes('@Mini Fake');
+  mobileMention.placement = mobileSuggestions.belowInput && mobileSuggestions.fits && !mobileSuggestions.horizontalOverflow;
+  mobileMention.inserts = mobileInserted;
+  await cdp.evaluate(`(() => {
+    const field = document.querySelector('#message-input');
+    field.value = '';
+    field.style.height = 'auto';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    field.blur();
+  })()`);
   await cdp.evaluate(`document.querySelector('#rooms-button').click()`);
   await cdp.wait(`document.querySelector('#rail').classList.contains('open')`);
   await cdp.screenshot("mobile-rooms");
@@ -2092,7 +2194,7 @@ try {
       fits: bounds.left >= 0 && bounds.right <= innerWidth,
       rows: card.querySelectorAll('.task-root').length === 2,
       child: Boolean(card.querySelector('.task-root[data-depth="1"]')),
-      synthesis: card.querySelector('.task-synthesis-text')?.textContent.includes('↳ Helper Fake: completed'),
+      synthesis: card.querySelector('.task-synthesis-text')?.textContent.includes('↳ Helper-Fake: completed'),
       budget: card.querySelector('.task-budget-usage')?.textContent === '2/6 TURNS',
       exhaustedBudget: exhaustedBounds.left >= 0 && exhaustedBounds.right <= innerWidth && exhausted.querySelector('.task-budget-usage')?.textContent === '6/6 TURNS' && exhausted.querySelector('.task-budget-warning')?.textContent.includes('BUDGET EXHAUSTED'),
       horizontalOverflow: document.documentElement.scrollWidth > innerWidth
@@ -2187,13 +2289,13 @@ try {
     composer: parseFloat(getComputedStyle(document.querySelector('#message-input')).fontSize),
     field: parseFloat(getComputedStyle(document.querySelector('#agent-name-input')).fontSize)
   })`);
-  const report = { url, desktop, nodes: nodesUi, attachmentUi, generated, supervision, directoryPicker, acpWorkspace, rootLookup, centralValidation, presetConversion, localFakeCentral, approvalDrafts, registered, disabled, removed, customAgent, roomScoped, roomReply, roomDrafts, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, taskUi, taskNavigation, delegatedInstruction, executionHistory, systemRoles, delegationHint, disabledTeam, disabledHealth, healthDetail, purposeVisibility, pickerOpen, budgetUi, links, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTask, mobileTeam, mobileForm, mobilePicker, inputFont, runtimeExceptions: failures };
+  const report = { url, desktop, nodes: nodesUi, attachmentUi, generated, supervision, directoryPicker, acpWorkspace, rootLookup, centralValidation, presetConversion, localFakeCentral, approvalDrafts, registered, disabled, removed, customAgent, roomScoped, roomReply, roomDrafts, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, mentionUi, mobileMention, taskUi, taskNavigation, delegatedInstruction, executionHistory, systemRoles, delegationHint, disabledTeam, disabledHealth, healthDetail, purposeVisibility, pickerOpen, budgetUi, links, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTask, mobileTeam, mobileForm, mobilePicker, inputFont, runtimeExceptions: failures };
   await writeFile(join(artifacts, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
   console.log(JSON.stringify(report, null, 2));
   const batch3aGateKeys = {
     systemRoles: ["mapped", "ids", "synthesis", "delegationWarning", "generic", "textPreserved", "noMessageKind"],
     delegationHint: ["note", "syntax", "depth", "fanout", "taskScope", "fits"],
-    disabledTeam: ["addressDisabled", "editEnabled", "editOpens", "row", "noChip", "addressLabel", "purpose", "messageAdded", "noExecution", "toast", "duplicate", "duplicateNoMessage", "duplicateNoExecution"],
+    disabledTeam: ["addressDisabled", "editEnabled", "editOpens", "row", "noChip", "addressLabel", "purpose", "refused", "toast", "inputKept", "repeatRefused"],
     disabledHealth: ["hidden", "enabledShown"],
     healthDetail: ["sessionSaved", "miniChecked", "errorVisible", "errorChecked", "errorStatus"],
     purposeVisibility: ["roomEdited", "team", "header", "placeholder", "headerFits", "headerMobile"],
@@ -2218,6 +2320,8 @@ try {
   if (!Object.values(directoryPicker).every(Boolean)) throw new Error(`Directory picker acceptance failed: ${JSON.stringify(directoryPicker)}`);
   if (roomScoped.rooms !== 2 || !roomScoped.mini || !roomScoped.dellExcluded || !roomReply || !Object.values(roomDrafts).every(Boolean) || !Object.values(roomLifecycle).every(Boolean)) throw new Error(`Room management acceptance failed: ${JSON.stringify({ roomScoped, roomReply, roomDrafts, roomLifecycle })}`);
   if (!Object.values(teamCreated).every(Boolean) || !teamAddressed || !teamRowAddressed || !Object.values(teamEdited).every(Boolean)) throw new Error("Team management acceptance failed");
+  if (!Object.values(mentionUi).every(Boolean)) throw new Error(`Mention autocomplete acceptance failed: ${JSON.stringify(mentionUi)}`);
+  if (!Object.values(mobileMention).every(Boolean)) throw new Error(`Mobile mention autocomplete acceptance failed: ${JSON.stringify(mobileMention)}`);
   if (!Object.values(taskUi).every(Boolean)) throw new Error("Task card acceptance failed");
   if (!Object.values(taskNavigation).every(Boolean)) throw new Error(`Task navigation acceptance failed: ${JSON.stringify(taskNavigation)}`);
   if (!Object.values(delegatedInstruction).every(Boolean)) throw new Error(`Delegated instruction acceptance failed: ${JSON.stringify(delegatedInstruction)}`);

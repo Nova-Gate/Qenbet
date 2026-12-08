@@ -409,7 +409,7 @@ test("agents require a registered node and changing nodes resets the session", {
   t.after(async () => { await stopProcess(app.child); });
 
   const unknown = await requestError(app, "/api/agents", jsonOptions("POST", {
-    name: "Unknown Node",
+    name: "Unknown-Node",
     nodeId: "ghost-node",
     transport: "local-fake",
     workspace: join(directory, "ghost-workspace"),

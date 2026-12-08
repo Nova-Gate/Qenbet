@@ -286,15 +286,15 @@ test("Hub lists capability, registers an agent, writes an identity-only config, 
   assert.equal(listed.agents[0].managed, false);
   assert.equal(listed.agents[0].agentId, "dell-fake");
 
-  const created = await request(app, "/api/nodes/dell/agents", jsonOptions("POST", { name: "Dell Research" }));
+  const created = await request(app, "/api/nodes/dell/agents", jsonOptions("POST", { name: "Dell-Research" }));
   assert.equal(created.status, 201);
   const { agent, nodeAgent, config } = created.value;
-  assert.equal(agent.name, "Dell Research");
+  assert.equal(agent.name, "Dell-Research");
   assert.equal(agent.nodeId, "dell");
   assert.equal(agent.transport, "remote-acp");
   assert.equal(agent.enabled, true);
   assert.match(nodeAgent.agentId, /^a[0-9a-f]{32}$/);
-  assert.equal(nodeAgent.title, "Dell Research");
+  assert.equal(nodeAgent.title, "Dell-Research");
   assert.equal(nodeAgent.sourceAgentId, "dell-fake");
   assert.equal(nodeAgent.created, true);
 
@@ -335,11 +335,11 @@ test("Hub lists capability, registers an agent, writes an identity-only config, 
   const managed = after.agents.find((entry) => entry.agentId === nodeAgent.agentId);
   assert.equal(managed.managed, true);
   assert.equal(managed.available, true);
-  assert.equal(managed.title, "Dell Research");
+  assert.equal(managed.title, "Dell-Research");
 
-  const duplicate = await requestError(app, "/api/nodes/dell/agents", jsonOptions("POST", { name: "Dell Research" }), 409);
+  const duplicate = await requestError(app, "/api/nodes/dell/agents", jsonOptions("POST", { name: "Dell-Research" }), 409);
   assert.equal(duplicate.code, "AGENT_NAME_TAKEN");
-  const badSource = await requestError(app, "/api/nodes/dell/agents", jsonOptions("POST", { name: "Wrong Source", sourceAgentId: "not-static" }), 409);
+  const badSource = await requestError(app, "/api/nodes/dell/agents", jsonOptions("POST", { name: "Wrong-Source", sourceAgentId: "not-static" }), 409);
   assert.equal(badSource.code, "SOURCE_UNAVAILABLE");
   assert.equal((await readState(app)).agentDefinitions.length, 2);
 
@@ -410,14 +410,14 @@ test("Hub refuses old, registration-disabled, and unreachable nodes without side
   assert.equal(oldListing.supported, false);
   assert.equal(oldListing.reachable, true);
   assert.equal(oldListing.error.code, "NODE_FEATURE_UNSUPPORTED");
-  const oldPost = await requestError(app, "/api/nodes/old/agents", jsonOptions("POST", { name: "Too Old" }), 501);
+  const oldPost = await requestError(app, "/api/nodes/old/agents", jsonOptions("POST", { name: "Too-Old" }), 501);
   assert.equal(oldPost.code, "NODE_FEATURE_UNSUPPORTED");
 
   const disabledListing = (await request(app, "/api/nodes/disabled/agents")).value;
   assert.equal(disabledListing.supported, false);
   assert.equal(disabledListing.reachable, true);
   assert.equal(disabledListing.error.code, "NODE_FEATURE_UNSUPPORTED");
-  const disabledPost = await requestError(app, "/api/nodes/disabled/agents", jsonOptions("POST", { name: "Disabled Agent" }), 501);
+  const disabledPost = await requestError(app, "/api/nodes/disabled/agents", jsonOptions("POST", { name: "Disabled-Agent" }), 501);
   assert.equal(disabledPost.code, "NODE_FEATURE_UNSUPPORTED");
   assert.deepEqual(await readdir(join(directory, "real-root")), [], "an unsafe node root must stay empty");
 
@@ -425,7 +425,7 @@ test("Hub refuses old, registration-disabled, and unreachable nodes without side
   assert.equal(downListing.supported, false);
   assert.equal(downListing.reachable, false);
   assert.equal(downListing.error.code, "NODE_UNREACHABLE");
-  const downPost = await requestError(app, "/api/nodes/down/agents", jsonOptions("POST", { name: "Unreachable Agent" }), 502);
+  const downPost = await requestError(app, "/api/nodes/down/agents", jsonOptions("POST", { name: "Unreachable-Agent" }), 502);
   assert.equal(downPost.code, "NODE_UNREACHABLE");
 
   assert.deepEqual(await readdir(generated).catch(() => []), [], "a refused registration must leave no generated config");
@@ -439,7 +439,7 @@ test("Hub refuses old, registration-disabled, and unreachable nodes without side
     Host: `127.0.0.1:${app.base.port}`,
     Origin: "https://evil.example",
     "Content-Type": "application/json",
-  }, "POST", JSON.stringify({ name: "Cross Origin" }));
+  }, "POST", JSON.stringify({ name: "Cross-Origin" }));
   assert.equal(foreignOrigin, 403);
   assert.equal((await readState(app)).agentDefinitions.length, 3, "a refused cross-origin POST must not register anything");
 });
@@ -490,7 +490,7 @@ test("a Hub agent write failure rolls the node registration back in order", { ti
   };
   try {
     await assert.rejects(
-      hub.registerNodeAgent("dell", { name: "Rollback Agent" }),
+      hub.registerNodeAgent("dell", { name: "Rollback-Agent" }),
       (error) => error.code === "REGISTRATION_ROLLED_BACK"
         && /rolled back/.test(error.message)
         && /^a[0-9a-f]{32}$/.test(error.details?.nodeAgentId ?? ""),
@@ -543,7 +543,7 @@ test("an incomplete rollback reports the node identity instead of hiding it", { 
   };
   hub.createAgent = async () => { throw Object.assign(new Error("Hub refused the agent."), { status: 422 }); };
   await assert.rejects(
-    hub.registerNodeAgent("dell", { name: "Stuck Agent" }),
+    hub.registerNodeAgent("dell", { name: "Stuck-Agent" }),
     (error) => error.code === "ROLLBACK_FAILED"
       && /may still be registered/.test(error.message)
       && /^a[0-9a-f]{32}$/.test(error.details?.nodeAgentId ?? ""),
@@ -593,7 +593,7 @@ test("a path-like node ID never becomes a filesystem path", { timeout: 60_000 },
   const encoded = encodeURIComponent("../evil");
   const listed = (await request(app, `/api/nodes/${encoded}/agents`)).value;
   assert.equal(listed.supported, true, JSON.stringify(listed));
-  const created = await request(app, `/api/nodes/${encoded}/agents`, jsonOptions("POST", { name: "Traversal Agent" }));
+  const created = await request(app, `/api/nodes/${encoded}/agents`, jsonOptions("POST", { name: "Traversal-Agent" }));
   assert.equal(created.status, 201);
   const configPath = resolve(created.value.config);
   assert.equal(dirname(configPath), resolve(hubDirectory, "generated"));
@@ -609,7 +609,7 @@ test("a path-like node ID never becomes a filesystem path", { timeout: 60_000 },
 test("Hub deletion reports unconfirmed revocation and force keeps the node registration", { timeout: 60_000 }, async (t) => {
   const fixture = await selfServeFixture(t, "qenbet-selfserve-revoke-");
   const { app, node, hubDirectory } = fixture;
-  const created = await request(app, "/api/nodes/dell/agents", jsonOptions("POST", { name: "Revoked Agent" }));
+  const created = await request(app, "/api/nodes/dell/agents", jsonOptions("POST", { name: "Revoked-Agent" }));
   const { agent, nodeAgent } = created.value;
   const configPath = join(hubDirectory, "generated", `${nodeAgent.agentId}.json`);
   await stat(configPath);
@@ -713,7 +713,7 @@ test("a dropped registration reply names the node identity when the node cannot 
     }
     throw Object.assign(new Error("unexpected control method"), { code: "METHOD_NOT_FOUND" });
   });
-  const failure = await hub.registerNodeAgent("dell", { name: "Dropped Agent" }).then(() => null, (error) => error);
+  const failure = await hub.registerNodeAgent("dell", { name: "Dropped-Agent" }).then(() => null, (error) => error);
   assert.ok(failure, "a registration the node cannot confirm must fail");
   assert.match(registeredId, /^a[0-9a-f]{32}$/);
   assert.equal(failure.code, "REGISTRATION_UNCONFIRMED");
@@ -739,7 +739,7 @@ test("a dropped registration reply is adopted when the node did create the agent
         ? nodeListing({
           agents: [
             ...nodeListing().agents,
-            { agentId: registeredId, title: "Recovered Agent", sourceAgentId: "dell-fake", createdAt: timestamp(), managed: true, available: true },
+            { agentId: registeredId, title: "Recovered-Agent", sourceAgentId: "dell-fake", createdAt: timestamp(), managed: true, available: true },
           ],
         })
         : nodeListing();
@@ -750,12 +750,12 @@ test("a dropped registration reply is adopted when the node did create the agent
     }
     throw Object.assign(new Error("unexpected control method"), { code: "METHOD_NOT_FOUND" });
   });
-  const result = await hub.registerNodeAgent("dell", { name: "Recovered Agent" });
+  const result = await hub.registerNodeAgent("dell", { name: "Recovered-Agent" });
   assert.match(registeredId, /^a[0-9a-f]{32}$/);
   assert.deepEqual(methods, ["qenbet/agents/list", "qenbet/agents/register", "qenbet/agents/list"]);
   assert.equal(result.nodeAgent.agentId, registeredId);
   assert.equal(result.nodeAgent.created, false, "the adopted identity must be reported as already created on the node");
-  assert.equal(result.agent.name, "Recovered Agent");
+  assert.equal(result.agent.name, "Recovered-Agent");
   assert.equal(result.agent.nodeId, "dell");
   assert.equal(hub.state.agentDefinitions.length, 2);
   assert.equal(hub.state.version, 10);
@@ -774,7 +774,7 @@ test("a dropped registration reply is reported as not created when the node has 
     }
     throw Object.assign(new Error("unexpected control method"), { code: "METHOD_NOT_FOUND" });
   });
-  const failure = await hub.registerNodeAgent("dell", { name: "Absent Agent" }).then(() => null, (error) => error);
+  const failure = await hub.registerNodeAgent("dell", { name: "Absent-Agent" }).then(() => null, (error) => error);
   assert.ok(failure, "a registration the node did not create must fail");
   assert.match(registeredId, /^a[0-9a-f]{32}$/);
   assert.equal(failure.code, "REGISTRATION_FAILED");
@@ -802,7 +802,7 @@ test("a timed-out registration reply still reconciles and reports the timeout", 
     }
     throw Object.assign(new Error("unexpected control method"), { code: "METHOD_NOT_FOUND" });
   });
-  const failure = await hub.registerNodeAgent("dell", { name: "Timeout Agent" }).then(() => null, (error) => error);
+  const failure = await hub.registerNodeAgent("dell", { name: "Timeout-Agent" }).then(() => null, (error) => error);
   assert.ok(failure, "a registration the node cannot confirm must fail");
   assert.match(registeredId, /^a[0-9a-f]{32}$/);
   assert.equal(failure.code, "REGISTRATION_TIMEOUT");
