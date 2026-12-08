@@ -546,11 +546,40 @@ try {
   const completedProgress = await cdp.evaluate(`(() => {
     const tool = document.querySelector('.execution-event[data-kind="tool"][data-status="completed"]');
     const card = tool.closest('.execution-card');
-    return card.textContent.includes('mac-mini') && card.textContent.includes('"stdout": "progress complete') && card.textContent.includes('"exitCode": 0') && card.querySelector('.execution-event[data-kind="plan"][data-status="completed"]')?.textContent.includes('Return verified output to the room');
+    return card.textContent.includes('mac-mini') && card.textContent.includes('"stdout": "progress complete') && card.textContent.includes('"exitCode": 0') && card.textContent.includes('Complete operation input') && card.textContent.includes('Complete location data') && card.textContent.includes('progress-proof.txt') && card.textContent.includes('Deterministic progress command completed.') && !card.textContent.includes('"type": "content"') && card.querySelector('.execution-event[data-kind="plan"][data-status="completed"]')?.textContent.includes('Return verified output to the room');
   })()`);
   await cdp.evaluate(`document.querySelector('.execution-event[data-kind="tool"][data-status="completed"]').scrollIntoView({ block: 'center' })`);
   await cdp.screenshot("desktop-progress-completed");
   const progressUi = pendingProgress && completedProgress;
+
+  // The live shape that produced the owner's screenshot: empty operation input
+  // and location data plus a content envelope. The card must hide the empty
+  // containers, unwrap the envelope into plain text, and keep the raw output.
+  await cdp.evaluate(`(() => {
+    document.querySelector('#message-input').value = '@Mini Fake search-shape browser search';
+    document.querySelector('#composer').requestSubmit();
+  })()`);
+  await cdp.wait(`document.querySelector('#messages').textContent.includes('Received: @Mini Fake search-shape browser search')`);
+  const searchShape = await cdp.evaluate(`(() => {
+    const tool = [...document.querySelectorAll('.execution-event[data-kind="tool"]')].find((event) => event.textContent.includes('Search the workspace'));
+    if (!tool) return null;
+    const text = tool.textContent;
+    return {
+      status: tool.dataset.status,
+      decodedText: text.includes('Found 2 matching files.'),
+      detailLabel: text.includes('Operation details'),
+      inputLabel: text.includes('Complete operation input'),
+      locationLabel: text.includes('Complete location data'),
+      rawEnvelope: text.includes('"type": "content"') || text.includes('{"type":"content"'),
+      rawOutput: text.includes('"isError": false') && text.includes('"output": "Found 2 matching files."'),
+      emptyBraces: /(^|\\s)\\{\\}(\\s|$)/.test(text),
+      emptyBrackets: /(^|\\s)\\[\\](\\s|$)/.test(text),
+    };
+  })()`);
+  const searchUi = Boolean(searchShape) && searchShape.status === 'completed' && searchShape.decodedText && searchShape.detailLabel && !searchShape.inputLabel && !searchShape.locationLabel && !searchShape.rawEnvelope && searchShape.rawOutput && !searchShape.emptyBraces && !searchShape.emptyBrackets;
+  if (!searchUi) throw new Error(`Tool card detail acceptance failed: ${JSON.stringify(searchShape)}`);
+  await cdp.evaluate(`[...document.querySelectorAll('.execution-event[data-kind="tool"]')].find((event) => event.textContent.includes('Search the workspace')).scrollIntoView({ block: 'center' })`);
+  await cdp.screenshot("desktop-search-shape");
 
   await cdp.evaluate(`(() => {
     document.querySelector('#message-input').value = '@Mini Fake slow:5000 browser stop';
@@ -688,7 +717,7 @@ try {
     deadlineSettled: true,
   };
 
-  const supervision = { executionVisible, connectivity, failureUi, retryUi, progressUi, stoppedUi, approvalUi, approvalDetails, approvalCountdown, pendingBadge, questionUi, decimalSubmission };
+  const supervision = { executionVisible, connectivity, failureUi, retryUi, progressUi, searchUi, stoppedUi, approvalUi, approvalDetails, approvalCountdown, pendingBadge, questionUi, decimalSubmission };
 
   await cdp.evaluate(`document.querySelector('#add-agent-button').click()`);
   await cdp.wait(`document.querySelector('#agent-dialog').open`);
@@ -1009,6 +1038,9 @@ try {
   let storedExplicit = null;
   let disabled = false;
   let removed = false;
+  const historyLabels = {};
+  let historyExecutionId = null;
+  let historyAgentId = null;
   const disabledHealth = { hidden: false, enabledShown: false };
   const localFakeCentral = {};
   try {
@@ -1122,10 +1154,49 @@ try {
       document.querySelector('#agent-form').requestSubmit();
     })()`);
     await cdp.wait(`!document.querySelector('#agent-list').textContent.includes('DISABLED') && !document.querySelector('#agent-dialog').open`);
+    // Run one completed turn as this agent before deleting it, so the card is
+    // part of history when the agent row disappears.
+    await cdp.wait(`!document.querySelector('#send-button').disabled`);
+    await cdp.evaluate(`(() => {
+      document.querySelector('#message-input').value = '@Browser-Helper-Pro browser history proof';
+      document.querySelector('#composer').requestSubmit();
+    })()`);
+    await cdp.wait(`document.querySelector('#messages').textContent.includes('Browser-Helper-Pro is online.')`);
+    const historyState = await stateUntil(url, (snapshot) => {
+      const agent = snapshot.agents.find((candidate) => candidate.name === 'Browser-Helper-Pro');
+      return Boolean(agent) && snapshot.executions.some((execution) => execution.agentId === agent.id && execution.status === 'completed');
+    });
+    historyAgentId = historyState.agents.find((agent) => agent.name === 'Browser-Helper-Pro')?.id ?? null;
+    historyExecutionId = historyState.executions.find((execution) => execution.agentId === historyAgentId && execution.status === 'completed')?.id ?? null;
     await cdp.evaluate(`[...document.querySelectorAll('.agent-row')].find((row) => row.textContent.includes('Browser-Helper-Pro')).querySelector('.agent-edit').click()`);
     await cdp.evaluate(`window.confirm = () => true; document.querySelector('#remove-agent-button').click()`);
     await cdp.wait(`document.querySelectorAll('#agent-list .agent-row').length === 2 && !document.querySelector('#agent-dialog').open`);
     removed = await cdp.evaluate(`!document.querySelector('#agent-list').textContent.includes('Browser-Helper')`);
+    const historyUi = await cdp.evaluate(`(() => {
+      const card = ${JSON.stringify(historyExecutionId)} ? document.querySelector('.execution-card[data-execution-id="' + ${JSON.stringify(historyExecutionId)} + '"]') : null;
+      const text = card?.textContent ?? '';
+      const replies = [...document.querySelectorAll('.message-agent')].map((row) => row.textContent);
+      return {
+        present: Boolean(card),
+        showsName: text.includes('Browser-Helper-Pro'),
+        showsUuid: (${JSON.stringify(historyAgentId)} && text.includes(${JSON.stringify(historyAgentId)})) || (${JSON.stringify(historyExecutionId)} && text.includes(${JSON.stringify(historyExecutionId)})),
+        replyShowsName: replies.some((entry) => entry.includes('Browser-Helper-Pro is online.')),
+        replyShowsUuid: ${JSON.stringify(historyAgentId)} ? replies.some((entry) => entry.includes(${JSON.stringify(historyAgentId)})) : false,
+      };
+    })()`);
+    const historyAfter = await (await fetch(new URL('/api/state', url))).json();
+    const keptExecution = historyAfter.executions.find((execution) => execution.id === historyExecutionId);
+    Object.assign(historyLabels, {
+      agentGone: !historyAfter.agents.some((agent) => agent.id === historyAgentId),
+      snapshotKept: keptExecution?.agentName === 'Browser-Helper-Pro',
+      ...historyUi,
+      legacyLabel: (await cdp.evaluate(`import('/presentation.mjs').then((module) => module.displayName(undefined, undefined))`)) === 'removed agent',
+    });
+    const historyAccepted = historyLabels.agentGone && historyLabels.snapshotKept && historyLabels.present
+      && historyLabels.showsName && !historyLabels.showsUuid
+      && historyLabels.replyShowsName && !historyLabels.replyShowsUuid
+      && historyLabels.legacyLabel;
+    if (!historyAccepted) throw new Error(`Deleted-agent history acceptance failed: ${JSON.stringify(historyLabels)}`);
   } finally {
     try {
       const latest = await (await fetch(new URL('/api/state', url))).json();
@@ -2289,7 +2360,7 @@ try {
     composer: parseFloat(getComputedStyle(document.querySelector('#message-input')).fontSize),
     field: parseFloat(getComputedStyle(document.querySelector('#agent-name-input')).fontSize)
   })`);
-  const report = { url, desktop, nodes: nodesUi, attachmentUi, generated, supervision, directoryPicker, acpWorkspace, rootLookup, centralValidation, presetConversion, localFakeCentral, approvalDrafts, registered, disabled, removed, customAgent, roomScoped, roomReply, roomDrafts, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, mentionUi, mobileMention, taskUi, taskNavigation, delegatedInstruction, executionHistory, systemRoles, delegationHint, disabledTeam, disabledHealth, healthDetail, purposeVisibility, pickerOpen, budgetUi, links, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTask, mobileTeam, mobileForm, mobilePicker, inputFont, runtimeExceptions: failures };
+  const report = { url, desktop, nodes: nodesUi, attachmentUi, generated, supervision, directoryPicker, acpWorkspace, rootLookup, centralValidation, presetConversion, localFakeCentral, approvalDrafts, registered, disabled, removed, historyLabels, customAgent, roomScoped, roomReply, roomDrafts, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, mentionUi, mobileMention, taskUi, taskNavigation, delegatedInstruction, executionHistory, systemRoles, delegationHint, disabledTeam, disabledHealth, healthDetail, purposeVisibility, pickerOpen, budgetUi, links, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTask, mobileTeam, mobileForm, mobilePicker, inputFont, runtimeExceptions: failures };
   await writeFile(join(artifacts, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
   console.log(JSON.stringify(report, null, 2));
   const batch3aGateKeys = {
@@ -2316,7 +2387,11 @@ try {
   if (!Object.values(localFakeCentral).every(Boolean)) throw new Error(`Local fake central workspace acceptance failed: ${JSON.stringify(localFakeCentral)}`);
   if (!Object.values(approvalDrafts).every(Boolean)) throw new Error(`Approval draft acceptance failed: ${JSON.stringify(approvalDrafts)}`);
   if (!Object.values(links).every(Boolean)) throw new Error(`Field guide link acceptance failed: ${JSON.stringify(links)}`);
-  if (!registered || !disabled || !removed || !customAgent) throw new Error("Agent management acceptance failed");
+  const historyAccepted = historyLabels.agentGone && historyLabels.snapshotKept && historyLabels.present
+    && historyLabels.showsName && !historyLabels.showsUuid
+    && historyLabels.replyShowsName && !historyLabels.replyShowsUuid
+    && historyLabels.legacyLabel;
+  if (!registered || !disabled || !removed || !historyAccepted || !customAgent) throw new Error(`Agent management acceptance failed: ${JSON.stringify(historyLabels)}`);
   if (!Object.values(directoryPicker).every(Boolean)) throw new Error(`Directory picker acceptance failed: ${JSON.stringify(directoryPicker)}`);
   if (roomScoped.rooms !== 2 || !roomScoped.mini || !roomScoped.dellExcluded || !roomReply || !Object.values(roomDrafts).every(Boolean) || !Object.values(roomLifecycle).every(Boolean)) throw new Error(`Room management acceptance failed: ${JSON.stringify({ roomScoped, roomReply, roomDrafts, roomLifecycle })}`);
   if (!Object.values(teamCreated).every(Boolean) || !teamAddressed || !teamRowAddressed || !Object.values(teamEdited).every(Boolean)) throw new Error("Team management acceptance failed");

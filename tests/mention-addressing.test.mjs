@@ -131,3 +131,32 @@ test("a leading @ that reaches nobody is refused before anything is stored", asy
   assert.deepEqual(everyone.recipients, ["mini", "dell-dsh"]);
   assert.equal(army.id, "army");
 });
+
+test("leading whitespace before an addressless @ is refused on the same trimmed view", async (t) => {
+  const { hub } = await makeHub(t, (base) => [
+    agent(base, "mini", "Mini"),
+    agent(base, "dell-dsh", "Dell DSH"),
+  ]);
+
+  const messagesBefore = hub.state.messages.length;
+  const executionsBefore = hub.state.executions.length;
+  for (const [text, clientMessageId, expected] of [
+    ["  @dell hi", "indented-partial", /"@dell" does not address any enabled agent or team in this room\./],
+    ["\t@Ghost hi", "tabbed-unknown", /"@Ghost" does not address any enabled agent or team in this room\./],
+    [" \n @nobody hello", "newline-unknown", /"@nobody" does not address any enabled agent or team in this room\./],
+  ]) {
+    await assert.rejects(hub.post({ text, clientMessageId }), expected);
+    assert.equal(`army:${clientMessageId}` in hub.state.receipts, false);
+  }
+  assert.equal(hub.state.messages.length, messagesBefore);
+  assert.equal(hub.state.executions.length, executionsBefore);
+
+  // Indentation must not stop a valid leading mention from resolving; the
+  // stored text keeps the hub's existing trimmed form.
+  const addressed = await hub.post({ text: "  @Mini hi", clientMessageId: "indented-valid" });
+  assert.deepEqual(addressed.recipients, ["mini"]);
+  assert.equal(addressed.message.text, "@Mini hi");
+  const spaced = await hub.post({ text: "\t@Dell DSH hi", clientMessageId: "tabbed-spaced" });
+  assert.deepEqual(spaced.recipients, ["dell-dsh"]);
+  assert.equal(spaced.message.text, "@Dell DSH hi");
+});

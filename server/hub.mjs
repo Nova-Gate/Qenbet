@@ -426,6 +426,7 @@ export class Hub {
           teamId: typeof task.teamId === "string" ? task.teamId : null,
           teamName: typeof task.teamName === "string" ? task.teamName : "",
           ownerAgentId: typeof task.ownerAgentId === "string" ? task.ownerAgentId : null,
+          ownerAgentName: typeof task.ownerAgentName === "string" ? task.ownerAgentName : null,
           status: typeof task.status === "string" ? task.status : "queued",
           rootExecutionIds,
           synthesisMessageId: typeof task.synthesisMessageId === "string" ? task.synthesisMessageId : null,
@@ -1383,6 +1384,7 @@ export class Hub {
       teamId: team.id,
       teamName: team.name,
       ownerAgentId,
+      ownerAgentName: this.state.agentDefinitions.find((agent) => agent.id === ownerAgentId)?.name ?? null,
       status: "queued",
       rootExecutionIds: executions.map((execution) => execution.id),
       synthesisMessageId: null,
@@ -1524,6 +1526,7 @@ export class Hub {
         taskId: task?.id ?? execution.taskId ?? null,
         teamId: task?.teamId ?? execution.teamId ?? null,
         agentId: target.agent.id,
+        agentName: target.agent.name,
         promptText: instruction,
         status: "queued",
         createdAt: at,
@@ -2086,16 +2089,19 @@ export class Hub {
     const recipients = mentions.agentIds;
     // A leading @ declares whom the message addresses. If every typed name is
     // unknown, disabled, or outside this room, the sender made a mistake that
-    // used to be stored silently; refuse before persisting anything.
-    if (messageText.startsWith("@") && recipients.length === 0) {
+    // used to be stored silently; refuse before persisting anything. Use the
+    // same trimmed view as resolveMentions so indented @ messages cannot slip
+    // through the check.
+    const addressedText = messageText.trimStart();
+    if (addressedText.startsWith("@") && recipients.length === 0) {
       // Name the longest known agent or team spelled at the start so a spaced
       // name is quoted whole; an unknown prefix falls back to the first token.
       const known = [...this.state.agents, ...this.state.teams]
         .map((candidate) => candidate.name)
         .sort((left, right) => right.length - left.length)
-        .find((name) => name && messageText.slice(1, 1 + name.length).toLowerCase() === name.toLowerCase()
-          && !/^[\p{L}\p{N}_@]/u.test(messageText.slice(1 + name.length)));
-      const typed = known ? messageText.slice(0, 1 + known.length) : messageText.match(/^@[^\s,;:.!?]*/u)?.[0] ?? "@";
+        .find((name) => name && addressedText.slice(1, 1 + name.length).toLowerCase() === name.toLowerCase()
+          && !/^[\p{L}\p{N}_@]/u.test(addressedText.slice(1 + name.length)));
+      const typed = known ? addressedText.slice(0, 1 + known.length) : addressedText.match(/^@[^\s,;:.!?]*/u)?.[0] ?? "@";
       throw problem(`"${typed}" does not address any enabled agent or team in this room.`);
     }
     if (recipients.length > MAX_TURNS_PER_REQUEST) {
@@ -2133,6 +2139,7 @@ export class Hub {
         taskId: null,
         teamId: teamForAgent.get(agentId) ?? null,
         agentId,
+        agentName: this.state.agentDefinitions.find((agent) => agent.id === agentId)?.name ?? null,
         promptText: null,
         status: "queued",
         createdAt: at,
@@ -2889,6 +2896,7 @@ export class Hub {
       teamId: previous.teamId ?? null,
       promptText: previous.promptText ?? null,
       agentId: previous.agentId,
+      agentName: previous.agentName ?? agent.name,
       status: "queued",
       createdAt: at,
       updatedAt: at,
