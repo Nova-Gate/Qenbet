@@ -4,12 +4,14 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, hostname as systemHostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { localNodeIdentity } from "../server/hub.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const serverScript = resolve(root, "server/server.mjs");
+const realLocal = localNodeIdentity(systemHostname());
 
 function withTimeout(promise, milliseconds, message) {
   let timer;
@@ -140,5 +142,11 @@ test("a normal v10 state still loads and serves", { timeout: 15_000 }, async (t)
 
   const saved = JSON.parse(await readFile(statePath, "utf8"));
   assert.equal(saved.version, 10);
-  assert.deepEqual(saved.nodes, []);
+  // The machine running the Hub is always seeded as a node, even from an
+  // otherwise empty registry; it starts unverified and additive.
+  assert.equal(saved.nodes.length, 1);
+  assert.equal(saved.nodes[0].nodeId, realLocal.nodeId);
+  assert.equal(saved.nodes[0].name, `This machine (${realLocal.label})`);
+  assert.equal(saved.nodes[0].lastVerifiedAt, null);
+  assert.equal(saved.nodes[0].lastVerifiedHostname, null);
 });

@@ -453,11 +453,10 @@ test("a Hub agent write failure rolls the node registration back in order", { ti
   const bootstrapPath = join(hubDirectory, "agent.json");
   await writeFile(bootstrapPath, JSON.stringify({ agentId: "dell-fake", host: "127.0.0.1", port: 9, tokenFile: "token" }));
   const statePath = join(directory, "hub-state.json");
-  const hub = new Hub({ root, statePath, agents: [bootstrapDefinition({ id: "bootstrap", name: "Dell Source", nodeId: "dell", config: bootstrapPath })], attachmentGcIntervalMs: 0 });
+  const hub = new Hub({ root, statePath, hostname: "test-hub", agents: [bootstrapDefinition({ id: "bootstrap", name: "Dell Source", nodeId: "dell", config: bootstrapPath })], attachmentGcIntervalMs: 0 });
   await hub.load();
   t.after(async () => { await hub.stop().catch(() => {}); });
-  assert.equal(hub.state.nodes.length, 1);
-  assert.equal(hub.state.nodes[0].nodeId, "dell");
+  assert.deepEqual(hub.state.nodes.map((node) => node.nodeId), ["dell", "test-hub"]);
 
   const calls = [];
   hub.runtime.controlRequest = async (agentId, method, params = {}) => {

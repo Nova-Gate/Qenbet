@@ -5,13 +5,14 @@ import http from "node:http";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, hostname as systemHostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Hub } from "../server/hub.mjs";
+import { Hub, localNodeIdentity } from "../server/hub.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const serverScript = resolve(root, "server/server.mjs");
+const realLocalId = localNodeIdentity(systemHostname()).nodeId;
 
 const delay = (milliseconds) => new Promise((resolveWait) => setTimeout(resolveWait, milliseconds));
 
@@ -132,11 +133,19 @@ function baseState(overrides = {}) {
 
 async function loadHub(t, directory, options = {}) {
   const statePath = join(directory, "hub-state.json");
-  const hub = new Hub({ root, statePath, agents: options.agents === undefined ? [] : options.agents, attachmentGcIntervalMs: 0 });
+  const hub = new Hub({
+    root,
+    statePath,
+    agents: options.agents === undefined ? [] : options.agents,
+    hostname: options.hostname ?? "test-hub",
+    attachmentGcIntervalMs: 0,
+  });
   await hub.load();
   t.after(async () => { await hub.stop().catch(() => {}); });
   return hub;
 }
+
+const LOCAL_NAME = "This machine (test-hub)";
 
 test("v9 migration derives one node per unique valid label without inventing records", async (t) => {
   const directory = await newDirectory(t, "qenbet-nodes-migrate-");
@@ -159,8 +168,8 @@ test("v9 migration derives one node per unique valid label without inventing rec
   const hub = await loadHub(t, directory);
 
   assert.equal(hub.state.version, 10);
-  assert.deepEqual(hub.state.nodes.map((node) => node.nodeId), ["mac-mini", "demo-dell", "mbp"]);
-  assert.deepEqual(hub.state.nodes.map((node) => node.name), ["mac-mini", "demo-dell", "mbp"]);
+  assert.deepEqual(hub.state.nodes.map((node) => node.nodeId), ["mac-mini", "demo-dell", "mbp", "test-hub"]);
+  assert.deepEqual(hub.state.nodes.map((node) => node.name), ["mac-mini", "demo-dell", "mbp", LOCAL_NAME]);
   for (const node of hub.state.nodes) {
     assert.deepEqual(Object.keys(node).sort(), ["createdAt", "lastVerifiedAt", "lastVerifiedHostname", "name", "nodeId", "updatedAt"]);
     assert.equal(node.lastVerifiedAt, null, "health must never be copied into a node observation");
@@ -175,7 +184,8 @@ test("v9 migration derives one node per unique valid label without inventing rec
   assert.equal(snapshot.agents.find((agent) => agent.id === "empty").nodeRegistered, false);
   assert.equal(snapshot.agents.find((agent) => agent.id === "control").nodeRegistered, false);
   assert.equal(snapshot.agents.find((agent) => agent.id === "mini-two").nodeRegistered, true);
-  assert.equal(snapshot.nodes.length, 3);
+  assert.equal(snapshot.nodes.length, 4);
+  assert.equal(snapshot.localNodeId, "test-hub");
 
   const backup = await readFile(`${statePath}.v9-pre-v10`, "utf8");
   assert.equal(backup, original, "the pre-upgrade file must be preserved byte for byte");
@@ -194,7 +204,7 @@ test("migration refuses dot-only labels without inventing a node", async (t) => 
   const hub = await loadHub(t, directory);
 
   assert.equal(hub.state.version, 10);
-  assert.deepEqual(hub.state.nodes.map((node) => node.nodeId), [".hidden", "lab.mac"]);
+  assert.deepEqual(hub.state.nodes.map((node) => node.nodeId), [".hidden", "lab.mac", "test-hub"]);
   assert.deepEqual(hub.state.agentDefinitions.map((agent) => agent.nodeId), definitions.map((agent) => agent.nodeId));
   const snapshot = hub.snapshot();
   for (const id of ["dot", "dotdot", "dots"]) {
@@ -218,7 +228,7 @@ test("migration is idempotent and a v10 reload preserves names, extra nodes, and
 
   const second = await loadHub(t, directory);
   assert.equal(second.state.version, 10);
-  assert.deepEqual(second.state.nodes.map((node) => node.nodeId), ["mac-mini", "demo-dell", "unused-node"]);
+  assert.deepEqual(second.state.nodes.map((node) => node.nodeId), ["mac-mini", "demo-dell", "test-hub", "unused-node"]);
   assert.equal(second.state.nodes.find((node) => node.nodeId === "mac-mini").name, "Mac mini (studio)");
   assert.equal(second.state.nodes.find((node) => node.nodeId === "unused-node").name, "Unused");
   const verified = second.state.nodes.find((node) => node.nodeId === "demo-dell");
@@ -240,15 +250,15 @@ test("display-name case collisions are repaired without changing node IDs", asyn
     agentDefinitions: [definition("upper", "Dell"), definition("lower", "dell")],
   }));
   const hub = await loadHub(t, directory);
-  assert.deepEqual(hub.state.nodes.map((node) => node.nodeId), ["Dell", "dell"]);
-  assert.deepEqual(hub.state.nodes.map((node) => node.name), ["Dell", "dell (2)"]);
+  assert.deepEqual(hub.state.nodes.map((node) => node.nodeId), ["Dell", "dell", "test-hub"]);
+  assert.deepEqual(hub.state.nodes.map((node) => node.name), ["Dell", "dell (2)", LOCAL_NAME]);
 });
 
 test("a fresh install seeds the default node records", async (t) => {
   const directory = await newDirectory(t, "qenbet-nodes-fresh-");
   const hub = await loadHub(t, directory, { agents: null });
-  assert.deepEqual(hub.state.nodes.map((node) => node.nodeId), ["mac-mini", "demo-dell"]);
-  assert.deepEqual(hub.state.nodes.map((node) => node.name), ["mac-mini", "demo-dell"]);
+  assert.deepEqual(hub.state.nodes.map((node) => node.nodeId), ["mac-mini", "demo-dell", "test-hub"]);
+  assert.deepEqual(hub.state.nodes.map((node) => node.name), ["mac-mini", "demo-dell", LOCAL_NAME]);
 });
 
 test("a v10 state without a valid nodes array fails to load and leaves the file unchanged", async (t) => {
@@ -294,16 +304,31 @@ test("node routes enforce CRUD, validation, conflicts, guards, and in-use deleti
   t.after(async () => { await stopProcess(app.child); });
 
   const initial = await request(app, "/api/nodes");
-  assert.deepEqual(initial.nodes.map((node) => node.nodeId), ["mac-mini"]);
+  assert.deepEqual(initial.nodes.map((node) => node.nodeId), ["mac-mini", realLocalId]);
   const seeded = initial.nodes[0];
   assert.deepEqual(Object.keys(seeded).sort(), ["createdAt", "lastVerifiedAt", "lastVerifiedHostname", "name", "nodeId", "updatedAt"]);
   assert.equal(seeded.name, "mac-mini");
   assert.equal(seeded.lastVerifiedAt, null);
   assert.equal(seeded.lastVerifiedHostname, null);
+  const local = initial.nodes.find((node) => node.nodeId === realLocalId);
+  assert.ok(local.name.startsWith("This machine ("), `the local node is labelled as this machine: ${local.name}`);
+  assert.equal(local.lastVerifiedAt, null);
+  assert.equal(local.lastVerifiedHostname, null);
 
   const state = await request(app, "/api/state");
   assert.deepEqual(state.nodes, initial.nodes);
+  assert.equal(state.localNodeId, realLocalId, "the snapshot marks the machine this Hub runs on");
   assert.equal(state.agents.find((agent) => agent.id === "mini-fake").nodeRegistered, true);
+
+  // The local machine has no remote connector to describe, so self-service
+  // registration is refused with a plain reason instead of a broken action.
+  const localListing = await request(app, `/api/nodes/${encodeURIComponent(realLocalId)}/agents`);
+  assert.equal(localListing.supported, false);
+  assert.equal(localListing.error.code, "BOOTSTRAP_UNAVAILABLE");
+  assert.match(localListing.error.message, /has no remote ACP agent/);
+  const localRegistration = await requestError(app, `/api/nodes/${encodeURIComponent(realLocalId)}/agents`, jsonOptions("POST", { name: "Local-Self" }), 409);
+  assert.equal(localRegistration.code, "BOOTSTRAP_UNAVAILABLE");
+  assert.match(localRegistration.error, /has no remote ACP agent/);
 
   const defaulted = await request(app, "/api/nodes", jsonOptions("POST", { nodeId: "macbook" }));
   assert.equal(defaulted.name, "macbook");

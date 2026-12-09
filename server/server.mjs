@@ -1,5 +1,5 @@
 import http from "node:http";
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -112,10 +112,12 @@ const directoryFailure = (error) => {
 // Read-only local directory browsing for the agent path picker. Relative paths
 // resolve against the repository root; absolute paths are allowed. The caller
 // already enforces loopback-only Host/Origin/sec-fetch-site protections.
+const expandDirectoryPath = (input) => (input === "~" || input.startsWith("~/") ? `${homedir()}${input.slice(1)}` : input);
+
 async function listDirectories(input) {
   if (typeof input !== "string") throw directoryProblem("Directory path is invalid.", 400);
   if (input.includes("\0") || input.length > 4_096) throw directoryProblem("Directory path is invalid.", 400);
-  const expanded = input === "~" || input.startsWith("~/") ? `${homedir()}${input.slice(1)}` : input;
+  const expanded = expandDirectoryPath(input);
   let target;
   try {
     target = await realpath(resolve(root, expanded));
@@ -161,6 +163,66 @@ async function listDirectories(input) {
   return { path: target, parent: parent === target ? null : parent, entries, truncated };
 }
 
+// One directory creation per request, behind the same loopback Host/Origin
+// guards as the listing route. The name must be a single path segment, the
+// parent must resolve to an existing directory, and nothing is ever
+// overwritten: mkdir without recursive mode refuses any existing entry.
+const DIRECTORY_NAME_BYTES = 255;
+const directoryNameProblem = (message) => directoryProblem(message, 400);
+
+const directoryName = (value) => {
+  if (typeof value !== "string" || !value) throw directoryNameProblem("Folder name is required.");
+  if (value !== value.trim()) throw directoryNameProblem("Folder name must not start or end with whitespace.");
+  if (value === "." || value === "..") throw directoryNameProblem("Folder name must not be . or ..");
+  if (/[\/\\]/.test(value)) throw directoryNameProblem("Folder name must be a single path segment.");
+  if (/[\u0000-\u001F\u007F]/.test(value)) throw directoryNameProblem("Folder name must not contain control characters.");
+  if (Buffer.byteLength(value, "utf8") > DIRECTORY_NAME_BYTES) throw directoryNameProblem("Folder name is too long.");
+  return value;
+};
+
+const createDirectoryFailure = (error, name) => {
+  switch (error?.code) {
+    case "EEXIST": return directoryProblem(`"${name}" already exists in that folder.`, 409);
+    case "ENOENT": return directoryProblem("Directory not found.", 404);
+    case "EACCES":
+    case "EPERM": return directoryProblem("Folder could not be created (permission denied).", 403);
+    case "ENAMETOOLONG": return directoryProblem("Folder name is too long.", 400);
+    case "ENOTDIR": return directoryProblem("Path is not a directory.", 400);
+    case "ENOSPC": return directoryProblem("Folder could not be created (no space left).", 507);
+    case "EROFS": return directoryProblem("Folder could not be created (read-only filesystem).", 403);
+    case "EINVAL":
+    case "ELOOP": return directoryProblem("Folder name is invalid.", 400);
+    default: return directoryProblem("Folder could not be created.", 500);
+  }
+};
+
+async function createDirectory(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw directoryNameProblem("A folder body is required.");
+  const name = directoryName(input.name);
+  if (typeof input.parent !== "string" || !input.parent) throw directoryProblem("Parent folder is required.", 400);
+  if (input.parent.includes("\0") || input.parent.length > 4_096) throw directoryProblem("Directory path is invalid.", 400);
+  let parent;
+  try {
+    parent = await realpath(resolve(root, expandDirectoryPath(input.parent)));
+  } catch (error) {
+    throw directoryFailure(error);
+  }
+  let info;
+  try {
+    info = await stat(parent);
+  } catch (error) {
+    throw directoryFailure(error);
+  }
+  if (!info.isDirectory()) throw directoryProblem("Path is not a directory.", 400);
+  const target = join(parent, name);
+  try {
+    await mkdir(target, { mode: 0o700 });
+  } catch (error) {
+    throw createDirectoryFailure(error, name);
+  }
+  return { path: target };
+}
+
 const server = http.createServer(async (request, response) => {
   try {
     if (!request.headers.host) throw Object.assign(new Error("Host header is required."), { status: 403 });
@@ -184,6 +246,9 @@ const server = http.createServer(async (request, response) => {
     }
     if (url.pathname === "/api/fs/dirs" && request.method === "GET") {
       return json(response, 200, await listDirectories(url.searchParams.get("path") ?? ""));
+    }
+    if (url.pathname === "/api/fs/dirs" && request.method === "POST") {
+      return json(response, 201, await createDirectory(await body(request)));
     }
     const roomAttachmentMatch = url.pathname.match(/^\/api\/rooms\/([^/]+)\/attachments$/);
     if (roomAttachmentMatch && request.method === "POST") {
