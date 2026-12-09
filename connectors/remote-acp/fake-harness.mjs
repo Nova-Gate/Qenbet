@@ -300,6 +300,31 @@ const handlers = {
       else completeProgress();
       return;
     }
+    if (/\bsearch-shape\b/.test(text)) {
+      // Mirrors the recorded live shape: a tool call with genuinely empty
+      // input/locations, a content envelope carrying the readable result, and
+      // a non-empty rawOutput that other tool calls rely on.
+      const toolCallId = `search-${session.id}`;
+      update(session.id, {
+        sessionUpdate: "tool_call",
+        toolCallId,
+        title: "Search the workspace",
+        kind: "search",
+        status: "pending",
+        rawInput: {},
+        locations: [],
+      });
+      update(session.id, {
+        sessionUpdate: "tool_call_update",
+        toolCallId,
+        title: "Search the workspace",
+        status: "completed",
+        content: [{ type: "content", content: { type: "text", text: "Found 2 matching files." } }],
+        rawOutput: { output: "Found 2 matching files.", isError: false },
+      });
+      finish();
+      return;
+    }
     if (/\bquestion\b/.test(text)) {
       requestQuestion(session.id, text)
         .then((result) => finish(result.action === "accept", result.action === "accept" ? `Question answers: ${JSON.stringify(result.content)}` : `The question was ${result.action}; no further action was taken.`))

@@ -21,14 +21,14 @@ async function makeHub() {
 
 function customAgent(directory, overrides = {}) {
   return {
-    name: "Custom Fake",
+    name: "Custom-Fake",
     nodeId: "mac-mini",
     transport: "local-acp",
     command: process.execPath,
     args: [harness],
     env: {
       QENBET_NODE_ID: "mac-mini",
-      QENBET_AGENT_TITLE: "Custom Fake",
+      QENBET_AGENT_TITLE: "Custom-Fake",
       QENBET_WORKSPACE: join(directory, "custom-workspace"),
       QENBET_STATE_ROOT: join(directory, "custom-state"),
     },
@@ -71,7 +71,7 @@ test("a custom ACP agent runs through its command, args, and environment", async
   const health = await hub.testAgent(agent.id);
   assert.equal(health.status, "available", JSON.stringify(health));
 
-  const posted = await hub.post({ text: "@Custom Fake hello", clientMessageId: "custom-1" });
+  const posted = await hub.post({ text: "@Custom-Fake hello", clientMessageId: "custom-1" });
   const execution = await waitForStatus(hub, posted.executions[0].id, "completed");
   const reply = hub.state.messages.find((message) => message.id === execution.resultMessageId);
   assert.match(reply.text, /Execution node: mac-mini/);
@@ -82,14 +82,14 @@ test("a custom ACP agent runs through its command, args, and environment", async
   const persisted = JSON.parse(await readFile(join(directory, "hub-state.json"), "utf8"));
   const saved = persisted.agentDefinitions.find((candidate) => candidate.id === agent.id);
   assert.deepEqual(saved.args, [harness]);
-  assert.equal(saved.env.QENBET_AGENT_TITLE, "Custom Fake");
+  assert.equal(saved.env.QENBET_AGENT_TITLE, "Custom-Fake");
 });
 
 test("presentation edits keep the custom ACP session; execution edits reset it", async (t) => {
   const { hub, directory } = await makeHub();
   t.after(async () => { await hub.stop(); await rm(directory, { recursive: true, force: true }); });
   const agent = await hub.createAgent(customAgent(directory));
-  const posted = await hub.post({ text: "@Custom Fake hello", clientMessageId: "session-1" });
+  const posted = await hub.post({ text: "@Custom-Fake hello", clientMessageId: "session-1" });
   await waitForStatus(hub, posted.executions[0].id, "completed");
   const sessionBefore = hub.state.agents.find((candidate) => candidate.id === agent.id).sessionId;
   assert.ok(sessionBefore);

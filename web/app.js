@@ -1,4 +1,5 @@
 import { formatArguments, parseArguments } from "./args.mjs";
+import { contentEntries, displayName, hasDetail } from "./presentation.mjs";
 
 const messagesElement = document.querySelector("#messages");
 const input = document.querySelector("#message-input");
@@ -10,6 +11,7 @@ const attachmentList = document.querySelector("#attachment-list");
 const agentList = document.querySelector("#agent-list");
 const roomList = document.querySelector("#room-list");
 const mentionRow = document.querySelector("#mention-row");
+const mentionSuggestions = document.querySelector("#mention-suggestions");
 const connectionState = document.querySelector("#connection-state");
 const toast = document.querySelector("#toast");
 let state = { rooms: [], agents: [], nodes: null, teams: [], tasks: [], messages: [], executions: [], approvals: [] };
@@ -26,6 +28,9 @@ let sending = false;
 let centralWorkspaceAuthored = false;
 const roomDrafts = new Map();
 const questionDrafts = new Map();
+let mentionChoices = [];
+let mentionChoiceIndex = 0;
+let mentionTokenStart = -1;
 
 function showToast(text) {
   toast.textContent = text;
@@ -267,7 +272,7 @@ function renderHeader() {
 }
 
 function operationDetail(container, label, value) {
-  if (value === undefined || value === null || value === "") return;
+  if (!hasDetail(value)) return;
   container.append(element("span", "approval-detail-label", label), element("pre", "approval-operation", value));
 }
 
@@ -276,23 +281,24 @@ function renderOperation(decision, operation) {
   const raw = operation.rawInput;
   if (typeof raw?.command === "string") operationDetail(decision, "Command", raw.command);
   if (Array.isArray(raw?.command)) operationDetail(decision, "Command (argv)", raw.command.join("\n"));
-  if (raw !== undefined) operationDetail(decision, "Complete operation input", JSON.stringify(raw, null, 2));
-  if (operation.locations !== undefined) {
-    const paths = operation.locations.map((location) => `${location.path ?? "(no path)"}${location.line !== undefined ? `:${location.line}` : ""}`).join("\n");
-    operationDetail(decision, "Paths and locations", paths);
+  if (hasDetail(raw)) operationDetail(decision, "Complete operation input", JSON.stringify(raw, null, 2));
+  if (hasDetail(operation.locations)) {
+    if (Array.isArray(operation.locations)) {
+      const paths = operation.locations.map((location) => `${location.path ?? "(no path)"}${location.line !== undefined ? `:${location.line}` : ""}`).join("\n");
+      operationDetail(decision, "Paths and locations", paths);
+    }
     operationDetail(decision, "Complete location data", JSON.stringify(operation.locations, null, 2));
   }
-  if (operation.content !== undefined) {
-    operationDetail(decision, "Complete content and diff data", JSON.stringify(operation.content, null, 2));
-    for (const item of operation.content) {
-      if (item.type === "diff") {
-        operationDetail(decision, `Diff · ${item.path}`, `--- old text\n${item.oldText ?? ""}\n+++ new text\n${item.newText ?? ""}`);
-      } else if (item.type === "content" && item.content?.text) {
-        operationDetail(decision, "Operation details", item.content.text);
-      }
+  for (const entry of contentEntries(operation.content)) {
+    if (entry.kind === "diff") {
+      operationDetail(decision, `Diff · ${entry.path}`, `--- old text\n${entry.oldText}\n+++ new text\n${entry.newText}`);
+    } else if (entry.kind === "text") {
+      operationDetail(decision, "Operation details", entry.text);
+    } else {
+      operationDetail(decision, "Content item", JSON.stringify(entry.data, null, 2));
     }
   }
-  if (operation.rawOutput !== undefined) operationDetail(decision, "Complete operation output", JSON.stringify(operation.rawOutput, null, 2));
+  if (hasDetail(operation.rawOutput)) operationDetail(decision, "Complete operation output", JSON.stringify(operation.rawOutput, null, 2));
 }
 
 function questionChoices(schema, multiple = false) {
@@ -404,12 +410,16 @@ function executionCard(execution) {
   const history = Array.isArray(execution.history) ? execution.history : [];
   card.title = history.map((entry) => `${entry.to} · ${entry.at}`).join("\n");
   const identity = element("div", "execution-identity");
+  const agentName = displayName(agent, execution.agentName);
+  const parentExecution = execution.parentExecutionId
+    ? state.executions.find((candidate) => candidate.id === execution.parentExecutionId)
+    : null;
   const parentAgent = execution.delegatedBy ? state.agents.find((candidate) => candidate.id === execution.delegatedBy) : null;
   const delegation = execution.parentExecutionId
-    ? ` · delegated by ${parentAgent?.name ?? execution.delegatedBy ?? "agent"} · depth ${execution.depth ?? 1}`
+    ? ` · delegated by ${displayName(parentAgent, parentExecution?.agentName)} · depth ${execution.depth ?? 1}`
     : "";
   identity.append(
-    element("strong", "", agent?.name ?? execution.agentId),
+    element("strong", "", agentName),
     element("span", "execution-meta", `${executionNodeLabel(execution, agent)} · attempt ${execution.attempt} · ${time(execution.updatedAt)}${delegation}`),
   );
   const status = element("span", `execution-status status-${execution.status}`, execution.status.toUpperCase());
@@ -657,15 +667,16 @@ function taskExecutionRow(executionId) {
   const agent = state.agents.find((candidate) => candidate.id === execution?.agentId);
   const status = execution?.status ?? "unknown";
   const depth = execution?.depth ?? 0;
+  const agentName = execution ? displayName(agent, execution.agentName) : "Unknown agent";
   const row = element("li", `task-root${depth > 0 ? " task-root-child" : ""}`);
   row.dataset.executionId = executionId;
   row.dataset.status = status;
   row.dataset.depth = String(depth);
-  row.append(element("span", "task-root-agent", `${depth > 0 ? "↳ " : ""}${agent?.name ?? execution?.agentId ?? "Unknown agent"}`));
+  row.append(element("span", "task-root-agent", `${depth > 0 ? "↳ " : ""}${agentName}`));
   row.append(element("span", `task-root-status status-${status}`, status.toUpperCase()));
   const open = element("button", "task-open-link", "Open");
   open.type = "button";
-  open.setAttribute("aria-label", `Open the execution for ${agent?.name ?? "agent"}`);
+  open.setAttribute("aria-label", `Open the execution for ${agentName}`);
   open.addEventListener("click", () => {
     executionCardElement(executionId)?.scrollIntoView({ block: "center" });
   });
@@ -673,7 +684,7 @@ function taskExecutionRow(executionId) {
   if (execution?.parentExecutionId) {
     const parent = element("button", "task-parent-link", "Parent");
     parent.type = "button";
-    parent.setAttribute("aria-label", `Jump to the parent execution of ${agent?.name ?? "agent"}`);
+    parent.setAttribute("aria-label", `Jump to the parent execution of ${agentName}`);
     parent.addEventListener("click", () => {
       executionCardElement(execution.parentExecutionId)?.scrollIntoView({ block: "center" });
     });
@@ -682,7 +693,7 @@ function taskExecutionRow(executionId) {
   if (execution?.resultMessageId && state.messages.some((message) => message.id === execution.resultMessageId)) {
     const link = element("button", "task-reply-link", "Reply");
     link.type = "button";
-    link.setAttribute("aria-label", `Jump to ${agent?.name ?? "agent"} reply`);
+    link.setAttribute("aria-label", `Jump to ${agentName} reply`);
     link.addEventListener("click", () => {
       const target = [...messagesElement.querySelectorAll("[data-message-id]")].find((node) => node.dataset.messageId === execution.resultMessageId);
       target?.scrollIntoView({ block: "center" });
@@ -724,7 +735,8 @@ function taskCard(task) {
     }
   });
   header.append(copy);
-  card.append(element("div", "task-meta", `OWNER ${owner?.name ?? task.ownerAgentId ?? "UNASSIGNED"} · ${count} EXECUTION${count === 1 ? "" : "S"}`));
+  const ownerName = task.ownerAgentId || task.ownerAgentName ? displayName(owner, task.ownerAgentName) : "UNASSIGNED";
+  card.append(element("div", "task-meta", `OWNER ${ownerName} · ${count} EXECUTION${count === 1 ? "" : "S"}`));
   const turnsUsed = Number.isInteger(task.turnsUsed) ? task.turnsUsed : count;
   const maxTurns = Number.isInteger(task.maxTurns) && task.maxTurns > 0 ? task.maxTurns : 6;
   const exhausted = turnsUsed >= maxTurns;
@@ -844,12 +856,13 @@ function renderMessages() {
       continue;
     }
     const agent = state.agents.find((candidate) => candidate.id === message.authorId);
+    const authorName = displayName(agent, message.authorName);
     const row = element("article", `message message-agent${message.authorType === "error" ? " message-error" : ""}`);
     row.dataset.messageId = message.id;
-    row.append(element("div", `agent-avatar ${agent?.color ?? ""}`, initials(message.authorName ?? "Agent")));
+    row.append(element("div", `agent-avatar ${agent?.color ?? ""}`, initials(authorName)));
     const content = element("div");
     const heading = element("div", "message-heading");
-    heading.append(element("span", "message-author", message.authorName ?? message.authorId));
+    heading.append(element("span", "message-author", authorName));
     if (message.nodeId) heading.append(element("span", "node-tag", message.nodeId.toUpperCase()));
     heading.append(element("span", "message-meta", time(message.createdAt)));
     content.append(heading, element("div", "message-text", message.text));
@@ -868,6 +881,136 @@ function address(agentName) {
   input.value = existing.toLowerCase().startsWith(mention.toLowerCase()) ? input.value : `${mention} ${existing}`;
   input.focus();
   closeDrawers();
+  updateMentionSuggestions();
+}
+
+// Names the mention parser knows about, including disabled or out-of-room
+// agents: the parser consumes them even though they produce no recipients, so
+// the suggestion scanner must agree on where a leading mention run ends.
+function mentionNames() {
+  return [
+    ...(state.teams ?? []).map((team) => team.name.toLowerCase()),
+    ...state.agents.map((agent) => agent.name.toLowerCase()),
+  ];
+}
+
+function consumedMentionPrefix(text) {
+  const names = mentionNames();
+  let rest = text.toLowerCase();
+  const lead = rest.length - rest.trimStart().length;
+  let index = lead;
+  rest = rest.slice(lead);
+  if (!rest.startsWith("@")) return null;
+  while (rest.startsWith("@")) {
+    const match = names
+      .filter((name) => rest.startsWith(`@${name}`))
+      .map((name) => ({ name, end: 1 + name.length }))
+      .filter(({ end }) => !/^[\p{L}\p{N}_@]/u.test(rest.slice(end)))
+      .sort((left, right) => right.end - left.end)[0];
+    const everyoneEnd = 9;
+    if (/^@everyone(?![\p{L}\p{N}_@])/u.test(rest) && (!match || match.end <= everyoneEnd)) {
+      index += everyoneEnd;
+      rest = rest.slice(everyoneEnd);
+    } else if (match) {
+      index += match.end;
+      rest = rest.slice(match.end);
+    } else break;
+    const separator = rest.match(/^[\s,;:.!?]+/u);
+    if (separator) {
+      index += separator[0].length;
+      rest = rest.slice(separator[0].length);
+    }
+  }
+  return index;
+}
+
+function hideMentionSuggestions() {
+  mentionChoices = [];
+  mentionChoiceIndex = 0;
+  mentionTokenStart = -1;
+  mentionSuggestions.hidden = true;
+  mentionSuggestions.replaceChildren();
+  input.setAttribute("aria-expanded", "false");
+  input.removeAttribute("aria-activedescendant");
+}
+
+function renderMentionChoices() {
+  mentionSuggestions.replaceChildren();
+  mentionChoices.forEach((choice, index) => {
+    const option = element("div", "mention-suggestion");
+    option.setAttribute("role", "option");
+    option.id = `mention-suggestion-${index}`;
+    option.setAttribute("aria-selected", index === mentionChoiceIndex ? "true" : "false");
+    option.append(
+      element("span", "mention-suggestion-name", `@${choice.name}`),
+      element("span", "mention-suggestion-kind", choice.kind),
+    );
+    option.addEventListener("mousedown", (event) => event.preventDefault());
+    option.addEventListener("click", () => chooseMention(index));
+    mentionSuggestions.append(option);
+  });
+  mentionSuggestions.hidden = false;
+  input.setAttribute("aria-expanded", "true");
+  input.setAttribute("aria-activedescendant", `mention-suggestion-${mentionChoiceIndex}`);
+  mentionSuggestions.children[mentionChoiceIndex]?.scrollIntoView({ block: "nearest" });
+}
+
+function updateMentionSuggestions() {
+  const value = input.value;
+  const caret = input.selectionStart ?? value.length;
+  const at = value.lastIndexOf("@", caret - 1);
+  if (at < 0 || value.slice(at, caret).includes("\n")) {
+    hideMentionSuggestions();
+    return;
+  }
+  const before = value.slice(0, at);
+  const consumed = before.trim() === "" ? before.length : consumedMentionPrefix(before);
+  if (consumed !== before.length) {
+    hideMentionSuggestions();
+    return;
+  }
+  const query = value.slice(at + 1, caret);
+  const roomMembers = members();
+  const choices = [
+    ...roomTeams().map((team) => ({ name: team.name, kind: "TEAM" })),
+    ...roomMembers.map((agent) => ({ name: agent.name, kind: "AGENT" })),
+    ...(roomMembers.length ? [{ name: "everyone", kind: "ROOM" }] : []),
+  ].filter((choice) => choice.name.toLowerCase().startsWith(query.toLowerCase()));
+  const finished = choices.length === 1 && choices[0].name.toLowerCase() === query.trimEnd().toLowerCase();
+  if (!choices.length || finished) {
+    hideMentionSuggestions();
+    return;
+  }
+  const wasHidden = mentionSuggestions.hidden;
+  mentionChoices = choices;
+  if (wasHidden) mentionChoiceIndex = 0;
+  else mentionChoiceIndex = Math.min(mentionChoiceIndex, choices.length - 1);
+  mentionTokenStart = at;
+  renderMentionChoices();
+}
+
+function moveMentionChoice(step) {
+  if (!mentionChoices.length) return;
+  mentionChoiceIndex = (mentionChoiceIndex + step + mentionChoices.length) % mentionChoices.length;
+  for (const [index, option] of [...mentionSuggestions.children].entries()) {
+    option.setAttribute("aria-selected", index === mentionChoiceIndex ? "true" : "false");
+  }
+  input.setAttribute("aria-activedescendant", `mention-suggestion-${mentionChoiceIndex}`);
+  mentionSuggestions.children[mentionChoiceIndex]?.scrollIntoView({ block: "nearest" });
+}
+
+function chooseMention(index = mentionChoiceIndex) {
+  const choice = mentionChoices[index];
+  if (!choice || mentionTokenStart < 0) return;
+  const caret = input.selectionEnd ?? input.selectionStart ?? input.value.length;
+  const before = input.value.slice(0, mentionTokenStart);
+  const after = input.value.slice(caret);
+  const insertion = `@${choice.name} `;
+  input.value = `${before}${insertion}${after}`;
+  const position = before.length + insertion.length;
+  input.setSelectionRange(position, position);
+  hideMentionSuggestions();
+  input.focus();
 }
 
 function environmentRow(name = "", value = "") {
@@ -1532,6 +1675,8 @@ function renderAll() {
   renderMentions();
   renderMessages();
   renderAttachments();
+  if (document.activeElement === input) updateMentionSuggestions();
+  else hideMentionSuggestions();
 }
 
 function updateCountdowns() {
@@ -1576,6 +1721,7 @@ async function refresh() {
 
 composer.addEventListener("submit", async (event) => {
   event.preventDefault();
+  hideMentionSuggestions();
   const text = input.value.trim();
   if (!text || sending) return;
   if (selectedAttachments.some((attachment) => attachment.status !== "ready")) {
@@ -1623,6 +1769,23 @@ attachmentInput.addEventListener("change", () => {
 });
 
 input.addEventListener("keydown", (event) => {
+  if (!mentionSuggestions.hidden && mentionChoices.length) {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      moveMentionChoice(event.key === "ArrowDown" ? 1 : -1);
+      return;
+    }
+    if (event.key === "Enter" || event.key === "Tab") {
+      event.preventDefault();
+      chooseMention();
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      hideMentionSuggestions();
+      return;
+    }
+  }
   if (event.key === "Enter" && !event.shiftKey) {
     event.preventDefault();
     composer.requestSubmit();
@@ -1631,7 +1794,9 @@ input.addEventListener("keydown", (event) => {
 input.addEventListener("input", () => {
   input.style.height = "auto";
   input.style.height = `${Math.min(input.scrollHeight, 140)}px`;
+  updateMentionSuggestions();
 });
+input.addEventListener("click", () => updateMentionSuggestions());
 
 const backdrop = document.querySelector("#backdrop");
 function closeDrawers() {

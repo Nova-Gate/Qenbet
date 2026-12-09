@@ -126,7 +126,7 @@ test("agent connectivity exposes available, disabled, misconfigured, and unavail
   assert.equal((await request(app, "/api/state")).agents[0].health.status, "unknown");
 
   const misconfigured = await request(app, "/api/agents", jsonOptions("POST", {
-    name: "Missing Config",
+    name: "Missing-Config",
     nodeId: "demo-dell",
     transport: "remote-acp",
     config: join(directory, "missing.json"),
@@ -141,7 +141,7 @@ test("agent connectivity exposes available, disabled, misconfigured, and unavail
   const configPath = join(directory, "unavailable.json");
   await writeFile(configPath, JSON.stringify({ agentId: "unavailable", host: "127.0.0.1", port: 1, tokenFile: tokenPath }));
   const unavailable = await request(app, "/api/agents", jsonOptions("POST", {
-    name: "Unavailable Agent",
+    name: "Unavailable-Agent",
     nodeId: "demo-dell",
     transport: "remote-acp",
     config: configPath,
@@ -222,27 +222,27 @@ test("queue ordering, concurrent deduplication, stop, safe retry, and active-roo
 test("custom ACP registration requires only a non-secret command, arguments, and unique explicit workspace configuration", { timeout: 30_000 }, async (t) => {
   const { app, directory } = await setup(t);
   await requestError(app, "/api/agents", jsonOptions("POST", {
-    name: "Retired OpenCode Transport",
+    name: "Retired-OpenCode-Transport",
     nodeId: "mac-mini",
     transport: "local-opencode",
     command: join(directory, "opencode-cli"),
     centralWorkspace: join(directory, "opencode-workspace"),
   }), 400);
   await requestError(app, "/api/agents", jsonOptions("POST", {
-    name: "ACP Missing Command",
+    name: "ACP-Missing-Command",
     nodeId: "mac-mini",
     transport: "local-acp",
     args: [],
     centralWorkspace: join(directory, "acp-workspace"),
   }), 400);
   await requestError(app, "/api/agents", jsonOptions("POST", {
-    name: "ACP Missing Workspace",
+    name: "ACP-Missing-Workspace",
     nodeId: "mac-mini",
     transport: "local-acp",
     command: join(directory, "harness"),
   }), 400);
   const agent = await request(app, "/api/agents", jsonOptions("POST", {
-    name: "Custom ACP Config",
+    name: "Custom-ACP-Config",
     nodeId: "mac-mini",
     transport: "local-acp",
     command: "node",
@@ -258,13 +258,13 @@ test("custom ACP registration requires only a non-secret command, arguments, and
   assert.equal(agent.centralWorkspace, join(directory, "acp-workspace"));
   assert.equal(Object.keys(agent).some((key) => /token|secret|password|credential|api.?key/i.test(key)), false);
   await requestError(app, "/api/agents", jsonOptions("POST", {
-    name: "ACP Duplicate Workspace",
+    name: "ACP-Duplicate-Workspace",
     nodeId: "mac-mini",
     transport: "local-acp",
     command: "node",
     centralWorkspace: join(directory, "acp-workspace"),
   }), 409);
-  const renamed = await request(app, `/api/agents/${agent.id}`, jsonOptions("PATCH", { name: "Custom ACP Renamed" }));
+  const renamed = await request(app, `/api/agents/${agent.id}`, jsonOptions("PATCH", { name: "Custom-ACP-Renamed" }));
   assert.equal(renamed.command, agent.command);
   assert.deepEqual(renamed.args, agent.args);
   assert.equal(renamed.centralWorkspace, agent.centralWorkspace);
@@ -273,7 +273,7 @@ test("custom ACP registration requires only a non-secret command, arguments, and
 test("bad custom ACP executables cannot crash the Hub and provider stderr is redacted", { timeout: 30_000 }, async (t) => {
   const { app, directory } = await setup(t);
   const missing = await request(app, "/api/agents", jsonOptions("POST", {
-    name: "Missing Harness",
+    name: "Missing-Harness",
     nodeId: "mac-mini",
     transport: "local-acp",
     command: join(directory, "does-not-exist"),
@@ -291,7 +291,7 @@ test("bad custom ACP executables cannot crash the Hub and provider stderr is red
   const harness = join(directory, "secret-stderr-harness.sh");
   await writeFile(harness, `#!/bin/sh\nread line\nprintf '%s\\n' 'provider token=${fakeSecret}' >&2\nexit 1\n`, { mode: 0o700 });
   const secretAgent = await request(app, "/api/agents", jsonOptions("POST", {
-    name: "Secret Failure",
+    name: "Secret-Failure",
     nodeId: "mac-mini",
     transport: "local-acp",
     command: harness,
@@ -301,7 +301,7 @@ test("bad custom ACP executables cannot crash the Hub and provider stderr is red
   const failedHealth = await request(app, `/api/agents/${secretAgent.id}/test`, { method: "POST" });
   assert.match(failedHealth.error, /\[REDACTED\]/);
   assert.equal(failedHealth.error.includes(fakeSecret), false);
-  const posted = await post(app, "@Secret Failure fail safely", "secret-failure");
+  const posted = await post(app, "@Secret-Failure fail safely", "secret-failure");
   const failed = await waitForExecution(app, posted.executions[0].id, "failed");
   assert.match(failed.error, /\[REDACTED\]/);
   const persisted = await readFile(join(directory, "hub-state.json"), "utf8");

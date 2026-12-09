@@ -272,7 +272,7 @@ test("persistent registry, dynamic rooms, routing, deduplication, and restart re
   assert.equal("disposable-request" in persistedAfterDelete.receipts, false);
 
   const helper = await request(app, "/api/agents", jsonOptions("POST", {
-    name: "Helper Fake",
+    name: "Helper-Fake",
     nodeId: "mac-mini",
     transport: "local-fake",
     workspace: join(directory, "helper-workspace"),
@@ -284,28 +284,32 @@ test("persistent registry, dynamic rooms, routing, deduplication, and restart re
   assert.ok(helper.id);
   assert.equal(helper.enabled, true);
   await requestError(app, "/api/agents", jsonOptions("POST", {
-    name: "Helper Fake",
+    name: "Helper-Fake",
     nodeId: "mac-mini",
     transport: "local-fake",
     workspace: "unused",
     state: "unused",
   }), 409);
-  const helperMessage = await post(app, "@Helper Fake first task", "helper-request-1");
+  const helperMessage = await post(app, "@Helper-Fake first task", "helper-request-1");
   assert.deepEqual(helperMessage.recipients, [helper.id]);
   await waitForReply(app, helperMessage.message.id, helper.id);
 
-  const renamed = await request(app, `/api/agents/${helper.id}`, jsonOptions("PATCH", { name: "Helper Renamed", color: "lavender" }));
-  assert.equal(renamed.name, "Helper Renamed");
+  const renamed = await request(app, `/api/agents/${helper.id}`, jsonOptions("PATCH", { name: "Helper-Renamed", color: "lavender" }));
+  assert.equal(renamed.name, "Helper-Renamed");
   assert.equal(renamed.workspace, helper.workspace);
   const disabled = await request(app, `/api/agents/${helper.id}`, jsonOptions("PATCH", { enabled: false }));
   assert.equal(disabled.enabled, false);
-  const disabledMessage = await post(app, "@Helper Renamed should not run", "helper-disabled-request");
-  assert.deepEqual(disabledMessage.recipients, []);
+  const disabledRefusal = await requestError(app, "/api/messages", jsonOptions("POST", {
+    text: "@Helper-Renamed should not run",
+    clientMessageId: "helper-disabled-request",
+    roomId: "army",
+  }), 400);
+  assert.match(disabledRefusal.error, /"@Helper-Renamed" does not address any enabled agent or team/);
   const enabled = await request(app, `/api/agents/${helper.id}`, jsonOptions("PATCH", { enabled: true }));
   assert.equal(enabled.enabled, true);
-  const helperResumed = await post(app, "@Helper Renamed second task", "helper-request-2");
+  const helperResumed = await post(app, "@Helper-Renamed second task", "helper-request-2");
   const helperResumeResult = await waitForReply(app, helperResumed.message.id, helper.id);
-  assert.match(helperResumeResult.reply.text, /Helper Renamed is online/);
+  assert.match(helperResumeResult.reply.text, /Helper-Renamed is online/);
   assert.equal((await readFile(join(directory, "helper-workspace/events.jsonl"), "utf8")).trim().split("\n").length, 2);
 
   const beforeDuplicate = await request(app, "/api/state");
@@ -338,7 +342,7 @@ test("persistent registry, dynamic rooms, routing, deduplication, and restart re
   assert.equal(restored.executions.length, afterDuplicate.executions.length);
   assert.equal(restored.rooms.length, 2);
   assert.equal(restored.rooms.find((room) => room.id === project.id).name, "Operations Expanded");
-  assert.ok(restored.agents.some((agent) => agent.id === helper.id && agent.name === "Helper Renamed"));
+  assert.ok(restored.agents.some((agent) => agent.id === helper.id && agent.name === "Helper-Renamed"));
   assert.deepEqual(Object.fromEntries(restored.agents.map((agent) => [agent.id, agent.sessionReady])), savedSessions);
   const recovered = restored.executions.find((execution) => execution.id === mini.executions[0].id);
   assert.equal(recovered.status, "unknown");
@@ -457,8 +461,12 @@ test("team CRUD, validation, mention expansion, limits, and restart persistence"
 
   const disabledTeam = await request(app, `/api/teams/${ops.id}`, jsonOptions("PATCH", { enabled: false }));
   assert.equal(disabledTeam.enabled, false);
-  const disabledTeamMessage = await post(app, "@Ops disabled team", "team-request-4");
-  assert.deepEqual(disabledTeamMessage.recipients, []);
+  const disabledTeamRefusal = await requestError(app, "/api/messages", jsonOptions("POST", {
+    text: "@Ops disabled team",
+    clientMessageId: "team-request-4",
+    roomId: "army",
+  }), 400);
+  assert.match(disabledTeamRefusal.error, /does not address any enabled agent or team/);
   await request(app, `/api/teams/${ops.id}`, jsonOptions("PATCH", { enabled: true }));
 
   const disabledAgent = await request(app, "/api/agents/dell-fake", jsonOptions("PATCH", { enabled: false }));
@@ -468,7 +476,7 @@ test("team CRUD, validation, mention expansion, limits, and restart persistence"
   await waitForReply(app, filteredMessage.message.id, "mini-fake");
   await request(app, "/api/agents/dell-fake", jsonOptions("PATCH", { enabled: true }));
 
-  const extraAgents = ["Echo Fake", "Foxtrot Fake", "Golf Fake", "Hotel Fake", "India Fake"];
+  const extraAgents = ["Echo-Fake", "Foxtrot-Fake", "Golf-Fake", "Hotel-Fake", "India-Fake"];
   const extraIds = [];
   for (const [index, name] of extraAgents.entries()) {
     const created = await request(app, "/api/agents", jsonOptions("POST", {
