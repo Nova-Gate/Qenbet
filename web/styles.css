@@ -244,6 +244,10 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .directory-path-row input:focus { border-color: var(--navy); box-shadow: 3px 3px 0 var(--pink); }
 .directory-shortcuts { display: flex; flex-wrap: wrap; gap: 7px; }
 .directory-shortcuts .button-secondary { padding: 6px 11px; }
+.directory-create-row { display: flex; flex-wrap: wrap; gap: 7px; }
+.directory-create-row input { flex: 1 1 180px; min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); color: var(--navy); padding: 10px 11px; outline: 0; }
+.directory-create-row input:focus { border-color: var(--navy); box-shadow: 3px 3px 0 var(--pink); }
+.directory-create-row button { white-space: nowrap; }
 .directory-status { min-height: 1.4em; overflow-wrap: anywhere; }
 .directory-status[data-tone="error"] { color: var(--navy); font-weight: 700; }
 .directory-status[data-tone="notice"] { color: var(--navy); font-weight: 700; }

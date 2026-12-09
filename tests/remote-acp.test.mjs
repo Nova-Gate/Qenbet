@@ -314,9 +314,10 @@ test("node identity match: the node supplies the ACP cwd and labels the reply", 
 
   const saved = JSON.parse(await readFile(join(directory, "hub-state.json"), "utf8"));
   assert.equal(saved.version, 10);
-  assert.deepEqual(saved.nodes.map((node) => node.nodeId), ["test-dell"]);
-  assert.ok(saved.nodes[0].lastVerifiedAt, "a successful describe is a verified node observation");
-  assert.ok(saved.nodes[0].lastVerifiedHostname);
+  const verifiedNodes = saved.nodes.filter((node) => node.nodeId === "test-dell");
+  assert.equal(verifiedNodes.length, 1, "the verified node is stored once");
+  assert.ok(verifiedNodes[0].lastVerifiedAt, "a successful describe is a verified node observation");
+  assert.ok(verifiedNodes[0].lastVerifiedHostname);
   const savedExecution = saved.executions.find((candidate) => candidate.id === execution.id);
   assert.equal("nodeId" in savedExecution, false, "executions must not gain an identity field");
   assert.equal(saved.agentDefinitions[0].centralWorkspace, join(directory, "hub-central"), "stored remote config stays loadable and ignored");

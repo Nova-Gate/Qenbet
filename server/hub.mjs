@@ -1,6 +1,7 @@
 import { access, copyFile, cp, link, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { constants as FS_CONSTANTS } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { hostname as systemHostname } from "node:os";
 import { randomBytes, randomUUID } from "node:crypto";
 import { AgentRuntime } from "./agent-runtime.mjs";
 import { acpAttachmentBlock, allowedAttachmentTypes, AttachmentStore, attachmentMediaType, attachmentName, deliverAttachmentToWorkspace, isPreviewableMediaType, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE, needsWorkspaceDelivery, publicAttachment, workspaceDeliveryText } from "./attachments.mjs";
@@ -56,6 +57,54 @@ const isNodeHostname = (value) => typeof value === "string"
   && value.length <= NODE_HOSTNAME_LIMIT
   && value === value.trim()
   && !SINGLE_LINE.test(value);
+
+// The machine that runs the Hub is always offered as a node. Its label is
+// derived from the machine's own hostname, never hardcoded: the short form
+// (no trailing .local) is lower-cased and reduced to [a-z0-9_-] so it is a
+// valid wire label. Anything unusable falls back to "local". The identity is
+// only seeded when the registry has no node with that ID, so an existing
+// record (or an operator rename) is never overwritten.
+const LOCAL_NODE_FALLBACK_ID = "local";
+export const localNodeIdentity = (hostname) => {
+  const raw = typeof hostname === "string" ? hostname : "";
+  const short = raw.trim().replace(/\.local$/i, "");
+  const display = short.replace(/[\u0000-\u001F\u007F]/g, "").trim() || LOCAL_NODE_FALLBACK_ID;
+  const sanitized = short.toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-+/g, "")
+    .slice(0, NODE_ID_LIMIT)
+    .replace(/-+$/g, "");
+  const nodeId = sanitized && !nodeIdIssue(sanitized) ? sanitized : LOCAL_NODE_FALLBACK_ID;
+  return { nodeId, label: display };
+};
+
+const ensureLocalNode = (nodes, hostname, at) => {
+  const { nodeId, label } = localNodeIdentity(hostname);
+  if (nodes.some((node) => node.nodeId === nodeId)) return nodeId;
+  const base = `This machine (${label})`;
+  const taken = new Set(nodes.map((node) => node.name.toLowerCase()));
+  let name = base.slice(0, NODE_NAME_LIMIT).trimEnd();
+  if (taken.has(name.toLowerCase())) {
+    for (let suffix = 2; ; suffix += 1) {
+      const marker = ` (${suffix})`;
+      const candidate = `${base.slice(0, NODE_NAME_LIMIT - marker.length).trimEnd()}${marker}`;
+      if (!taken.has(candidate.toLowerCase())) {
+        name = candidate;
+        break;
+      }
+    }
+  }
+  nodes.push({
+    nodeId,
+    name,
+    createdAt: at,
+    updatedAt: at,
+    lastVerifiedAt: null,
+    lastVerifiedHostname: null,
+  });
+  return nodeId;
+};
 const canonicalField = (field, value) => {
   if (field === "args") return JSON.stringify(value ?? []);
   if (field === "env") {
@@ -327,10 +376,12 @@ export class Hub {
     descendantSweepGraceMs = 1_500,
     attachmentTtlMs = 86_400_000,
     attachmentGcIntervalMs = 3_600_000,
+    hostname = systemHostname(),
   }) {
     this.root = root;
     this.statePath = statePath;
     this.configuredAgents = agents;
+    this.hostname = hostname;
     this.approvalTimeoutMs = approvalTimeoutMs;
     this.shutdownGraceMs = shutdownGraceMs;
     this.requestTimeoutMs = requestTimeoutMs;
@@ -346,6 +397,7 @@ export class Hub {
     this.stopping = false;
     this.listeners = new Set();
     this.state = null;
+    this.localNodeId = null;
     this.runtime = null;
     this.saveQueue = Promise.resolve();
     this.pendingApprovals = new Map();
@@ -393,6 +445,11 @@ export class Hub {
     });
     const migratedAt = new Date().toISOString();
     const nodes = savedVersion >= STATE_VERSION ? normalizeStoredNodes(saved?.nodes) : deriveNodes(definitions, migratedAt);
+    // Every Hub run offers the machine it runs on as a node. Seeding is
+    // additive and idempotent: an existing record with the derived ID is
+    // never renamed, re-derived, or overwritten, and its verification
+    // observation is preserved.
+    this.localNodeId = ensureLocalNode(nodes, this.hostname, migratedAt);
     const savedRooms = Array.isArray(saved?.rooms) && saved.rooms.length ? saved.rooms : [saved?.room ?? armyRoom()];
     const rooms = savedRooms.map((room) => ({
       ...room,
@@ -565,6 +622,10 @@ export class Hub {
     return {
       rooms: this.state.rooms,
       nodes: this.state.nodes ?? [],
+      // The machine this Hub runs on. Presentation uses it to treat the row as
+      // local (no remote self-service action); it is not part of the persisted
+      // node record shape.
+      localNodeId: this.localNodeId,
       agents: this.state.agentDefinitions.map((definition) => {
         const session = this.state.agents.find((agent) => agent.id === definition.id);
         return {

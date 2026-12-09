@@ -122,6 +122,13 @@ try {
   });
   const ready = await waitOutput(dev, "stdout", /"type":"qenbet\.ready","url":"([^"]+)"/);
   const url = ready[1];
+  // The Hub seeds a machine-derived node for the machine it runs on, so every
+  // node-count assertion below is written against the real seed rather than a
+  // hardcoded number.
+  const seedState = await (await fetch(new URL('/api/state', url))).json();
+  const localNodeId = seedState.localNodeId;
+  const seedNodeCount = seedState.nodes.length;
+  const paddedCount = (value) => String(value).padStart(2, '0');
 
   chrome = spawn("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", [
     "--headless=new",
@@ -214,7 +221,7 @@ try {
     }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-node-state'] });
   })();` });
   await cdp.send("Page.navigate", { url });
-  await cdp.wait(`document.querySelector('#node-list')?.dataset.nodeState === 'ready' && document.querySelectorAll('#node-list .node-row').length === 2`);
+  await cdp.wait(`document.querySelector('#node-list')?.dataset.nodeState === 'ready' && document.querySelectorAll('#node-list .node-row').length === ${seedNodeCount}`);
   nodesUi.loading = await cdp.evaluate(`window.__nodeLoadingSeen === true`);
   await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: loadingScript.identifier });
   await cdp.evaluate(`window.fetch = window.__loadingFetchOriginal; delete window.__loadingFetchOriginal;`);
@@ -225,17 +232,22 @@ try {
     const byId = (id) => rows.find((row) => row.dataset.nodeId === id);
     const mini = byId('mac-mini');
     const dell = byId('demo-dell');
+    const local = byId(${JSON.stringify(localNodeId)});
     const bounds = document.querySelector('#node-list').getBoundingClientRect();
     return {
       count: document.querySelector('#node-count').textContent,
       mini: mini?.textContent ?? '',
       dell: dell?.textContent ?? '',
+      local: local?.textContent ?? '',
+      localIdentity: Boolean(local?.querySelector('.node-identity')),
+      localEdit: Boolean(local?.querySelector('.node-edit')),
+      localAdd: Boolean(local?.querySelector('.node-add')),
       fits: bounds.left >= 0 && bounds.right <= innerWidth,
       horizontalOverflow: document.documentElement.scrollWidth > innerWidth,
       storage: Object.keys(localStorage).sort()
     };
   })()`);
-  nodesUi.section = nodeSeed.count === '02'
+  nodesUi.section = nodeSeed.count === paddedCount(seedNodeCount)
     && nodeSeed.mini.includes('mac-mini')
     && nodeSeed.mini.includes('1 agent')
     && nodeSeed.mini.includes('local-fake')
@@ -246,6 +258,13 @@ try {
     && nodeSeed.dell.includes('NEVER VERIFIED')
     && nodeSeed.fits
     && !nodeSeed.horizontalOverflow;
+  // The machine running the Hub is offered as a node, carries no remote
+  // self-service action, and claims no verification it never performed.
+  nodesUi.localSeeded = typeof localNodeId === 'string' && localNodeId.length > 0
+    && nodeSeed.localIdentity && nodeSeed.localEdit && !nodeSeed.localAdd
+    && nodeSeed.local.includes(localNodeId)
+    && nodeSeed.local.includes('This machine')
+    && nodeSeed.local.includes('NEVER VERIFIED');
   nodesUi.storage = nodeSeed.storage.length <= 1 && nodeSeed.storage.every((key) => key === 'qenbet.room');
   await cdp.screenshot("desktop-nodes");
 
@@ -264,7 +283,7 @@ try {
     document.querySelector('#node-name-input').value = 'Browser Node';
     document.querySelector('#node-form').requestSubmit();
   })()`);
-  await cdp.wait(`!document.querySelector('#node-dialog').open && document.querySelectorAll('#node-list .node-row').length === 3`);
+  await cdp.wait(`!document.querySelector('#node-dialog').open && document.querySelectorAll('#node-list .node-row').length === ${seedNodeCount + 1}`);
   const addedSnapshot = await (await fetch(new URL('/api/state', url))).json();
   const addedNode = addedSnapshot.nodes.find((node) => node.nodeId === 'browser-node');
   nodesUi.added = Boolean(addedNode) && addedNode.name === 'Browser Node' && addedNode.lastVerifiedAt === null && addedNode.lastVerifiedHostname === null;
@@ -291,7 +310,7 @@ try {
   await cdp.evaluate(`document.querySelector('#node-list .node-row[data-node-id="browser-node"] .node-identity').click()`);
   await cdp.wait(`document.querySelector('#node-dialog').open`);
   await cdp.evaluate(`document.querySelector('#remove-node-button').click()`);
-  await cdp.wait(`!document.querySelector('#node-dialog').open && document.querySelectorAll('#node-list .node-row').length === 2`);
+  await cdp.wait(`!document.querySelector('#node-dialog').open && document.querySelectorAll('#node-list .node-row').length === ${seedNodeCount}`);
   const removedSnapshot = await (await fetch(new URL('/api/state', url))).json();
   nodesUi.removed = !removedSnapshot.nodes.some((node) => node.nodeId === 'browser-node') && removedSnapshot.agents.length === 2;
 
@@ -307,7 +326,20 @@ try {
       hint: document.querySelector('#agent-node-hint').textContent
     };
   })()`);
-  nodesUi.agentSelect = agentNodeSelect.tag === 'SELECT' && agentNodeSelect.options.length === 2 && agentNodeSelect.options.includes('mac-mini') && agentNodeSelect.options.includes('demo-dell') && agentNodeSelect.value === 'mac-mini' && agentNodeSelect.required && agentNodeSelect.hint.includes('registered');
+  nodesUi.agentSelect = agentNodeSelect.tag === 'SELECT' && agentNodeSelect.options.length === seedNodeCount && agentNodeSelect.options.includes('mac-mini') && agentNodeSelect.options.includes('demo-dell') && agentNodeSelect.options.includes(localNodeId) && agentNodeSelect.value === 'mac-mini' && agentNodeSelect.required && agentNodeSelect.hint.includes('registered');
+  // The local machine must be choosable, not merely listed.
+  const localChosen = await cdp.evaluate(`(() => {
+    const select = document.querySelector('#agent-node-input');
+    select.value = ${JSON.stringify(localNodeId)};
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    const option = select.selectedOptions[0];
+    return {
+      value: select.value,
+      disabled: option?.disabled ?? true,
+      hint: document.querySelector('#agent-node-hint').textContent
+    };
+  })()`);
+  nodesUi.localChoosable = localChosen.value === localNodeId && !localChosen.disabled && localChosen.hint.includes('registered');
   await cdp.evaluate(`document.querySelector('#agent-dialog').close()`);
 
   const stateNodeResponse = await fetch(new URL('/api/nodes', url), {
@@ -399,8 +431,8 @@ try {
   await cdp.evaluate(`window.__restoreNodeFetch()`);
   const stateNodeDelete = await fetch(new URL('/api/nodes/browser-state', url), { method: 'DELETE' });
   if (!stateNodeDelete.ok) throw new Error(`Node state cleanup failed: ${stateNodeDelete.status} ${await stateNodeDelete.text()}`);
-  await cdp.wait(`document.querySelector('#node-list').dataset.nodeState === 'ready' && document.querySelectorAll('#node-list .node-row').length === 2 && document.querySelector('#unregistered-node-warning').hidden`);
-  nodesUi.restored = await cdp.evaluate(`document.querySelector('#node-count').textContent === '02' && !document.querySelector('#agent-list').textContent.includes('NODE NOT REGISTERED')`);
+  await cdp.wait(`document.querySelector('#node-list').dataset.nodeState === 'ready' && document.querySelectorAll('#node-list .node-row').length === ${seedNodeCount} && document.querySelector('#unregistered-node-warning').hidden`);
+  nodesUi.restored = await cdp.evaluate(`document.querySelector('#node-count').textContent === ${JSON.stringify(paddedCount(seedNodeCount))} && !document.querySelector('#agent-list').textContent.includes('NODE NOT REGISTERED')`);
 
   // Permission rejection on a node mutation renders inline and keeps the dialog open.
   await cdp.evaluate(`(() => {
@@ -860,6 +892,69 @@ try {
   await cdp.evaluate(`window.__restorePickerFetch()`);
   const pickerRaceSurvived = pickerRace.open && pickerRace.pathIntact && pickerRace.childSelected && pickerRace.useEnabled && pickerRaceApplied;
   const directoryPicker = { lists: pickerLists, focus: pickerFocus, selected: pickerSelectedAll, cancelPreserved: pickerCancel, typedGo: pickerTypedGo, staleResponse: pickerRaceSurvived };
+
+  // Creating a folder from inside the picker: the new folder is listed and
+  // selected so "Use this folder" fills the field, an existing name is refused
+  // without losing the previous selection, and nothing is overwritten.
+  const directoryCreate = { control: false, refusedKeepsSelection: false, created: false, selected: false, used: false, onDisk: false };
+  const madeFolder = join(pickerBases.workspace, 'browser-made-folder');
+  await cdp.evaluate(`document.querySelector('#agent-workspace').value = ${JSON.stringify(pickerBases.workspace)}`);
+  await cdp.evaluate(`document.querySelector('[data-directory-target="agent-workspace"]').click()`);
+  await cdp.wait(`document.querySelector('#directory-dialog').open && document.querySelector('#directory-path').value === ${JSON.stringify(pickerBases.workspace)} && [...document.querySelectorAll('#directory-list .directory-entry')].some((entry) => entry.querySelector('.directory-entry-name')?.textContent === 'child')`);
+  directoryCreate.control = await cdp.evaluate(`(() => {
+    const input = document.querySelector('#directory-new-name');
+    const button = document.querySelector('#directory-create');
+    const dialog = document.querySelector('#directory-dialog');
+    const bounds = input?.getBoundingClientRect();
+    return Boolean(input && button)
+      && bounds.width > 0 && bounds.height > 0
+      && dialog.contains(input) && dialog.contains(button)
+      && !input.disabled && !button.disabled;
+  })()`);
+  await cdp.evaluate(`[...document.querySelectorAll('#directory-list .directory-entry')].find((entry) => entry.querySelector('.directory-entry-name').textContent === 'child').click()`);
+  await cdp.evaluate(`(() => {
+    const input = document.querySelector('#directory-new-name');
+    input.value = 'child';
+    document.querySelector('#directory-create').click();
+  })()`);
+  await cdp.wait(`document.querySelector('#directory-status').dataset.tone === 'error'`);
+  const createRefused = await cdp.evaluate(`(() => {
+    const entries = [...document.querySelectorAll('#directory-list .directory-entry')];
+    const child = entries.find((entry) => entry.querySelector('.directory-entry-name').textContent === 'child');
+    return {
+      message: document.querySelector('#directory-status').textContent,
+      stillSelected: child?.getAttribute('aria-pressed') === 'true',
+      duplicates: entries.filter((entry) => entry.querySelector('.directory-entry-name').textContent === 'child').length,
+      inputKept: document.querySelector('#directory-new-name').value === 'child'
+    };
+  })()`);
+  directoryCreate.refusedKeepsSelection = createRefused.message.includes('already exists')
+    && createRefused.stillSelected && createRefused.duplicates === 1 && createRefused.inputKept;
+  await cdp.evaluate(`(() => {
+    const input = document.querySelector('#directory-new-name');
+    input.value = 'browser-made-folder';
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  })()`);
+  await cdp.wait(`[...document.querySelectorAll('#directory-list .directory-entry')].some((entry) => entry.querySelector('.directory-entry-name')?.textContent === 'browser-made-folder' && entry.getAttribute('aria-pressed') === 'true')`);
+  const createMade = await cdp.evaluate(`(() => {
+    const entries = [...document.querySelectorAll('#directory-list .directory-entry')];
+    const made = entries.find((entry) => entry.querySelector('.directory-entry-name').textContent === 'browser-made-folder');
+    return {
+      path: made?.dataset.path ?? '',
+      cleared: document.querySelector('#directory-new-name').value === '',
+      status: document.querySelector('#directory-status').textContent,
+      othersUnpressed: entries.filter((entry) => entry !== made).every((entry) => entry.getAttribute('aria-pressed') === 'false'),
+      useEnabled: !document.querySelector('#directory-use').disabled
+    };
+  })()`);
+  directoryCreate.created = createMade.path === madeFolder && createMade.cleared && createMade.useEnabled;
+  directoryCreate.selected = createMade.othersUnpressed && createMade.status.includes('browser-made-folder');
+  await cdp.evaluate(`document.querySelector('#directory-use').click()`);
+  await cdp.wait(`!document.querySelector('#directory-dialog').open`);
+  directoryCreate.used = await cdp.evaluate(`document.querySelector('#agent-workspace').value === ${JSON.stringify(madeFolder)}`);
+  const createdListing = await (await fetch(new URL(`/api/fs/dirs?path=${encodeURIComponent(pickerBases.workspace)}`, url))).json();
+  directoryCreate.onDisk = createdListing.entries.some((entry) => entry.name === 'browser-made-folder' && entry.path === madeFolder);
+  await cdp.evaluate(`document.querySelector('#agent-workspace').value = ${JSON.stringify(pickerSelected.workspace)}`);
 
   // Regression: the generated ACP workspace must compare resolved paths, not
   // raw strings. An existing agent holding the absolute form of the generated
@@ -2311,7 +2406,7 @@ try {
   await cdp.screenshot("mobile-node-dialog");
   await cdp.evaluate(`document.querySelector('[data-dialog-close="node-dialog"]').click()`);
   await cdp.wait(`!document.querySelector('#node-dialog').open`);
-  nodesUi.mobile = mobileNodes.state === 'ready' && mobileNodes.rows === 2 && mobileNodes.fitsViewport && !mobileNodes.horizontalOverflow && mobileNodeDialog.fitsViewport && mobileNodeDialog.controlsFont && !mobileNodeDialog.horizontalOverflow;
+  nodesUi.mobile = mobileNodes.state === 'ready' && mobileNodes.rows === seedNodeCount && mobileNodes.fitsViewport && !mobileNodes.horizontalOverflow && mobileNodeDialog.fitsViewport && mobileNodeDialog.controlsFont && !mobileNodeDialog.horizontalOverflow;
   await cdp.evaluate(`document.querySelector('#agents-button').click(); document.querySelector('#add-agent-button').click()`);
   await cdp.wait(`document.querySelector('#agent-dialog').open`);
   const mobileLocalFields = await cdp.evaluate(`!document.querySelector('#local-agent-fields').hidden`);
@@ -2330,6 +2425,27 @@ try {
     };
   })()`);
   pickerOpen.mobileFit = mobilePicker.footerFits;
+  const mobileCreate = await cdp.evaluate(`(() => {
+    const input = document.querySelector('#directory-new-name');
+    const button = document.querySelector('#directory-create');
+    const inputBounds = input.getBoundingClientRect();
+    const buttonBounds = button.getBoundingClientRect();
+    return {
+      present: Boolean(input && button),
+      inputFits: inputBounds.left >= 0 && inputBounds.right <= innerWidth,
+      buttonFits: buttonBounds.left >= 0 && buttonBounds.right <= innerWidth,
+      font: parseFloat(getComputedStyle(input).fontSize) >= 16,
+      overflow: document.documentElement.scrollWidth > innerWidth,
+      created: false
+    };
+  })()`);
+  await cdp.evaluate(`(() => {
+    const input = document.querySelector('#directory-new-name');
+    input.value = 'mobile-made-folder';
+    document.querySelector('#directory-create').click();
+  })()`);
+  await cdp.wait(`[...document.querySelectorAll('#directory-list .directory-entry')].some((entry) => entry.querySelector('.directory-entry-name')?.textContent === 'mobile-made-folder' && entry.getAttribute('aria-pressed') === 'true')`);
+  mobileCreate.created = await cdp.evaluate(`document.querySelector('#directory-new-name').value === '' && !document.querySelector('#directory-use').disabled`);
   purposeVisibility.headerMobile = await cdp.evaluate(`(() => {
     const header = document.querySelector('.channel-header');
     const title = document.querySelector('.channel-title');
@@ -2360,7 +2476,7 @@ try {
     composer: parseFloat(getComputedStyle(document.querySelector('#message-input')).fontSize),
     field: parseFloat(getComputedStyle(document.querySelector('#agent-name-input')).fontSize)
   })`);
-  const report = { url, desktop, nodes: nodesUi, attachmentUi, generated, supervision, directoryPicker, acpWorkspace, rootLookup, centralValidation, presetConversion, localFakeCentral, approvalDrafts, registered, disabled, removed, historyLabels, customAgent, roomScoped, roomReply, roomDrafts, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, mentionUi, mobileMention, taskUi, taskNavigation, delegatedInstruction, executionHistory, systemRoles, delegationHint, disabledTeam, disabledHealth, healthDetail, purposeVisibility, pickerOpen, budgetUi, links, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTask, mobileTeam, mobileForm, mobilePicker, inputFont, runtimeExceptions: failures };
+  const report = { url, desktop, nodes: nodesUi, attachmentUi, generated, supervision, directoryPicker, directoryCreate, acpWorkspace, rootLookup, centralValidation, presetConversion, localFakeCentral, approvalDrafts, registered, disabled, removed, historyLabels, customAgent, roomScoped, roomReply, roomDrafts, roomLifecycle, teamCreated, teamAddressed, teamRowAddressed, teamEdited, mentionUi, mobileMention, taskUi, taskNavigation, delegatedInstruction, executionHistory, systemRoles, delegationHint, disabledTeam, disabledHealth, healthDetail, purposeVisibility, pickerOpen, budgetUi, links, drawer, mobile, mobileApproval, mobileQuestion, mobileProgress, mobileAttachment, mobileGenerated, mobileTask, mobileTeam, mobileForm, mobilePicker, mobileCreate, inputFont, runtimeExceptions: failures };
   await writeFile(join(artifacts, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
   console.log(JSON.stringify(report, null, 2));
   const batch3aGateKeys = {
@@ -2393,6 +2509,7 @@ try {
     && historyLabels.legacyLabel;
   if (!registered || !disabled || !removed || !historyAccepted || !customAgent) throw new Error(`Agent management acceptance failed: ${JSON.stringify(historyLabels)}`);
   if (!Object.values(directoryPicker).every(Boolean)) throw new Error(`Directory picker acceptance failed: ${JSON.stringify(directoryPicker)}`);
+  if (!Object.values(directoryCreate).every(Boolean)) throw new Error(`Directory create acceptance failed: ${JSON.stringify(directoryCreate)}`);
   if (roomScoped.rooms !== 2 || !roomScoped.mini || !roomScoped.dellExcluded || !roomReply || !Object.values(roomDrafts).every(Boolean) || !Object.values(roomLifecycle).every(Boolean)) throw new Error(`Room management acceptance failed: ${JSON.stringify({ roomScoped, roomReply, roomDrafts, roomLifecycle })}`);
   if (!Object.values(teamCreated).every(Boolean) || !teamAddressed || !teamRowAddressed || !Object.values(teamEdited).every(Boolean)) throw new Error("Team management acceptance failed");
   if (!Object.values(mentionUi).every(Boolean)) throw new Error(`Mention autocomplete acceptance failed: ${JSON.stringify(mentionUi)}`);
@@ -2416,6 +2533,7 @@ try {
   if (!mobileTeam.fitsViewport || !mobileTeam.optionsFit || !mobileTeam.chip || mobileTeam.horizontalOverflow) throw new Error("Mobile team acceptance failed");
   if (!mobileForm.fitsViewport || !mobileForm.singleColumn || !mobileForm.localFieldsVisible || !mobileForm.customFieldsVisible || !mobileForm.customFits) throw new Error("Mobile form acceptance failed");
   if (!mobilePicker.fitsViewport || !mobilePicker.listFits || mobilePicker.horizontalOverflow) throw new Error("Mobile directory picker acceptance failed");
+  if (!mobileCreate.present || !mobileCreate.inputFits || !mobileCreate.buttonFits || !mobileCreate.font || mobileCreate.overflow || !mobileCreate.created) throw new Error(`Mobile directory create acceptance failed: ${JSON.stringify(mobileCreate)}`);
   if (inputFont.composer < 16 || inputFont.field < 16) throw new Error("Form controls must use at least 16px text");
   if (!Object.values(nodesUi).every(Boolean)) throw new Error(`Node registry UI acceptance failed: ${JSON.stringify(nodesUi)}`);
   if (failures.length) throw new Error("Browser runtime exceptions occurred");

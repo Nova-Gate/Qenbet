@@ -1183,6 +1183,59 @@ function goDirectory() {
   void loadDirectory(document.querySelector("#directory-path").value);
 }
 
+// One non-recursive directory creation inside the folder currently shown.
+// Success refreshes the listing and selects the new folder so the normal
+// "Use this folder" action fills it; a refusal only updates the status line,
+// keeping the previous selection intact.
+let directoryCreateBusy = false;
+
+async function createDirectoryEntry() {
+  const input = document.querySelector("#directory-new-name");
+  const button = document.querySelector("#directory-create");
+  const name = input.value.trim();
+  if (!name || directoryCreateBusy) return;
+  const parent = document.querySelector("#directory-path").value;
+  if (!parent) return;
+  directoryCreateBusy = true;
+  button.disabled = true;
+  input.disabled = true;
+  setDirectoryStatus(`Creating ${name}…`);
+  try {
+    const created = await api("/api/fs/dirs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ parent, name }),
+    });
+    input.value = "";
+    const loaded = await loadDirectory(parent);
+    if (loaded !== "loaded") return;
+    directorySelectedPath = created.path;
+    const row = [...document.querySelectorAll("#directory-list .directory-entry")]
+      .find((entry) => entry.dataset.path === created.path);
+    if (row) {
+      selectDirectoryEntry(row, created.path);
+    } else {
+      const use = document.querySelector("#directory-use");
+      if (use) use.disabled = false;
+      setDirectoryStatus(`Selected ${name}.`);
+    }
+  } catch (error) {
+    // Keep the previous selection; only the status line changes.
+    setDirectoryStatus(error.message, "error");
+  } finally {
+    directoryCreateBusy = false;
+    button.disabled = false;
+    input.disabled = false;
+  }
+}
+
+document.querySelector("#directory-create").addEventListener("click", () => { void createDirectoryEntry(); });
+document.querySelector("#directory-new-name").addEventListener("keydown", (event) => {
+  if (event.key !== "Enter") return;
+  event.preventDefault();
+  void createDirectoryEntry();
+});
+
 document.querySelectorAll("[data-directory-target]").forEach((button) => {
   button.addEventListener("click", () => { void openDirectoryPicker(button.dataset.directoryTarget); });
 });
@@ -1223,6 +1276,7 @@ document.querySelector("#directory-dialog").addEventListener("close", () => {
   directoryTargetId = null;
   directorySelectedPath = null;
   directoryParentPath = null;
+  document.querySelector("#directory-new-name").value = "";
   if (target) target.focus();
 });
 
@@ -1638,7 +1692,10 @@ function renderNodes() {
     addAgent.title = "New agent on this node";
     addAgent.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
     addAgent.addEventListener("click", () => openNodeAgentDialog(node.nodeId));
-    row.append(identity, addAgent, edit);
+    // Self-service registration goes through a remote connector. The machine
+    // running the Hub has none to describe, so its row offers no such action.
+    if (node.nodeId === state.localNodeId) row.append(identity, edit);
+    else row.append(identity, addAgent, edit);
     list.append(row);
   }
 }
