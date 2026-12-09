@@ -78,7 +78,7 @@ It must not:
 - Silently execute a remote agent's work on the Mini.
 - Blindly retry a turn whose execution outcome is unknown.
 
-The current connector uses authenticated raw TCP and is accepted only as a loopback demo. Before physical-machine deployment in M4, traffic must use a protected Tailscale path or TLS with explicit binding rules.
+The connector uses authenticated raw TCP. It is proven in the local loopback demo and on the physical Dell (node `dell`, three redundant connector paths, authenticated handshake recorded in Hub state). Traffic still depends on a protected path rather than TLS: the node is reached over Tailscale/WireGuard, and explicit binding rules plus TLS remain required before any wider exposure.
 
 ### Harness on each machine
 
@@ -97,6 +97,44 @@ Hub agent ID ↔ execution node ID ↔ harness session ID ↔ workspace
 Local-fake agents define `workspace` and `state`; remote-ACP agents reference a connector config containing node address, agent ID, and a local token-file reference. Custom ACP agents (including DSH) require a non-secret command, optional arguments and non-secret environment, and an explicit workspace; one workspace cannot be owned by multiple ACP agents. Editing execution configuration stops the old connector and resets its session reference; editing only presentation or enabled state preserves it. Removing an agent deletes its registry membership but not its historical messages.
 
 The Army room is global and always addresses every enabled agent. Project rooms persist explicit member lists. Removing an agent also removes its project-room memberships.
+
+## Node self-service agent registration
+
+Creating an agent on an enrolled node is a node decision, not a Hub decision.
+
+Node policy and root:
+
+- The node config may contain `registration: { root, sources, maxAgents? }`. With no block the feature is off: no feature string is advertised, no directory is scanned, and the static ACP service continues unchanged.
+- `sources` must name static agents that exist in the same config. `maxAgents` is optional; with no value there is no cap.
+- `root` resolves through `fromRoot` (the parent of the config file's directory), so a configured `config/registrations` lands beside the config directory rather than inside it. The root is created or tightened to `0700`; `removed/` (tombstones) and `quarantine/` must be real directories that resolve directly inside the root and are never symlinks.
+
+Records and locking:
+
+- One `<agentId>.json` per agent holding `version`, `nodeId`, `agentId`, `title`, `sourceAgentId`, and `createdAt` — identity only, with no command, arguments, environment, workspace, state path, or secret.
+- A record is written to a `0600` temporary file, fsynced, then published with `link()`, so an existing record is never overwritten and a lost race is settled by reading the winner. A failed write leaves no temporary file.
+- `.register.lock` is a `0600` file; release compares the path's current inode and device against the held handle before unlinking, so a stale takeover cannot delete another process's live lock.
+
+Startup refusals (loud, and the static ACP service continues): the root overlaps `workspaceRoot` or `stateRoot`; the root contains the connector token file; a source is not a static agent in this config; the root is accessible to other users and not owned by the node user; the root changed while it was being prepared; the root is unusable.
+
+Runtime behavior:
+
+- `resolve()` reads the directory on every connection instead of a startup cache, so a registration written by another listener process is visible on the next handshake and an unregistered file is refused everywhere that shares the root.
+- Removing an agent renames its record into `removed/`, which permanently blocks reuse of that ID.
+- Unsafe file names, non-regular files, unparsable records, and file-name/agent-ID mismatches are moved into `quarantine/` and logged; one bad file never stops the listener or gets executed.
+- An agent with an active connection cannot be unregistered.
+
+Control surface and error codes:
+
+- `qenbet/agents/list`, `qenbet/agents/register`, and `qenbet/agents/unregister` are advertised through `controlFeatures` as `agent-registration/1` only when the policy block exists.
+- Node codes: `AGENT_STATIC`, `AGENT_EXISTS`, `AGENT_REMOVED`, `AGENT_LIMIT`, `AGENT_UNKNOWN`, `SOURCE_UNAVAILABLE`, `REGISTRATION_INVALID`, `REGISTRATION_IO`, `REGISTRATION_BUSY`, `REGISTRATION_DISABLED`.
+
+Hub side:
+
+- `GET /api/nodes/:nodeId/agents` lists node capability, sources, and agents; `POST` registers by name and may name a source, otherwise the Hub picks the node's bootstrap agent or the first available source. The node never accepts a command, arguments, environment, workspace, or state path from the Hub — the node bearer token stays the only authority.
+- Bootstrap requires an existing remote-ACP agent whose connector config declares `host`, `port`, and `tokenFile`; an endpoints-only configuration is refused as `BOOTSTRAP_INVALID`. The generated connector config is written `0600` into `generated/` beside the bootstrap config and must not be a symlink or resolve elsewhere.
+- Removal runs through the existing agent-removal path: the agent is stopped first, the node identity is unregistered through another remote-ACP agent on the same node (the target's own config would recreate the connection and be refused as busy), and only then is the Hub record removed. Message history is preserved.
+- An unconfirmed registration or revocation is reconciled, never blindly retried. Hub statuses: `NODE_FEATURE_UNSUPPORTED` 501, `REGISTRATION_DISABLED` 501, `REGISTRATION_INVALID` 400, `REGISTRATION_FAILED` 502, `REGISTRATION_IO` 500, `REGISTRATION_BUSY` 503, `REGISTRATION_TIMEOUT` 504, `REGISTRATION_ROLLED_BACK` 400, `ROLLBACK_FAILED` 500, `BOOTSTRAP_UNAVAILABLE` 409, `BOOTSTRAP_INVALID` 409, `GENERATED_CONFIG_IO` 500, `GENERATED_CONFIG_EXISTS` 500, `AGENT_NAME_TAKEN` 409, `AGENT_EXISTS` 409, `AGENT_STATIC` 409, `AGENT_UNKNOWN` 409, `AGENT_REMOVED` 409, `AGENT_LIMIT` 409, `AGENT_BUSY` 409, `SOURCE_UNAVAILABLE` 409, `NODE_UNREACHABLE` 502; an unconfirmed outcome falls through to 502.
+- Hub state stays at version 10. Node-side registration records live on the node; the Hub record is an ordinary agent definition that references a registered `nodeId`.
 
 ## Message and session flow
 
@@ -161,7 +199,9 @@ Implemented and tested:
 - Node-tagged replies and execution evidence.
 - Durable coalesced tool/plan progress with operation input/output, failure display, and execution-node labels on desktop and at 390 px.
 - Room-scoped `@everyone`, duplicate-post suppression, supervision, and restart recovery.
-- Reusable teams with a lead and explicit members, persistent state v9, team CRUD and collision validation, and longest-name team mentions that expand only to enabled members of the current room.
+- Reusable teams with a lead and explicit members, persistent state (introduced in v9; the current state version is 10), team CRUD and collision validation, and longest-name team mentions that expand only to enabled members of the current room.
+- A node registry in state v10: one top-level `nodes[]` collection with immutable `nodeId` and an editable display name, a v9→v10 migration that writes an exclusive `.v9-pre-v10` backup, agents that must reference a registered node, unregistered nodes that fail closed, `GET/POST /api/nodes` and `PATCH/DELETE /api/nodes/:nodeId` with in-use deletion blocking, and a NODES inspector section with add/edit/remove dialogs at desktop and 390 px.
+- Self-service agent registration on an enrolled node: node policy and `0700` registration root with tombstones and quarantine, identity-only `0600` records published with `link()` under an inode-checked lock, startup refusals, `agent-registration/1` control methods, Hub list/register/remove with identity-only generated configs, ordered rollback, unknown-outcome reconciliation, and a name-only dialog on the node row.
 - Persistent team tasks with one owner, status derived from all task executions, exactly one Hub-composed synthesis in the originating room (reply links or redacted failure text), restart recovery and idempotent startup synthesis, active-team deletion blocking, room-deletion cleanup, and a task card at desktop and 390 px.
 - Controlled delegation: line-start `@delegate @Agent: instruction` parsing with accepted-line stripping; queued children with parent/root/depth/delegatedBy/task/team provenance and instruction-only prompts (no root attachment re-delivery); depth/fan-out/retarget/room-target policy with prompt-free rejection and one bounded warning per reply; nested child execution cards and indented task rows.
 - Persisted per-task turn budget (`turnsUsed`/`maxTurns: 6`) additive to state v9: roots charge at task creation, accepted children charge synchronously before the settle save and dispatch, over-budget directives reject with one bounded path-free warning and no model call or charged turn, restart and migration preserve the charge without duplicating executions, retry is not a new turn, and the task card shows `n/6 TURNS` plus an exhausted warning at 6/6. The top-level six-recipient `409` remains separate.
@@ -181,6 +221,6 @@ Known gaps (open):
 
 Not yet implemented:
 
-- Physical Dell and MacBook enrollment.
+- MacBook enrollment and a future-node configuration (the physical Dell is enrolled as node `dell` with a recorded authenticated handshake; failover acceptance across its three connector paths is not recorded).
 - Qoder as an optional second adapter (undocumented `--acp` flag, version-pinned CLI path); Hermes and Grok adapters.
 - Network user authentication and production hardening.

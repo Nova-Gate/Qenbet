@@ -93,13 +93,14 @@ A team containing at least two agents completes a scripted coordinated task with
 
 ## M4 — Physical machines and phone
 
-**Status: planned.**
+**Status: in progress.** M4.1 (node registry in state v10 and self-service agent registration, NODE-05) is merged into `v1` at `1a75b36`, and the physical Dell is enrolled as node `dell` with a recorded authenticated handshake and a real turn. Failover acceptance across the Dell's three connector paths, MacBook enrollment, and all phone work remain open.
 
-Requirements: NODE-02, NODE-03, NODE-04, MOBILE-02, MOBILE-03, SEC-02.
+Requirements: NODE-02, NODE-03, NODE-04, NODE-05, MOBILE-02, MOBILE-03, SEC-02.
 
 ### Work
 
-- Enroll the physical Dell and MacBook with node-specific identities, credentials, and isolated workspaces.
+- Enroll the physical Dell (done) and MacBook (open) with node-specific identities, credentials, and isolated workspaces.
+- Create agents on an enrolled node from the application by name, cloning only a launcher the node already approves (done; NODE-05).
 - Prove traversal, symlink, and Mini-path fallback protections.
 - Add application authentication/authorization before non-loopback web exposure.
 - Connect Mo's physical phone through Tailscale or an equivalent private route.
